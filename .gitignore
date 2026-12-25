@@ -1,0 +1,48 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# SwiftPM & Xcode
+.build/
+.swiftpm/
+Packages/
+Package.pins
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.mode2v3
+*.perspectivev3
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# Local build artifacts / bundles
+dist/
+build/
+*.app/
+*.dmg
+*.pkg
+
+# Secrets & local runtime configs (never commit)
+.env
+.env.*
+*.secret
+*.key
+*.pem
+*.p12
+config.local.json
+local-secrets.*
+
+# AI / editor scratch
+.gemini-task/
+.orca/
+.vscode/
+.idea/
