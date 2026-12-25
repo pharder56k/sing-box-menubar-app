@@ -53,10 +53,14 @@ final class SettingsDraftModel {
     var draftSubToken: String = ""
     var subTokenFeedback: String?
 
+    // Core tab config sync draft
+    var draftSyncRepoPath: String = ""
+
     func sync(from appState: AppState) {
         draftAPIURL = appState.apiBaseURLString
         draftProxyEnv = appState.proxyEnvTemplate
         draftSubURL = appState.subscriptionURLString
+        draftSyncRepoPath = appState.configSyncRepoPath
     }
 }
 
@@ -76,7 +80,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let win = ensureWindow()
         appState.refreshLoginItemStatus()
         appState.inspectRuleSets()
-        Task { await appState.refreshHelperStatus() }
+        Task {
+            await appState.refreshHelperStatus()
+            if !appState.configSyncRepoPath.isEmpty {
+                await appState.refreshConfigSyncStatus(fetchRemote: false)
+            }
+        }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
     }

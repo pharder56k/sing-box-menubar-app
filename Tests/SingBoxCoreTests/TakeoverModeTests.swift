@@ -1,0 +1,379 @@
+import Foundation
+import Testing
+@testable import SingBoxCore
+
+private struct NoConflictProcessDetector: ExternalProcessDetecting {
+    func findExternalSingBoxPIDs(excludingManagedPID: Int32?) throws -> [Int32] {
+        []
+    }
+}
+
+private final class MockSystemProxyManager: SystemProxyManaging, @unchecked Sendable {
+    struct EnableCall: Equatable {
+        let host: String
+        let port: Int
+        let bypassDomains: [String]
+    }
+
+    private let lock = NSLock()
+    private var _enableCalls: [EnableCall] = []
+    private var _disableCount: Int = 0
+    private var _failEnable: Bool = false
+
+    var enableCalls: [EnableCall] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _enableCalls
+    }
+
+    var disableCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _disableCount
+    }
+
+    func setFailEnable(_ fail: Bool) {
+        lock.lock()
+        _failEnable = fail
+        lock.unlock()
+    }
+
+    func enableLoopbackProxy(host: String, port: Int, bypassDomains: [String]) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if _failEnable {
+            throw SystemProxyError.commandFailed("mock networksetup enable failure")
+        }
+        _enableCalls.append(EnableCall(host: host, port: port, bypassDomains: bypassDomains))
+    }
+
+    func disableAll() throws {
+        lock.lock()
+        _disableCount += 1
+        lock.unlock()
+    }
+}
+
+private func makeMockTakeoverSingBoxScript(
+    version: String = "1.14.8",
+    crashWhenRunningDerivedConfig: Bool = false
+) -> String {
+    """
+    #!/bin/sh
+    cmd="$1"
+    shift
+    cfg=""
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "-c" ] || [ "$1" = "-C" ]; then
+        cfg="$2"
+        shift 2
+        continue
+      fi
+      shift
+    done
+    case "$cmd" in
+      version)
+        echo "sing-box version \(version)"
+        exit 0
+        ;;
+      check)
+        exit 0
+        ;;
+      run)
+        printf '%s\\n' "$cfg" >> run-configs.log
+        if [ "\(crashWhenRunningDerivedConfig ? "1" : "0")" = "1" ]; then
+          case "$cfg" in
+            *active-config.json)
+              echo "mock crash on derived runtime config" >&2
+              exit 2
+              ;;
+          esac
+        fi
+        trap 'exit 0' TERM INT
+        while true; do sleep 1; done
+        ;;
+      *)
+        exit 1
+        ;;
+    esac
+    """
+}
+
+private func makeTakeoverSandbox(
+    configJSON: String,
+    crashOnDerivedRun: Bool = false
+) throws -> (rootDir: URL, config: HelperDaemonConfig) {
+    let fm = FileManager.default
+    let rootDir = fm.temporaryDirectory
+        .appendingPathComponent("sb-takeover-\(UUID().uuidString)", isDirectory: true)
+    let binDir = rootDir.appendingPathComponent("bin", isDirectory: true)
+    let backupsDir = rootDir.appendingPathComponent("backups", isDirectory: true)
+    try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+
+    let binaryURL = binDir.appendingPathComponent("sing-box")
+    try Data(makeMockTakeoverSingBoxScript(crashWhenRunningDerivedConfig: crashOnDerivedRun).utf8).write(to: binaryURL)
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
+
+    let configURL = rootDir.appendingPathComponent("config.json")
+    try Data(configJSON.utf8).write(to: configURL)
+    try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: configURL.path)
+
+    let config = HelperDaemonConfig(
+        coreDir: rootDir,
+        binaryPath: binaryURL,
+        backupsDir: backupsDir,
+        configPath: configURL,
+        logFilePath: rootDir.appendingPathComponent("sing-box.log"),
+        socketPath: "/tmp/sb-to-\(String(UUID().uuidString.prefix(8))).sock",
+        allowedUID: getuid(),
+        healthGraceSeconds: 0.2,
+        stopTimeoutSeconds: 2.0
+    )
+    return (rootDir, config)
+}
+
+private let sampleTunAndMixedConfig = """
+{
+  "inbounds": [
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "address": ["172.19.0.1/30"],
+      "auto_route": true
+    },
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 20122
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct" }
+  ],
+  "dns": {
+    "servers": [{ "tag": "local", "type": "local" }]
+  },
+  "route": {
+    "final": "direct",
+    "rule_set": [
+      { "tag": "geosite-cn", "type": "remote", "format": "binary", "url": "https://example.com/cn.srs" }
+    ]
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "path": "cache.db"
+    }
+  },
+  "services": [
+    {
+      "type": "api",
+      "tag": "local-api",
+      "listen": "127.0.0.1",
+      "listen_port": 20124,
+      "secret": "test-dummy-token-not-real",
+      "dashboard": { "enabled": true }
+    }
+  ]
+}
+"""
+
+@Suite("Takeover Mode (TUN vs System Proxy) & Anti-Blackhole")
+struct TakeoverModeTests {
+    @Test("Derived config strips all tun inbounds while keeping mixed, route, dns, cache_file, and services intact without modifying source")
+    func derivedConfigStripsTunAndPreservesSource() throws {
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("sb-derive-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
+        let sourceURL = tempDir.appendingPathComponent("config.json")
+        let sourceData = Data(sampleTunAndMixedConfig.utf8)
+        try sourceData.write(to: sourceURL)
+
+        let (derivedData, inbound) = try TakeoverConfigDeriver.deriveSystemProxyConfig(from: sourceData)
+        #expect(inbound == DetectedProxyInbound(type: "mixed", host: "127.0.0.1", port: 20122))
+
+        let writtenURL = try TakeoverConfigDeriver.writeDerivedRuntimeConfig(derivedData, coreDir: tempDir)
+        #expect(writtenURL.path == tempDir.appendingPathComponent(".runtime/active-config.json").path)
+
+        // Verify directory (0700) and file (0600) permissions.
+        let dirPerms = ((try fm.attributesOfItem(atPath: writtenURL.deletingLastPathComponent().path)[.posixPermissions]) as? NSNumber)?.uint16Value ?? 0
+        let filePerms = ((try fm.attributesOfItem(atPath: writtenURL.path)[.posixPermissions]) as? NSNumber)?.uint16Value ?? 0
+        #expect((dirPerms & 0o777) == 0o700)
+        #expect((filePerms & 0o777) == 0o600)
+
+        // Verify derived JSON contents.
+        let parsed = try JSONSerialization.jsonObject(with: try Data(contentsOf: writtenURL)) as? [String: Any]
+        let inbounds = parsed?["inbounds"] as? [[String: Any]] ?? []
+        #expect(inbounds.count == 1)
+        #expect((inbounds.first?["type"] as? String) == "mixed")
+        #expect((inbounds.first?["listen_port"] as? Int) == 20122)
+
+        let route = parsed?["route"] as? [String: Any]
+        #expect((route?["final"] as? String) == "direct")
+        #expect((parsed?["dns"] as? [String: Any]) != nil)
+
+        let experimental = parsed?["experimental"] as? [String: Any]
+        let cacheFile = experimental?["cache_file"] as? [String: Any]
+        #expect((cacheFile?["path"] as? String) == "cache.db")
+
+        let services = parsed?["services"] as? [[String: Any]] ?? []
+        #expect(services.count == 1)
+        #expect((services.first?["type"] as? String) == "api")
+        #expect((services.first?["listen_port"] as? Int) == 20124)
+
+        // Verify source config.json was NEVER modified.
+        let sourceAfter = try Data(contentsOf: sourceURL)
+        #expect(sourceAfter == sourceData)
+    }
+
+    @Test("Switching TUN <-> System Proxy enables/disables mock SystemProxyManager and stopCore/shutdown always disables proxies")
+    func switchingModesAndStopCoreAlwaysDisableAll() async throws {
+        let (rootDir, config) = try makeTakeoverSandbox(configJSON: sampleTunAndMixedConfig)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let mockProxy = MockSystemProxyManager()
+        let engine = HelperDaemonEngine(
+            config: config,
+            processDetector: NoConflictProcessDetector(),
+            systemProxyManager: mockProxy
+        )
+
+        // 1. Start in default TUN mode: must disable system proxies first.
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        #expect(startResp.status?.running == true)
+        #expect(startResp.status?.takeoverMode == .tun)
+        #expect(startResp.status?.mixedInboundPort == 20122)
+        #expect(mockProxy.disableCount == 1)
+        #expect(mockProxy.enableCalls.isEmpty)
+
+        // 2. Switch .tun -> .systemProxy: enables loopback mixed proxy with standard bypass list.
+        let toProxyResp = await engine.handle(HelperRequest(command: .setTakeoverMode, mode: .systemProxy))
+        #expect(toProxyResp.ok == true)
+        #expect(toProxyResp.status?.running == true)
+        #expect(toProxyResp.status?.takeoverMode == .systemProxy)
+        #expect(mockProxy.enableCalls.count == 1)
+        #expect(mockProxy.enableCalls.first == MockSystemProxyManager.EnableCall(
+            host: "127.0.0.1",
+            port: 20122,
+            bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+        ))
+
+        // Verify helper-state.json persisted `.systemProxy` and derived config was used.
+        #expect(TakeoverConfigDeriver.loadState(in: rootDir).takeoverMode == .systemProxy)
+        let runLog = try String(contentsOf: rootDir.appendingPathComponent("run-configs.log"), encoding: .utf8)
+        #expect(runLog.contains("active-config.json"))
+
+        // 3. Switch .systemProxy -> .tun: MUST call disableAll() and run source config.json.
+        let disablesBeforeTun = mockProxy.disableCount
+        let toTunResp = await engine.handle(HelperRequest(command: .setTakeoverMode, mode: .tun))
+        #expect(toTunResp.ok == true)
+        #expect(toTunResp.status?.running == true)
+        #expect(toTunResp.status?.takeoverMode == .tun)
+        #expect(mockProxy.disableCount == disablesBeforeTun + 1)
+        #expect(TakeoverConfigDeriver.loadState(in: rootDir).takeoverMode == .tun)
+
+        // 4. Switch back to .systemProxy and call stopCore(): MUST unconditionally call disableAll().
+        let backToProxy = await engine.handle(HelperRequest(command: .setTakeoverMode, mode: .systemProxy))
+        #expect(backToProxy.ok == true)
+        let disablesBeforeStop = mockProxy.disableCount
+        let stopResp = await engine.handle(HelperRequest(command: .stop))
+        #expect(stopResp.ok == true)
+        #expect(stopResp.status?.running == false)
+        #expect(mockProxy.disableCount == disablesBeforeStop + 1)
+
+        // 5. Start again in persisted .systemProxy mode and invoke shutdown(): MUST call disableAll().
+        let restartInProxy = await engine.handle(HelperRequest(command: .start))
+        #expect(restartInProxy.ok == true)
+        #expect(restartInProxy.status?.takeoverMode == .systemProxy)
+        let disablesBeforeShutdown = mockProxy.disableCount
+        await engine.shutdown()
+        #expect(mockProxy.disableCount == disablesBeforeShutdown + 1)
+    }
+
+    @Test("Refuses system_proxy cleanly if source config has no loopback proxy inbound")
+    func refusesSystemProxyWithoutLoopbackInbound() async throws {
+        let tunOnlyOrNonLoopbackJSON = """
+        {
+          "inbounds": [
+            { "type": "tun", "tag": "tun-in" },
+            { "type": "mixed", "tag": "lan-mixed", "listen": "0.0.0.0", "listen_port": 20122 }
+          ],
+          "outbounds": [{ "type": "direct", "tag": "direct" }]
+        }
+        """
+        let (rootDir, config) = try makeTakeoverSandbox(configJSON: tunOnlyOrNonLoopbackJSON)
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let mockProxy = MockSystemProxyManager()
+        let engine = HelperDaemonEngine(
+            config: config,
+            processDetector: NoConflictProcessDetector(),
+            systemProxyManager: mockProxy
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        let originalPID = startResp.status?.pid
+
+        let switchResp = await engine.handle(HelperRequest(command: .setTakeoverMode, mode: .systemProxy))
+        #expect(switchResp.ok == false)
+        #expect(switchResp.code == HelperErrorCode.noLoopbackProxyInbound.rawValue)
+        #expect(switchResp.status?.takeoverMode == .tun)
+        #expect(switchResp.status?.pid == originalPID)
+        #expect(mockProxy.enableCalls.isEmpty)
+
+        await engine.shutdown()
+    }
+
+    @Test("Startup failure in system_proxy clears system proxies immediately and rolls back to TUN")
+    func startupFailureInSystemProxyClearsProxiesAndRollsBack() async throws {
+        let (rootDir, config) = try makeTakeoverSandbox(
+            configJSON: sampleTunAndMixedConfig,
+            crashOnDerivedRun: true
+        )
+        defer { try? FileManager.default.removeItem(at: rootDir) }
+
+        let mockProxy = MockSystemProxyManager()
+        let engine = HelperDaemonEngine(
+            config: config,
+            processDetector: NoConflictProcessDetector(),
+            systemProxyManager: mockProxy
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        #expect(startResp.status?.takeoverMode == .tun)
+
+        let disablesBeforeSwitch = mockProxy.disableCount
+        let switchResp = await engine.handle(HelperRequest(command: .setTakeoverMode, mode: .systemProxy))
+        #expect(switchResp.ok == false)
+        #expect(switchResp.code == HelperErrorCode.startupFailedRolledBack.rawValue)
+        #expect(switchResp.status?.takeoverMode == .tun)
+        #expect(switchResp.status?.running == true)
+        // System proxy was never enabled and disableAll() was explicitly triggered on failure.
+        #expect(mockProxy.enableCalls.isEmpty)
+        #expect(mockProxy.disableCount > disablesBeforeSwitch)
+        #expect(TakeoverConfigDeriver.loadState(in: rootDir).takeoverMode == .tun)
+
+        await engine.shutdown()
+    }
+
+    @Test("NetworkSetupSystemProxyManager skips header line and disabled (*) network services")
+    func parsesActiveNetworkServicesSafely() {
+        let sampleOutput = """
+        An asterisk (*) denotes that a network service is disabled.
+        Ethernet
+        Wi-Fi
+        *Thunderbolt Bridge
+        USB 10/100/1000 LAN
+        *iPhone USB
+        """
+        let active = NetworkSetupSystemProxyManager.parseActiveNetworkServices(from: sampleOutput)
+        #expect(active == ["Ethernet", "Wi-Fi", "USB 10/100/1000 LAN"])
+    }
+}

@@ -1,13 +1,34 @@
 import Foundation
 
 public enum HelperConstants {
-    public static let helperVersion = "0.2.0"
+    public static let helperVersion = "0.3.0"
     public static let defaultCoreDir = "/Library/Application Support/sing-box-menubar/core"
     public static let defaultSocketPath = "/var/run/com.harder.sing-box-helper.sock"
     public static let launchDaemonLabel = "com.harder.sing-box-daemon"
     public static let launchDaemonPlistPath = "/Library/LaunchDaemons/com.harder.sing-box-daemon.plist"
     public static let installedHelperPath = "/Library/Application Support/sing-box-menubar/bin/SingBoxHelper"
     public static let maxMessageBytes = 65_536
+}
+
+public enum TakeoverMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case tun
+    case systemProxy = "system_proxy"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .tun: return "TUN"
+        case .systemProxy: return "系统代理"
+        }
+    }
+
+    public var runningBadgeTitle: String {
+        switch self {
+        case .tun: return "TUN RUNNING"
+        case .systemProxy: return "PROXY RUNNING"
+        }
+    }
 }
 
 public enum HelperCommand: String, Codable, CaseIterable, Sendable {
@@ -19,6 +40,7 @@ public enum HelperCommand: String, Codable, CaseIterable, Sendable {
     case rollbackCore = "rollback-core"
     case refreshRuleset = "refresh-ruleset"
     case inspectRulesets = "inspect-rulesets"
+    case setTakeoverMode = "set-takeover-mode"
 }
 
 public enum HelperErrorCode: String, Codable, Sendable {
@@ -33,12 +55,15 @@ public enum HelperErrorCode: String, Codable, Sendable {
     case noBackupAvailable = "no_backup_available"
     case startupFailed = "startup_failed"
     case startupFailedRolledBack = "startup_failed_rolled_back"
+    case noLoopbackProxyInbound = "no_loopback_proxy_inbound"
+    case systemProxyFailed = "system_proxy_failed"
     case internalError = "internal_error"
 }
 
 public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sendable {
     case unknownCommand(String)
     case invalidTargetVersion(String)
+    case missingTakeoverMode
     case messageTooLarge(Int)
     case invalidFraming(String)
 
@@ -46,7 +71,7 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
         switch self {
         case .unknownCommand:
             return .unknownCommand
-        case .invalidTargetVersion, .messageTooLarge, .invalidFraming:
+        case .invalidTargetVersion, .missingTakeoverMode, .messageTooLarge, .invalidFraming:
             return .invalidArgument
         }
     }
@@ -57,6 +82,8 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
             return "不支持的守护命令：\(cmd)"
         case .invalidTargetVersion(let ver):
             return "非法版本号参数（已拒绝）：\(ver)"
+        case .missingTakeoverMode:
+            return "切换接管模式缺少有效的 mode 参数（需为 tun 或 system_proxy）"
         case .messageTooLarge(let bytes):
             return "请求消息超出大小限制（\(bytes) bytes）"
         case .invalidFraming(let reason):
@@ -68,15 +95,18 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
 public struct HelperRequest: Codable, Equatable, Sendable {
     public let command: String
     public let targetVersion: String?
+    public let mode: TakeoverMode?
 
-    public init(command: HelperCommand, targetVersion: String? = nil) {
+    public init(command: HelperCommand, targetVersion: String? = nil, mode: TakeoverMode? = nil) {
         self.command = command.rawValue
         self.targetVersion = targetVersion
+        self.mode = mode
     }
 
-    public init(rawCommand: String, targetVersion: String? = nil) {
+    public init(rawCommand: String, targetVersion: String? = nil, mode: TakeoverMode? = nil) {
         self.command = rawCommand
         self.targetVersion = targetVersion
+        self.mode = mode
     }
 
     /// Strict semver-like version tag validator that rejects any path traversal or shell metacharacters.
@@ -106,6 +136,9 @@ public struct HelperRequest: Codable, Equatable, Sendable {
                 return .failure(.invalidTargetVersion(targetVersion))
             }
         }
+        if parsed == .setTakeoverMode && mode == nil {
+            return .failure(.missingTakeoverMode)
+        }
         return .success(parsed)
     }
 }
@@ -120,6 +153,8 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
     public let cacheDBModifiedAt: Date?
     public let helperVersion: String
     public let ruleSetSummary: RuleSetInspectionReport?
+    public let takeoverMode: TakeoverMode?
+    public let mixedInboundPort: Int?
 
     public init(
         running: Bool,
@@ -130,7 +165,9 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         configPath: String,
         cacheDBModifiedAt: Date?,
         helperVersion: String = HelperConstants.helperVersion,
-        ruleSetSummary: RuleSetInspectionReport? = nil
+        ruleSetSummary: RuleSetInspectionReport? = nil,
+        takeoverMode: TakeoverMode? = nil,
+        mixedInboundPort: Int? = nil
     ) {
         self.running = running
         self.pid = pid
@@ -141,6 +178,8 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         self.cacheDBModifiedAt = cacheDBModifiedAt
         self.helperVersion = helperVersion
         self.ruleSetSummary = ruleSetSummary
+        self.takeoverMode = takeoverMode
+        self.mixedInboundPort = mixedInboundPort
     }
 }
 

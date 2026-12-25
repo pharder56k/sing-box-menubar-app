@@ -88,6 +88,11 @@ public extension HelperManaging {
         return status.ruleSetSummary
     }
 
+    func setTakeoverMode(_ mode: TakeoverMode) async throws -> HelperStatusPayload {
+        let response = try await send(HelperRequest(command: .setTakeoverMode, mode: mode), timeout: 25)
+        return try unwrapStatus(from: response)
+    }
+
     private func validateResponseOK(_ response: HelperResponse) throws {
         guard response.ok else {
             if response.code == HelperErrorCode.externalConflict.rawValue {

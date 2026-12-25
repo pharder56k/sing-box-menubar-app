@@ -126,19 +126,24 @@ public actor HelperDaemonEngine {
     public let config: HelperDaemonConfig
     private let releaseFetcher: any CoreReleaseFetching
     private let processDetector: any ExternalProcessDetecting
+    private let systemProxyManager: any SystemProxyManaging
 
     private var managedProcess: Process?
+    private var takeoverMode: TakeoverMode
     private var intentionallyStopped: Bool = false
     private var isMutatingOperationInProgress: Bool = false
 
     public init(
         config: HelperDaemonConfig,
         releaseFetcher: any CoreReleaseFetching = GitHubCoreReleaseFetcher(),
-        processDetector: any ExternalProcessDetecting = SystemSingBoxProcessDetector()
+        processDetector: any ExternalProcessDetecting = SystemSingBoxProcessDetector(),
+        systemProxyManager: any SystemProxyManaging = NetworkSetupSystemProxyManager()
     ) {
         self.config = config
         self.releaseFetcher = releaseFetcher
         self.processDetector = processDetector
+        self.systemProxyManager = systemProxyManager
+        self.takeoverMode = TakeoverConfigDeriver.loadState(in: config.coreDir).takeoverMode
     }
 
     // MARK: - RPC Dispatcher
@@ -176,6 +181,15 @@ public actor HelperDaemonEngine {
                 return await rollbackCore()
             case .refreshRuleset:
                 return await refreshRuleSet()
+            case .setTakeoverMode:
+                guard let mode = request.mode else {
+                    return .failure(
+                        code: .invalidArgument,
+                        message: HelperProtocolValidationError.missingTakeoverMode.localizedDescription,
+                        status: currentStatus()
+                    )
+                }
+                return await setTakeoverMode(mode)
             }
         }
     }
@@ -190,6 +204,9 @@ public actor HelperDaemonEngine {
         let backupVer = latestBackup()?.version
         let cacheMod = cacheDBModificationDate()
         let ruleSetSummary = readOnlyRuleSetSummary(configPath: resolvedConfig.path)
+        let mixedPort = TakeoverConfigDeriver.detectLoopbackProxyInbound(
+            at: URL(fileURLWithPath: resolvedConfig.path)
+        )?.port
 
         return HelperStatusPayload(
             running: activePID != nil,
@@ -200,7 +217,9 @@ public actor HelperDaemonEngine {
             configPath: resolvedConfig.path,
             cacheDBModifiedAt: cacheMod,
             helperVersion: HelperConstants.helperVersion,
-            ruleSetSummary: ruleSetSummary
+            ruleSetSummary: ruleSetSummary,
+            takeoverMode: takeoverMode,
+            mixedInboundPort: mixedPort
         )
     }
 
@@ -244,7 +263,7 @@ public actor HelperDaemonEngine {
         return nil
     }
 
-    // MARK: - Start / Stop / Restart
+    // MARK: - Start / Stop / Restart / Takeover Mode
 
     public func startCore() async -> HelperResponse {
         if let existingPID = runningManagedPID() {
@@ -263,7 +282,29 @@ public actor HelperDaemonEngine {
             )
         }
 
-        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath) {
+        if takeoverMode == .tun {
+            // Mutually exclusive guarantee: clear macOS system proxies before starting TUN core.
+            try? systemProxyManager.disableAll()
+        }
+
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: takeoverMode)
+        } catch let cfgErr as TakeoverConfigError {
+            return .failure(
+                code: cfgErr == .noLoopbackProxyInbound ? .noLoopbackProxyInbound : .configCheckFailed,
+                message: cfgErr.localizedDescription,
+                status: currentStatus()
+            )
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "准备运行配置失败：\(error.localizedDescription)",
+                status: currentStatus()
+            )
+        }
+
+        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
             return .failure(
                 code: .configCheckFailed,
                 message: "配置校验失败（sing-box check）：\(checkFailure)",
@@ -272,10 +313,34 @@ public actor HelperDaemonEngine {
         }
 
         do {
-            try await launchManagedChild(graceSeconds: min(0.35, config.healthGraceSeconds))
+            try await launchManagedChild(
+                graceSeconds: min(0.35, config.healthGraceSeconds),
+                configArg: prepared.configArg
+            )
+            if takeoverMode == .systemProxy, let inbound = prepared.inbound {
+                do {
+                    try systemProxyManager.enableLoopbackProxy(
+                        host: inbound.host,
+                        port: inbound.port,
+                        bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                    )
+                } catch {
+                    try? systemProxyManager.disableAll()
+                    await terminateManagedChild()
+                    return .failure(
+                        code: .systemProxyFailed,
+                        message: "已启动核心但开启 macOS 系统代理失败，已自动清理代理并停止核心：\(error.localizedDescription)",
+                        status: currentStatus()
+                    )
+                }
+            }
             intentionallyStopped = false
-            return .success(message: "sing-box 核心已启动", status: currentStatus())
+            let msg = takeoverMode == .systemProxy
+                ? "sing-box 核心已启动（系统代理模式）"
+                : "sing-box 核心已启动（TUN 模式）"
+            return .success(message: msg, status: currentStatus())
         } catch {
+            try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
                 message: "启动 sing-box 核心失败：\(error.localizedDescription)",
@@ -287,6 +352,8 @@ public actor HelperDaemonEngine {
     public func stopCore() async -> HelperResponse {
         intentionallyStopped = true
         await terminateManagedChild()
+        // Anti-blackhole guarantee: unconditionally disable macOS system proxies whenever core stops.
+        try? systemProxyManager.disableAll()
         return .success(message: "sing-box 核心已停止", status: currentStatus())
     }
 
@@ -304,8 +371,25 @@ public actor HelperDaemonEngine {
             return conflictResp
         }
 
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: takeoverMode)
+        } catch let cfgErr as TakeoverConfigError {
+            return .failure(
+                code: cfgErr == .noLoopbackProxyInbound ? .noLoopbackProxyInbound : .configCheckFailed,
+                message: cfgErr.localizedDescription,
+                status: currentStatus()
+            )
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "准备重启配置失败：\(error.localizedDescription)",
+                status: currentStatus()
+            )
+        }
+
         // Red Line 2: validate config BEFORE stopping currently running core!
-        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath) {
+        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
             return .failure(
                 code: .configCheckFailed,
                 message: "重启前配置校验失败，已保持当前进程运行：\(checkFailure)",
@@ -313,23 +397,240 @@ public actor HelperDaemonEngine {
             )
         }
 
+        if takeoverMode == .tun {
+            try? systemProxyManager.disableAll()
+        }
+
         await terminateManagedChild()
 
         if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            try? systemProxyManager.disableAll()
             return conflictResp
         }
 
         do {
-            try await launchManagedChild(graceSeconds: min(0.35, config.healthGraceSeconds))
+            try await launchManagedChild(
+                graceSeconds: min(0.35, config.healthGraceSeconds),
+                configArg: prepared.configArg
+            )
+            if takeoverMode == .systemProxy, let inbound = prepared.inbound {
+                do {
+                    try systemProxyManager.enableLoopbackProxy(
+                        host: inbound.host,
+                        port: inbound.port,
+                        bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                    )
+                } catch {
+                    try? systemProxyManager.disableAll()
+                    await terminateManagedChild()
+                    return .failure(
+                        code: .systemProxyFailed,
+                        message: "重启后设置系统代理失败，已自动清除系统代理：\(error.localizedDescription)",
+                        status: currentStatus()
+                    )
+                }
+            }
             intentionallyStopped = false
             return .success(message: "sing-box 核心已重启", status: currentStatus())
         } catch {
+            try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
                 message: "重启后启动失败：\(error.localizedDescription)",
                 status: currentStatus()
             )
         }
+    }
+
+    public func setTakeoverMode(_ newMode: TakeoverMode) async -> HelperResponse {
+        var steps: [String] = []
+        let previousMode = takeoverMode
+        let wasRunning = runningManagedPID() != nil
+
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: runningManagedPID()) {
+            return conflictResp
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
+            return .failure(
+                code: .binaryNotFound,
+                message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
+                status: currentStatus()
+            )
+        }
+
+        if newMode == .tun {
+            // Unconditionally disable macOS system proxies first when switching to TUN.
+            try? systemProxyManager.disableAll()
+            steps.append("system_proxy_disabled")
+
+            let sourceArg = resolveConfigArgument()
+            if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: sourceArg) {
+                return .failure(
+                    code: .configCheckFailed,
+                    message: "切换至 TUN 前源配置校验失败：\(checkFailure)",
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+            steps.append("source_config_check_passed")
+
+            takeoverMode = .tun
+            try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .tun), in: config.coreDir)
+
+            if wasRunning {
+                await terminateManagedChild()
+                if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+                    return conflictResp
+                }
+                do {
+                    try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: sourceArg)
+                    intentionallyStopped = false
+                    steps.append("tun_core_started")
+                } catch {
+                    try? systemProxyManager.disableAll()
+                    return .failure(
+                        code: .startupFailed,
+                        message: "切换至 TUN 模式启动失败：\(error.localizedDescription)",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                }
+            }
+            return .success(
+                message: wasRunning ? "已切换至 TUN 接管模式并重启核心" : "已切换至 TUN 接管模式（下次启动生效）",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Switching to `.systemProxy`:
+        // 1. Parse source config read-only, detect loopback proxy inbound, write derived config.
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: .systemProxy)
+            steps.append("derived_config_written")
+        } catch let cfgErr as TakeoverConfigError {
+            return .failure(
+                code: cfgErr == .noLoopbackProxyInbound ? .noLoopbackProxyInbound : .configCheckFailed,
+                message: cfgErr.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "派生系统代理运行配置失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 2. Run `sing-box check -c <derivedConfig>` BEFORE stopping running core!
+        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
+            return .failure(
+                code: .configCheckFailed,
+                message: "派生去 TUN 配置校验失败，已保持原模式运行：\(checkFailure)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        steps.append("derived_config_check_passed")
+
+        guard let inbound = prepared.inbound else {
+            return .failure(
+                code: .noLoopbackProxyInbound,
+                message: TakeoverConfigError.noLoopbackProxyInbound.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        if !wasRunning {
+            // Anti-blackhole: never turn on macOS system proxy while core is stopped.
+            try? systemProxyManager.disableAll()
+            takeoverMode = .systemProxy
+            try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: config.coreDir)
+            steps.append("persisted_system_proxy_mode_stopped")
+            return .success(
+                message: "已设为系统代理模式（127.0.0.1:\(inbound.port)，启动核心后自动开启系统代理）",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 3. Restart managed sing-box using derived config and enable macOS system proxy.
+        await terminateManagedChild()
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            try? systemProxyManager.disableAll()
+            return conflictResp
+        }
+
+        do {
+            try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: prepared.configArg)
+            steps.append("derived_core_started")
+        } catch let startError {
+            // Anti-blackhole + rollback: clear system proxies immediately and restore previous mode.
+            try? systemProxyManager.disableAll()
+            await terminateManagedChild()
+            steps.append("startup_failed_proxies_cleared")
+            takeoverMode = previousMode
+            try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: previousMode), in: config.coreDir)
+
+            if previousMode == .tun {
+                let sourceArg = resolveConfigArgument()
+                if (try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds), configArg: sourceArg)) != nil {
+                    intentionallyStopped = false
+                    steps.append("rolled_back_to_tun")
+                    return .failure(
+                        code: .startupFailedRolledBack,
+                        message: "系统代理模式启动健康检查失败（\(startError.localizedDescription)），已清除系统代理并自动回滚至 TUN 模式。",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                }
+            }
+            return .failure(
+                code: .startupFailed,
+                message: "系统代理模式启动失败，已清除系统代理：\(startError.localizedDescription)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        do {
+            try systemProxyManager.enableLoopbackProxy(
+                host: inbound.host,
+                port: inbound.port,
+                bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+            )
+            steps.append("system_proxy_enabled:\(inbound.host):\(inbound.port)")
+        } catch let proxyError {
+            try? systemProxyManager.disableAll()
+            await terminateManagedChild()
+            steps.append("system_proxy_enable_failed_rolled_back")
+            takeoverMode = previousMode
+            try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: previousMode), in: config.coreDir)
+            if previousMode == .tun {
+                let sourceArg = resolveConfigArgument()
+                _ = try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds), configArg: sourceArg)
+            }
+            return .failure(
+                code: .systemProxyFailed,
+                message: "开启 macOS 系统代理失败，已清除系统代理并回滚：\(proxyError.localizedDescription)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        takeoverMode = .systemProxy
+        intentionallyStopped = false
+        try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: config.coreDir)
+        return .success(
+            message: "已切换至系统代理模式（\(inbound.host):\(inbound.port)）",
+            status: currentStatus(),
+            steps: steps
+        )
     }
 
     // MARK: - 4-Step Safe Core Update
@@ -495,6 +796,7 @@ public actor HelperDaemonEngine {
                         steps: steps
                     )
                 } catch let rollbackError {
+                    try? systemProxyManager.disableAll()
                     return .failure(
                         code: .internalError,
                         message: "新核心启动失败且自动回滚异常：\(rollbackError.localizedDescription)",
@@ -504,6 +806,7 @@ public actor HelperDaemonEngine {
                 }
             }
 
+            try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
                 message: "新核心启动失败且无旧版备份可回滚：\(startError.localizedDescription)",
@@ -559,6 +862,7 @@ public actor HelperDaemonEngine {
                 steps: steps
             )
         } catch {
+            try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
                 message: "回滚核心后启动失败：\(error.localizedDescription)",
@@ -693,6 +997,7 @@ public actor HelperDaemonEngine {
                         steps: steps
                     )
                 } catch let rollbackError {
+                    try? systemProxyManager.disableAll()
                     return .failure(
                         code: .internalError,
                         message: "清理缓存后重启失败（\(startError.localizedDescription)），且恢复 cache.db 或重启失败：\(rollbackError.localizedDescription)",
@@ -701,6 +1006,7 @@ public actor HelperDaemonEngine {
                     )
                 }
             }
+            try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
                 message: "清理缓存后重启失败：\(startError.localizedDescription)",
@@ -715,6 +1021,8 @@ public actor HelperDaemonEngine {
     public func shutdown() async {
         intentionallyStopped = true
         await terminateManagedChild()
+        // Anti-blackhole guarantee: unconditionally disable macOS system proxies on daemon exit (SIGTERM/SIGINT).
+        try? systemProxyManager.disableAll()
     }
 
     // MARK: - Cache DB Path Boundary Validation (P0-2)
@@ -850,8 +1158,40 @@ public actor HelperDaemonEngine {
         return ("-c", config.configPath.path)
     }
 
-    private func runConfigCheck(binaryURL: URL) -> String? {
-        let resolved = resolveConfigArgument()
+    private struct PreparedLaunchConfig {
+        let configArg: (flag: String, path: String)
+        let inbound: DetectedProxyInbound?
+    }
+
+    private func prepareConfig(for mode: TakeoverMode) throws -> PreparedLaunchConfig {
+        let sourceArg = resolveConfigArgument()
+        if mode == .tun {
+            return PreparedLaunchConfig(configArg: sourceArg, inbound: nil)
+        }
+        guard sourceArg.flag == "-c" else {
+            throw TakeoverConfigError.directoryConfigUnsupportedForSystemProxy
+        }
+        let sourceURL = URL(fileURLWithPath: sourceArg.path)
+        let sourceData: Data
+        do {
+            sourceData = try Data(contentsOf: sourceURL)
+        } catch {
+            throw TakeoverConfigError.configReadFailed(error.localizedDescription)
+        }
+        let (derivedData, inbound) = try TakeoverConfigDeriver.deriveSystemProxyConfig(from: sourceData)
+        let derivedURL = try TakeoverConfigDeriver.writeDerivedRuntimeConfig(derivedData, coreDir: config.coreDir)
+        return PreparedLaunchConfig(configArg: ("-c", derivedURL.path), inbound: inbound)
+    }
+
+    private func activeConfigArgForCurrentMode() -> (flag: String, path: String) {
+        if takeoverMode == .systemProxy, let prepared = try? prepareConfig(for: .systemProxy) {
+            return prepared.configArg
+        }
+        return resolveConfigArgument()
+    }
+
+    private func runConfigCheck(binaryURL: URL, configArg: (flag: String, path: String)? = nil) -> String? {
+        let resolved = configArg ?? activeConfigArgForCurrentMode()
         do {
             let output = try ProcessRunner.run(
                 executable: binaryURL.path,
@@ -908,9 +1248,12 @@ public actor HelperDaemonEngine {
         return handle
     }
 
-    private func launchManagedChild(graceSeconds: TimeInterval) async throws {
+    private func launchManagedChild(
+        graceSeconds: TimeInterval,
+        configArg: (flag: String, path: String)? = nil
+    ) async throws {
         try FileManager.default.createDirectory(at: config.coreDir, withIntermediateDirectories: true)
-        let resolved = resolveConfigArgument()
+        let resolved = configArg ?? activeConfigArgForCurrentMode()
 
         let process = Process()
         process.executableURL = config.binaryPath

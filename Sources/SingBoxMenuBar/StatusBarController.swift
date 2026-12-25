@@ -106,7 +106,7 @@ final class StatusBarController: NSObject {
             restartItem.isEnabled = !busy
             menu.addItem(restartItem)
         } else {
-            let hintItem = NSMenuItem(title: "未安装守护服务（运行 scripts/install-daemon.sh）", action: nil, keyEquivalent: "")
+            let hintItem = NSMenuItem(title: "未安装守护服务（可在面板一键初始化）", action: nil, keyEquivalent: "")
             hintItem.isEnabled = false
             menu.addItem(hintItem)
         }
@@ -116,6 +116,27 @@ final class StatusBarController: NSObject {
             reconnectItem.target = self
             menu.addItem(reconnectItem)
         }
+
+        // 2b. Mutually exclusive Takeover Mode radio items (TUN vs System Proxy)
+        menu.addItem(.separator())
+        let takeoverHeader = NSMenuItem(title: "接管模式（互斥）", action: nil, keyEquivalent: "")
+        takeoverHeader.isEnabled = false
+        menu.addItem(takeoverHeader)
+
+        let tunItem = NSMenuItem(title: "TUN 模式", action: #selector(menuSelectTakeoverMode(_:)), keyEquivalent: "")
+        tunItem.target = self
+        tunItem.representedObject = TakeoverMode.tun.rawValue
+        tunItem.state = appState.takeoverMode == .tun ? .on : .off
+        tunItem.isEnabled = appState.helperInstalled && !appState.isDaemonBusy
+        menu.addItem(tunItem)
+
+        let proxyTitle = appState.mixedInboundPort.map { "系统代理模式（127.0.0.1:\($0)）" } ?? "系统代理模式"
+        let proxyItem = NSMenuItem(title: proxyTitle, action: #selector(menuSelectTakeoverMode(_:)), keyEquivalent: "")
+        proxyItem.target = self
+        proxyItem.representedObject = TakeoverMode.systemProxy.rawValue
+        proxyItem.state = appState.takeoverMode == .systemProxy ? .on : .off
+        proxyItem.isEnabled = appState.helperInstalled && !appState.isDaemonBusy
+        menu.addItem(proxyItem)
 
         menu.addItem(.separator())
 
@@ -217,6 +238,13 @@ final class StatusBarController: NSObject {
 
     @objc private func menuRestartCore() {
         Task { await appState.restartCoreService() }
+    }
+
+    @objc private func menuSelectTakeoverMode(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let mode = TakeoverMode(rawValue: raw) {
+            Task { await appState.setTakeoverMode(mode) }
+        }
     }
 
     @objc private func menuUpdateCore() {

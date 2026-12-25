@@ -41,10 +41,14 @@
 
 ## 4. 分阶段路线
 - **Phase 0（已定稿）**：锁定 Direction B（精密仪表盘精修版）、原生 `type: "api"` gRPC-Web 架构与 4-Tab 设置页原型。
-- **Phase 1（当前阶段）**：零第三方依赖 SwiftPM 原生原型 — 直连 `127.0.0.1:20124` gRPC-Web API、Keychain 密钥管理、Direction B 面板、原生右键菜单、实时内存与网速、GitHub Releases 更新提醒、只读 Rule-Set 检查、`SMAppService.mainApp` 登录自启；**不动现网 `sing-box` / `GUI.for.SingBox` 进程**。
-- **Phase 2**：`sing-box` 裸核 `launchd` 独立目录迁移、安全启停与核心热更新。
-  - **重要技术说明（ad-hoc 签名约束）**：由于本机无 Developer ID 签名，ad-hoc 签名应用无法直接注册 `SMAppService.daemon`；Phase 2 采用受控本地 `LaunchDaemon` + Unix Domain Socket（权限 `600`，显式配置 `WorkingDirectory`，严禁明文免密 `sudoers`）封装启停/重启、4 步安全核心升级（SHA256 校验 → 备份旧二进制 → `sing-box check` → 原子替换重启 + 失败回滚）及带 `cache.db` 备份的 Rule-Set 强制刷新。
-- **Phase 3**：订阅流量余量展示（`Subscription-Userinfo` 响应头 / 本机统计回退）与双机（Mac Studio + MacBook Air）打包部署脚本。
+- **Phase 1（已完成）**：零第三方依赖 SwiftPM 原生原型 — 直连 `127.0.0.1:20124` gRPC-Web API、Keychain 密钥管理、Direction B 面板、原生右键菜单、实时内存与网速、GitHub Releases 更新提醒、只读 Rule-Set 检查、`SMAppService.mainApp` 登录自启。
+- **Phase 2（已完成）**：`sing-box` 裸核 `launchd` 独立目录迁移、安全启停与核心热更新。
+  - **重要技术说明（ad-hoc 签名约束）**：由于本机无 Developer ID 签名，ad-hoc 签名应用无法直接注册 `SMAppService.daemon`；Phase 2 采用受控本地 `LaunchDaemon` + Unix Domain Socket（权限 `600`，`LOCAL_PEERCRED` UID 校验，显式配置 `WorkingDirectory`，严禁明文免密 `sudoers`）封装启停/重启、4 步安全核心升级（SHA256 校验 → 备份旧二进制 → `sing-box check` → 原子替换重启 + 失败回滚）及带 `cache.db` 备份的 Rule-Set 强制刷新。
+- **Phase 3（已完成）**：
+  - 互斥接管模式切换（`TUN` ↔ `系统代理`）：派生只读去 TUN 运行配置 `.runtime/active-config.json`（`0700`/`0600`），不修改源 `config.json`，`stopCore`/`shutdown`/切回 TUN/卸载脚本均强制关闭系统代理防断网；主面板提供 `接管 [TUN | 系统代理]` 与 `TUN RUNNING` / `PROXY RUNNING` 状态，右键菜单提供互斥单选项。
+  - 订阅流量余量查询（`SubscriptionQuotaService`）：优先 `HEAD`/`GET` 解析 `Subscription-Userinfo` 响应头，支持常见 JSON 回退；不支持时诚实回退展示本次会话流量。
+  - 离线内嵌核心与一键初始化向导：`scripts/package-app.sh` 支持 `--bundle-core`（0755 去 SUID/SGID）与 `--dmg`，内置托管脚本；缺失托管环境时提供严格单引号转义的 macOS 管理员授权一键初始化向导。
+  - 双机私有 Git 配置同步（`ConfigSyncService`）：可选绑定本地 `sing-box-config` 仓库，支持只读状态检查、`git pull --ff-only` 安全拉取及 `sing-box check` 校验后推送。
 
 ## 5. 工程与安全红线
 1. **禁止双核心冲突**：任何时刻本机只能运行 **1 个** `sing-box` TUN 核心进程；切换/调试前必须确认旧进程已彻底退出。

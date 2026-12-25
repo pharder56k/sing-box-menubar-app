@@ -23,6 +23,12 @@ struct DashboardPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            // 0. Missing Environment One-Click Setup Card
+            if appState.needsEnvironmentSetup {
+                setupWizardBanner
+                hairline
+            }
+
             // 1. Disconnected Error Banner
             if let errorMessage = appState.connectionState.errorMessage {
                 errorBanner(message: errorMessage)
@@ -89,6 +95,46 @@ struct DashboardPanelView: View {
     }
 
     // MARK: - Banners
+
+    private var setupWizardBanner: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "wand.and.stars")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text("检测到本机尚未初始化 sing-box 托管环境")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                Button {
+                    Task { await appState.runOneClickSetupWizard() }
+                } label: {
+                    HStack(spacing: 5) {
+                        if appState.isRunningSetupWizard {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.7)
+                        }
+                        Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                            .font(.system(size: 10.5, weight: .semibold))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5))
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
+
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Color.accentColor.opacity(0.09))
+    }
 
     private func errorBanner(message: String) -> some View {
         HStack(spacing: 8) {
@@ -245,7 +291,7 @@ struct DashboardPanelView: View {
                             .fill(statusDotColor)
                             .frame(width: 7, height: 7)
                         Text(statusLabel)
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold, design: appState.connectionState.isConnected ? .monospaced : .default))
                         Text("v\(appState.coreVersion)")
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -319,6 +365,49 @@ struct DashboardPanelView: View {
                 .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(RoundedRectangle(cornerRadius: 7).stroke(hairlineColor, lineWidth: 0.5))
             }
+
+            // Mutually exclusive Takeover Mode row: 接管 [TUN | 系统代理]
+            HStack(spacing: 8) {
+                Text("接管")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44, alignment: .leading)
+
+                HStack(spacing: 2) {
+                    ForEach(TakeoverMode.allCases) { mode in
+                        let selected = appState.takeoverMode == mode
+                        Button {
+                            Task { await appState.setTakeoverMode(mode) }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(mode.displayName)
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                if mode == .systemProxy, let port = appState.mixedInboundPort, selected {
+                                    Text(":\(port)")
+                                        .font(.system(size: 9.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(
+                                selected ? Color.primary.opacity(0.11) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 5)
+                            )
+                            .foregroundStyle(selected ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(appState.isDaemonBusy || !appState.helperInstalled)
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(hairlineColor, lineWidth: 0.5))
+                .opacity((appState.isDaemonBusy || !appState.helperInstalled) ? 0.55 : 1.0)
+                .help(appState.helperInstalled
+                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
+                      : "需先初始化本机守护服务才能切换接管模式")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -350,10 +439,14 @@ struct DashboardPanelView: View {
 
     private var statusLabel: String {
         switch appState.connectionState {
-        case .connected: return "运行中"
-        case .connecting: return "连接中"
-        case .stopped: return "已停止"
-        case .disconnected: return "未连接"
+        case .connected:
+            return appState.takeoverMode.runningBadgeTitle
+        case .connecting:
+            return "连接中"
+        case .stopped:
+            return "已停止"
+        case .disconnected:
+            return "未连接"
         }
     }
 
@@ -401,39 +494,85 @@ struct DashboardPanelView: View {
             .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(hairlineColor, lineWidth: 0.5))
 
-            // Session Traffic / Phase 3 Quota Bar
-            VStack(spacing: 4) {
-                HStack {
-                    Text("本次会话")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("↓ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.downlinkTotalBytes))))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.uplinkTotalBytes))))")
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                }
-
-                GeometryReader { geo in
-                    let total = Double(max(0, appState.downlinkTotalBytes + appState.uplinkTotalBytes))
-                    let downRatio = total > 0 ? Double(max(0, appState.downlinkTotalBytes)) / total : 0.0
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.07))
-                        if total > 0 {
-                            HStack(spacing: 1) {
-                                Capsule()
-                                    .fill(downloadAccent.opacity(0.85))
-                                    .frame(width: max(4, geo.size.width * downRatio))
-                                Capsule()
-                                    .fill(uploadAccent.opacity(0.85))
-                            }
-                        }
-                    }
-                }
-                .frame(height: 3.5)
+            // Session Traffic / Subscription Quota Bar
+            if case .available(let quota) = appState.subscriptionQuotaState {
+                subscriptionQuotaBar(quota: quota)
+            } else {
+                sessionTrafficBar
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
+    }
+
+    private func subscriptionQuotaBar(quota: SubscriptionQuotaInfo) -> some View {
+        let ratio = quota.usageRatio
+        let percent = Int(round(ratio * 100.0))
+        let barColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.75 ? .orange : downloadAccent)
+        let expirySuffix: String
+        if let days = quota.remainingDays() {
+            expirySuffix = days > 0 ? " · 剩余 \(days) 天" : " · 已到期"
+        } else {
+            expirySuffix = ""
+        }
+
+        return VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                Text("订阅流量\(expirySuffix)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(SubscriptionQuotaInfo.formatGigabytes(quota.usedBytes)) / \(SubscriptionQuotaInfo.formatGigabytes(quota.totalBytes)) · \(percent)%")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.07))
+                    if ratio > 0 {
+                        Capsule()
+                            .fill(barColor.opacity(0.88))
+                            .frame(width: max(4, geo.size.width * ratio))
+                    }
+                }
+            }
+            .frame(height: 3.5)
+        }
+    }
+
+    private var sessionTrafficBar: some View {
+        VStack(spacing: 4) {
+            HStack {
+                Text("本次会话")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.downlinkTotalBytes))))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.uplinkTotalBytes))))")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            GeometryReader { geo in
+                let total = Double(max(0, appState.downlinkTotalBytes + appState.uplinkTotalBytes))
+                let downRatio = total > 0 ? Double(max(0, appState.downlinkTotalBytes)) / total : 0.0
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.07))
+                    if total > 0 {
+                        HStack(spacing: 1) {
+                            Capsule()
+                                .fill(downloadAccent.opacity(0.85))
+                                .frame(width: max(4, geo.size.width * downRatio))
+                            Capsule()
+                                .fill(uploadAccent.opacity(0.85))
+                        }
+                    }
+                }
+            }
+            .frame(height: 3.5)
+        }
     }
 
     private func telemetryColumn(title: String, value: String, accent: Color) -> some View {
@@ -460,7 +599,8 @@ struct DashboardPanelView: View {
     // MARK: - Proxy Groups
 
     private var hasActiveTopBanners: Bool {
-        appState.connectionState.errorMessage != nil
+        appState.needsEnvironmentSetup
+            || appState.connectionState.errorMessage != nil
             || !appState.externalConflictPIDs.isEmpty
             || appState.isDaemonBusy
             || appState.toastMessage != nil

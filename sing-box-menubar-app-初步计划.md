@@ -81,9 +81,9 @@
 
 ```mermaid
 flowchart LR
-  P0["Phase 0: UI 与协议定稿（已完成）"] --> P1["Phase 1: 原生 gRPC-Web 仪表盘原型"]
-  P1 --> P2["Phase 2: 裸核 LaunchDaemon 与安全启停/更新"]
-  P2 --> P3["Phase 3: 订阅余量与双机部署"]
+  P0["Phase 0: UI 与协议定稿（已完成）"] --> P1["Phase 1: 原生 gRPC-Web 仪表盘原型（已完成）"]
+  P1 --> P2["Phase 2: 裸核 LaunchDaemon 与安全启停/更新（已完成）"]
+  P2 --> P3["Phase 3: 互斥接管、订阅余量与双机部署（已完成）"]
 ```
 
 ### Phase 0：UI 设计与协议定稿（已完成）
@@ -91,24 +91,26 @@ flowchart LR
 - 锁定彻底放弃 Clash API，切换 `sing-box 1.14` 原生 `type: "api"`（`127.0.0.1:20124` gRPC-Web）。
 - 锁定实时内存监控、核心版本检查、Rule-Set 只读健康检查与 `SMAppService.mainApp` 登录自启。
 
-### Phase 1：零第三方依赖 SwiftPM 原生原型（当前阶段，零系统权限风险）
+### Phase 1：零第三方依赖 SwiftPM 原生原型（已完成）
 - **目标**：不动现有运行中的 `sing-box` / `GUI.for.SingBox`，直连 `http://127.0.0.1:20124` 原生 gRPC-Web API 验证完整交互与稳定性。
 - **交付范围**：
   - `SingBoxCore` 可测库：Protobuf 线编解码 + gRPC-Web 帧解析、回环校验、`StartedService` 客户端、3s `SpeedSmoother`、`KeychainStore`、`CoreUpdateChecker`、只读 `RuleSetInspector`、`AppSettings`
   - `SingBoxMenuBar` 应用：三态菜单栏图标与网速、Direction B 浮动 `NSPanel`、原生右键 `NSMenu`、4-Tab 独立设置窗口（含真实 `SMAppService.mainApp` 登录项）
   - `SingBoxCoreTests` 单元测试与 `scripts/package-app.sh` 本地 `.app` 打包签名脚本
 
-### Phase 2：`sing-box` 裸核 `LaunchDaemon` 迁移、安全启停与热更新
+### Phase 2：`sing-box` 裸核 `LaunchDaemon` 迁移、安全启停与热更新（已完成）
 - **目标**：摆脱 `GUI.for.SingBox`，由系统级后台服务托管 `sing-box`，菜单栏应用可安全启停、一键升级核心与强制刷新规则集。
 - **关键架构约束（ad-hoc 签名注意）**：
   - 本机无付费 Apple Developer ID 签名，ad-hoc 签名应用无法使用 `SMAppService.daemon` 注册特权守护进程。
-  - 因此 Phase 2 采用独立安装的受控本地 `LaunchDaemon` + **Unix Domain Socket 控制封装**（socket 权限 `600`，plist 显式声明 `WorkingDirectory`，**严禁明文免密 `sudoers`**）提供最小化控制命令（start / stop / restart / status / safe-upgrade / refresh-ruleset）。
+  - 因此 Phase 2 采用独立安装的受控本地 `LaunchDaemon` + **Unix Domain Socket 控制封装**（socket 权限 `600`，`LOCAL_PEERCRED` UID 校验，plist 显式声明 `WorkingDirectory`，**严禁明文免密 `sudoers`**）提供最小化控制命令（start / stop / restart / status / safe-upgrade / refresh-ruleset）。
 - **4 步安全核心更新流程**：下载目标架构包并校验 SHA256 → 备份当前 `sing-box` 二进制 → 用新二进制执行 `sing-box check` 校验现网配置 → 原子替换并重启服务（任一步失败自动回滚）。
-- **Rule-Set 强制刷新**：先对 `cache.db` 做带时间戳备份，再清理远程规则集缓存并触发受控重载。
+- **Rule-Set 强制刷新**：先停核对 `cache.db` 做带时间戳一致性备份，再清理远程规则集缓存并触发受控重载（失败原子恢复）。
 
-### Phase 3：订阅流量余量与双机（Mac Studio + MacBook Air）适配
-- 核查订阅源 `Subscription-Userinfo` 响应头或用量接口；支持则展示已用/总量/到期日，不支持则如实展示本机统计流量。
-- 提供双机一键打包与部署脚本，两台 Mac 各自独立维护本地服务与 Keychain 密钥。
+### Phase 3：互斥接管切换、订阅流量余量与双机部署套件（已完成）
+- **TUN ↔ 系统代理互斥切换**：不修改源 `config.json`，按需派生去 TUN 配置至 `.runtime/active-config.json`（`0700`/`0600`），通过 `networksetup` 同步开关系统 HTTP/HTTPS/SOCKS 代理及标准绕过列表；`stopCore`、`shutdown`、切回 TUN 及 `uninstall-daemon.sh` 均无条件清除系统代理杜绝断网黑洞。
+- **订阅流量余量**：支持 `Subscription-Userinfo` 响应头与常见 JSON 用量接口，Keychain 安全存储订阅 Token；接口不支持时诚实回退展示本次会话流量。
+- **MacBook Air 离线打包与一键初始化**：`scripts/package-app.sh` 内置安装/迁移/卸载脚本并支持 `--bundle-core` 与 `--dmg` 打包；应用内提供严格单引号转义的一键管理员授权初始化向导。
+- **双机私有 Git 配置同步**：设置页可选绑定本地 `sing-box-config` 仓库，支持状态检测、`git pull --ff-only` 安全拉取及 `sing-box check` 校验后推送。
 
 ---
 

@@ -333,6 +333,41 @@ struct SettingsView: View {
 
     private var coreAndUpdatesTab: some View {
         VStack(alignment: .leading, spacing: 14) {
+            if appState.needsEnvironmentSetup {
+                settingsCard(title: "一键初始化本机托管环境") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("检测到本机尚未初始化 sing-box 托管环境（未安装 LaunchDaemon 或缺少托管核心）。选择一份现有 config.json 即可自动生成独立 0600 配置、写入 Keychain 密钥并安装守护服务。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 10) {
+                            Button {
+                                Task { await appState.runOneClickSetupWizard() }
+                            } label: {
+                                HStack(spacing: 6) {
+                                    if appState.isRunningSetupWizard {
+                                        ProgressView().controlSize(.small)
+                                    }
+                                    Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                                }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
+
+                            if let fb = appState.setupWizardFeedback {
+                                Text(fb)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.green)
+                            } else if let err = appState.setupWizardError {
+                                Text(err)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.red)
+                                    .lineLimit(2)
+                            }
+                        }
+                    }
+                }
+            }
+
             settingsCard(title: "sing-box 核心版本与更新检查") {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
@@ -551,6 +586,95 @@ struct SettingsView: View {
                     }
                 }
             }
+
+            settingsCard(title: "配置同步（双机私有 Git 仓库）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("可选绑定本机私有 sing-box-config Git 仓库（留空默认关闭），用于 Mac Studio 与 MacBook Air 安全同步规则配置。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 6) {
+                        TextField("本地 Git 仓库路径（例如 ~/sing-box-config，留空禁用）", text: $draft.draftSyncRepoPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+
+                        Button("选择目录…") {
+                            chooseSyncRepoDirectory()
+                        }
+
+                        Button("绑定") {
+                            appState.updateConfigSyncRepoPath(draft.draftSyncRepoPath)
+                        }
+                        .disabled(draft.draftSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines) == appState.configSyncRepoPath)
+
+                        if !appState.configSyncRepoPath.isEmpty {
+                            Button("清除", role: .destructive) {
+                                draft.draftSyncRepoPath = ""
+                                appState.updateConfigSyncRepoPath("")
+                            }
+                        }
+                    }
+
+                    if !appState.configSyncRepoPath.isEmpty {
+                        if let syncStatus = appState.configSyncStatus {
+                            HStack(spacing: 10) {
+                                statPill("分支", value: syncStatus.branch)
+                                statPill("工作区", value: syncStatus.isDirty ? "\(syncStatus.modifiedFileCount) 处修改" : "干净")
+                                if syncStatus.hasUpstream {
+                                    statPill("远端", value: "↑\(syncStatus.aheadCount) ↓\(syncStatus.behindCount)")
+                                } else {
+                                    statPill("远端", value: "未关联")
+                                }
+                                Spacer()
+                            }
+
+                            if let lastCommit = syncStatus.lastCommitSummary {
+                                Text("最近提交：\(lastCommit)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        HStack(spacing: 8) {
+                            Button {
+                                Task { await appState.refreshConfigSyncStatus(fetchRemote: true) }
+                            } label: {
+                                Text(appState.isConfigSyncBusy ? "检查中…" : "检查状态")
+                            }
+                            .disabled(appState.isConfigSyncBusy)
+
+                            Button {
+                                Task { await appState.pullConfigSyncRepo() }
+                            } label: {
+                                Text("安全拉取最新规则")
+                            }
+                            .disabled(appState.isConfigSyncBusy)
+
+                            Button {
+                                Task { await appState.validateAndPushConfigSyncRepo() }
+                            } label: {
+                                Text("校验并推送规则")
+                            }
+                            .disabled(appState.isConfigSyncBusy)
+
+                            Spacer()
+                        }
+                    }
+
+                    if let fb = appState.configSyncFeedback {
+                        Text(fb)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                            .lineLimit(2)
+                    } else if let err = appState.configSyncError {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                            .lineLimit(3)
+                    }
+                }
+            }
         }
     }
 
@@ -558,22 +682,18 @@ struct SettingsView: View {
 
     private var subscriptionTab: some View {
         VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "订阅流量余量配置（Phase 3 预览）") {
+            settingsCard(title: "订阅流量余量查询") {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Phase 3 将自动读取订阅源的 Subscription-Userinfo 响应头展示已用 / 总量 / 到期时间；若订阅源未提供则如实展示本机统计流量。")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        phaseBadge("Phase 3")
-                    }
+                    Text("自动读取订阅源的 Subscription-Userinfo 响应头或标准 JSON 用量接口，在主面板展示已用 / 总量 / 到期天数；若订阅源不支持则诚实回退展示本次会话流量。")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
 
-                    TextField("订阅地址 URL（仅用于 Phase 3 只读查询）", text: $draft.draftSubURL)
+                    TextField("订阅地址 URL（仅支持 http:// 或 https://）", text: $draft.draftSubURL)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
 
                     HStack(spacing: 8) {
-                        SecureField("订阅 Token（可选，存入 Keychain）", text: $draft.draftSubToken)
+                        SecureField("订阅 Token（可选，加密存入 Keychain，永不回显）", text: $draft.draftSubToken)
                             .textFieldStyle(.roundedBorder)
 
                         Button("保存配置") {
@@ -582,7 +702,7 @@ struct SettingsView: View {
                                 do {
                                     try appState.saveSubscriptionToken(draft.draftSubToken)
                                     draft.draftSubToken = ""
-                                    draft.subTokenFeedback = "订阅 Token 已加密存入 Keychain"
+                                    draft.subTokenFeedback = "订阅地址已保存，Token 已加密写入 macOS Keychain"
                                 } catch {
                                     draft.subTokenFeedback = error.localizedDescription
                                 }
@@ -599,6 +719,52 @@ struct SettingsView: View {
                         }
                     }
 
+                    HStack {
+                        Text("自动刷新频率")
+                            .font(.system(size: 12))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { appState.subscriptionRefreshFrequency },
+                            set: { appState.updateSubscriptionRefreshFrequency($0) }
+                        )) {
+                            ForEach(SubscriptionRefreshFrequency.allCases) { freq in
+                                Text(freq.displayName).tag(freq)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                    }
+
+                    Divider()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            appState.updateSubscriptionURL(draft.draftSubURL)
+                            if !draft.draftSubToken.isEmpty {
+                                try? appState.saveSubscriptionToken(draft.draftSubToken)
+                                draft.draftSubToken = ""
+                            }
+                            Task { await appState.refreshSubscriptionQuota(force: true) }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if appState.isFetchingSubscriptionQuota {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text(appState.isFetchingSubscriptionQuota ? "查询中…" : "立即查询")
+                            }
+                        }
+                        .disabled(draft.draftSubURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isFetchingSubscriptionQuota)
+
+                        if let fetched = appState.lastSubscriptionFetchDate {
+                            Text("上次查询：\(fetched.formatted(date: .abbreviated, time: .shortened))")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+
+                    subscriptionQuotaResultCard
+
                     if let subTokenFeedback = draft.subTokenFeedback {
                         Text(subTokenFeedback)
                             .font(.system(size: 11))
@@ -606,6 +772,48 @@ struct SettingsView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private var subscriptionQuotaResultCard: some View {
+        switch appState.subscriptionQuotaState {
+        case .unconfigured:
+            Text("当前未配置订阅地址，主面板将展示本次会话流量。")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        case .loading:
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("正在查询订阅流量…")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        case .available(let info):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    statPill("已用", value: SubscriptionQuotaInfo.formatGigabytes(info.usedBytes))
+                    statPill("总量", value: SubscriptionQuotaInfo.formatGigabytes(info.totalBytes))
+                    statPill("占比", value: "\(Int(round(info.usageRatio * 100)))%")
+                    if let days = info.remainingDays() {
+                        statPill("到期", value: days > 0 ? "剩余 \(days) 天" : "已到期")
+                    }
+                    Spacer()
+                }
+                Text("数据来源：\(info.source.displayName)" + (info.expireDate.map { " · 到期时间：\($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        case .unavailable(let reason):
+            Text(reason)
+                .font(.system(size: 11))
+                .foregroundStyle(.orange)
+        case .failed(let message):
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.red)
         }
     }
 
@@ -676,6 +884,18 @@ struct SettingsView: View {
         panel.message = "选择 sing-box config.json 文件或所在目录（仅只读解析）"
         if panel.runModal() == .OK, let url = panel.url {
             appState.updateConfigPath(url.path)
+        }
+    }
+
+    private func chooseSyncRepoDirectory() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "选择本地私有 sing-box-config Git 仓库目录"
+        if panel.runModal() == .OK, let url = panel.url {
+            draft.draftSyncRepoPath = url.path
+            appState.updateConfigSyncRepoPath(url.path)
         }
     }
 }

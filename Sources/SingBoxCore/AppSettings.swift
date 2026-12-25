@@ -1,5 +1,29 @@
 import Foundation
 
+public enum SubscriptionRefreshFrequency: String, CaseIterable, Identifiable, Sendable {
+    case every30Minutes = "30m"
+    case every60Minutes = "60m"
+    case manual = "manual"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .every30Minutes: return "每 30 分钟"
+        case .every60Minutes: return "每 60 分钟"
+        case .manual: return "仅手动"
+        }
+    }
+
+    public var intervalSeconds: TimeInterval? {
+        switch self {
+        case .every30Minutes: return 30 * 60
+        case .every60Minutes: return 60 * 60
+        case .manual: return nil
+        }
+    }
+}
+
 /// Non-secret user settings stored in UserDefaults.
 /// Secrets (API Bearer token, subscription token) are NEVER stored here; they live exclusively in KeychainStore.
 public final class AppSettings: @unchecked Sendable {
@@ -18,6 +42,9 @@ public final class AppSettings: @unchecked Sendable {
         static let configPath = "configPath"
         static let proxyEnvTemplate = "proxyEnvTemplate"
         static let subscriptionURL = "subscriptionURL"
+        static let subscriptionRefreshFrequency = "subscriptionRefreshFrequency"
+        static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
+        static let configSyncRepoPath = "configSyncRepoPath"
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
     }
 
@@ -94,6 +121,36 @@ public final class AppSettings: @unchecked Sendable {
     public var subscriptionURLString: String {
         get { defaults.string(forKey: Keys.subscriptionURL) ?? "" }
         set { defaults.set(newValue, forKey: Keys.subscriptionURL) }
+    }
+
+    public var subscriptionRefreshFrequency: SubscriptionRefreshFrequency {
+        get {
+            guard let raw = defaults.string(forKey: Keys.subscriptionRefreshFrequency),
+                  let parsed = SubscriptionRefreshFrequency(rawValue: raw) else {
+                return .every60Minutes
+            }
+            return parsed
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.subscriptionRefreshFrequency) }
+    }
+
+    public var lastSubscriptionFetchDate: Date? {
+        get {
+            let ts = defaults.double(forKey: Keys.lastSubscriptionFetchTimestamp)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue.timeIntervalSince1970, forKey: Keys.lastSubscriptionFetchTimestamp)
+            } else {
+                defaults.removeObject(forKey: Keys.lastSubscriptionFetchTimestamp)
+            }
+        }
+    }
+
+    public var configSyncRepoPath: String {
+        get { defaults.string(forKey: Keys.configSyncRepoPath) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.configSyncRepoPath) }
     }
 
     public var phase2DaemonAutostart: Bool {

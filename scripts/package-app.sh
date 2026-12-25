@@ -5,12 +5,60 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="SingBoxMenuBar"
 HELPER_NAME="SingBoxHelper"
 BUNDLE_ID="com.harder.sing-box-menubar"
-VERSION="0.2.0"
-BUILD_NUMBER="2"
+VERSION="0.3.0"
+BUILD_NUMBER="3"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
+DMG_PATH="${DIST_DIR}/${APP_NAME}.dmg"
+
+BUNDLE_CORE_PATH=""
+CREATE_DMG="0"
+
+usage() {
+    cat <<EOF
+Usage: $0 [options]
+
+Options:
+  --bundle-core <path>   Embed a verified arm64 sing-box binary into Contents/Resources/bundled-sing-box (0755, strips SUID/SGID) for 100% offline Air setup
+  --dmg                  Package dist/${APP_NAME}.dmg containing ${APP_NAME}.app + /Applications symlink via native hdiutil
+  -h, --help             Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --bundle-core)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --bundle-core requires a path argument." >&2
+                exit 1
+            fi
+            BUNDLE_CORE_PATH="$2"
+            shift 2
+            ;;
+        --dmg)
+            CREATE_DMG="1"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown option: $1" >&2
+            usage >&2
+            exit 1
+            ;;
+    esac
+done
 
 cd "${ROOT_DIR}"
+
+if [[ -n "${BUNDLE_CORE_PATH}" ]]; then
+    if [[ ! -f "${BUNDLE_CORE_PATH}" || ! -x "${BUNDLE_CORE_PATH}" ]]; then
+        echo "ERROR: --bundle-core must point to an executable regular file: ${BUNDLE_CORE_PATH}" >&2
+        exit 1
+    fi
+fi
 
 echo "==> Building ${APP_NAME} and ${HELPER_NAME} (release) via SwiftPM..."
 swift build -c release
@@ -30,13 +78,37 @@ fi
 
 echo "==> Assembling ${APP_BUNDLE}..."
 rm -rf "${APP_BUNDLE}"
-mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
+mkdir -p "${APP_BUNDLE}/Contents/MacOS" \
+         "${APP_BUNDLE}/Contents/Resources" \
+         "${APP_BUNDLE}/Contents/Resources/scripts"
 
 cp "${EXECUTABLE}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+chmod 0755 "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 
 cp "${HELPER_EXECUTABLE}" "${APP_BUNDLE}/Contents/MacOS/${HELPER_NAME}"
-chmod +x "${APP_BUNDLE}/Contents/MacOS/${HELPER_NAME}"
+chmod 0755 "${APP_BUNDLE}/Contents/MacOS/${HELPER_NAME}"
+
+echo "==> Bundling setup & daemon scripts..."
+for script_name in install-daemon.sh prepare-standalone-config.py uninstall-daemon.sh; do
+    SRC_SCRIPT="${ROOT_DIR}/scripts/${script_name}"
+    if [[ ! -f "${SRC_SCRIPT}" ]]; then
+        echo "ERROR: Required script missing: ${SRC_SCRIPT}" >&2
+        exit 1
+    fi
+    cp "${SRC_SCRIPT}" "${APP_BUNDLE}/Contents/Resources/scripts/${script_name}"
+    chmod 0755 "${APP_BUNDLE}/Contents/Resources/scripts/${script_name}"
+done
+
+if [[ -n "${BUNDLE_CORE_PATH}" ]]; then
+    echo "==> Embedding offline sing-box core -> Contents/Resources/bundled-sing-box..."
+    BUNDLED_CORE_DEST="${APP_BUNDLE}/Contents/Resources/bundled-sing-box"
+    cp "${BUNDLE_CORE_PATH}" "${BUNDLED_CORE_DEST}"
+    # Explicitly strip any SUID/SGID bits and enforce clean 0755 permissions.
+    chmod u-s,g-s "${BUNDLED_CORE_DEST}"
+    chmod 0755 "${BUNDLED_CORE_DEST}"
+    # Pre-sign embedded Mach-O binary so deep strict verification passes cleanly.
+    codesign --force --sign - "${BUNDLED_CORE_DEST}"
+fi
 
 echo "==> Generating AppIcon.icns..."
 ICON_PATH="${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
@@ -92,4 +164,22 @@ codesign --force --deep --sign - "${APP_BUNDLE}"
 echo "==> Verifying code signature..."
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-echo "==> Done: ${APP_BUNDLE} (includes ${APP_NAME} + ${HELPER_NAME})"
+if [[ "${CREATE_DMG}" == "1" ]]; then
+    echo "==> Building DMG image at ${DMG_PATH}..."
+    DMG_STAGE="$(mktemp -d "${DIST_DIR}/.dmg-stage.XXXXXX")"
+    trap 'rm -rf "${DMG_STAGE}"' EXIT
+    cp -R "${APP_BUNDLE}" "${DMG_STAGE}/${APP_NAME}.app"
+    ln -s /Applications "${DMG_STAGE}/Applications"
+    rm -f "${DMG_PATH}"
+    hdiutil create \
+        -volname "${APP_NAME}" \
+        -srcfolder "${DMG_STAGE}" \
+        -ov \
+        -format UDZO \
+        "${DMG_PATH}"
+    rm -rf "${DMG_STAGE}"
+    trap - EXIT
+    echo "==> Done DMG: ${DMG_PATH}"
+fi
+
+echo "==> Done: ${APP_BUNDLE} (includes ${APP_NAME} + ${HELPER_NAME} + bundled scripts)"

@@ -12,6 +12,9 @@ final class AppState {
     let keychain: KeychainStore
     let updateChecker: CoreUpdateChecker
     let helperClient: any HelperManaging
+    let subscriptionQuotaService: SubscriptionQuotaService
+    let configSyncService: ConfigSyncService
+    let setupWizard: SetupWizardCoordinator
 
     // Connection & Core Telemetry
     var connectionState: ConnectionState = .connecting
@@ -46,6 +49,8 @@ final class AppState {
     var configPath: String
     var proxyEnvTemplate: String
     var subscriptionURLString: String
+    var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
+    var configSyncRepoPath: String
     var phase2DaemonAutostart: Bool
 
     // Keychain status flags (never store secret values in observable UI properties)
@@ -77,6 +82,22 @@ final class AppState {
     var ruleSetReport: RuleSetInspectionReport?
     var ruleSetError: String?
 
+    // Phase 3: Subscription Quota
+    var subscriptionQuotaState: SubscriptionQuotaState = .unconfigured
+    var isFetchingSubscriptionQuota: Bool = false
+    var lastSubscriptionFetchDate: Date?
+
+    // Phase 3: One-Click Setup Wizard
+    var isRunningSetupWizard: Bool = false
+    var setupWizardFeedback: String?
+    var setupWizardError: String?
+
+    // Phase 3: Dual-Mac Private Git Config Sync
+    var configSyncStatus: ConfigSyncStatus?
+    var isConfigSyncBusy: Bool = false
+    var configSyncFeedback: String?
+    var configSyncError: String?
+
     // Transient UI feedback
     var toastMessage: String?
     private var toastDismissTask: Task<Void, Never>?
@@ -101,12 +122,18 @@ final class AppState {
         settings: AppSettings = AppSettings(),
         keychain: KeychainStore = KeychainStore(),
         updateChecker: CoreUpdateChecker = CoreUpdateChecker(),
-        helperClient: any HelperManaging = HelperSocketClient()
+        helperClient: any HelperManaging = HelperSocketClient(),
+        subscriptionQuotaService: SubscriptionQuotaService = SubscriptionQuotaService(),
+        configSyncService: ConfigSyncService = ConfigSyncService(),
+        setupWizard: SetupWizardCoordinator = SetupWizardCoordinator()
     ) {
         self.settings = settings
         self.keychain = keychain
         self.updateChecker = updateChecker
         self.helperClient = helperClient
+        self.subscriptionQuotaService = subscriptionQuotaService
+        self.configSyncService = configSyncService
+        self.setupWizard = setupWizard
 
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
@@ -118,11 +145,17 @@ final class AppState {
         self.configPath = settings.configPath
         self.proxyEnvTemplate = settings.proxyEnvTemplate
         self.subscriptionURLString = settings.subscriptionURLString
+        self.subscriptionRefreshFrequency = settings.subscriptionRefreshFrequency
+        self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
+        self.configSyncRepoPath = settings.configSyncRepoPath
         self.phase2DaemonAutostart = settings.phase2DaemonAutostart
 
         self.hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
         self.hasStoredSubscriptionToken = keychain.hasValue(for: .subscriptionToken)
         self.helperInstalled = helperClient.isHelperInstalled()
+        if self.subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            self.subscriptionQuotaState = .unconfigured
+        }
 
         refreshLoginItemStatus()
     }
@@ -148,6 +181,18 @@ final class AppState {
 
     var hasUnmanagedExternalConflict: Bool {
         helperInstalled && !(helperStatus?.running ?? false) && !externalConflictPIDs.isEmpty
+    }
+
+    var takeoverMode: TakeoverMode {
+        helperStatus?.takeoverMode ?? .tun
+    }
+
+    var mixedInboundPort: Int? {
+        helperStatus?.mixedInboundPort
+    }
+
+    var needsEnvironmentSetup: Bool {
+        !helperInstalled || (helperStatus?.coreVersion == nil)
     }
 
     var endpointHostPortDisplay: String {
@@ -257,6 +302,13 @@ final class AppState {
         if visible {
             speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
+            if !subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               SubscriptionQuotaService.shouldRefresh(
+                   frequency: subscriptionRefreshFrequency,
+                   lastFetched: lastSubscriptionFetchDate
+               ) {
+                Task { await refreshSubscriptionQuota(force: false) }
+            }
             if connectionState.isConnected {
                 restartStreamsForCurrentVisibility()
             } else if connectionState != .stopped {
@@ -340,6 +392,14 @@ final class AppState {
                     lastChecked: self.lastUpdateCheckDate
                 ) {
                     Task { await self.checkCoreUpdate(force: false) }
+                }
+
+                if !self.subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   SubscriptionQuotaService.shouldRefresh(
+                       frequency: self.subscriptionRefreshFrequency,
+                       lastFetched: self.lastSubscriptionFetchDate
+                   ) {
+                    Task { await self.refreshSubscriptionQuota(force: false) }
                 }
             } catch is CancellationError {
                 return
@@ -805,6 +865,205 @@ final class AppState {
         }
     }
 
+    func setTakeoverMode(_ mode: TakeoverMode) async {
+        guard !isDaemonBusy else { return }
+        guard helperInstalled else {
+            showToast("请先初始化本机守护服务后再切换接管模式")
+            return
+        }
+        guard takeoverMode != mode else { return }
+
+        isDaemonBusy = true
+        isIntentionalDaemonMutation = true
+        daemonOperationLabel = mode == .systemProxy
+            ? "正在派生去 TUN 配置并切换至系统代理模式…"
+            : "正在关闭系统代理并切换至 TUN 模式…"
+        daemonErrorMessage = nil
+        daemonFeedbackMessage = nil
+        cancelActiveTasks()
+        defer {
+            isDaemonBusy = false
+            isIntentionalDaemonMutation = false
+            daemonOperationLabel = nil
+        }
+
+        do {
+            let status = try await helperClient.setTakeoverMode(mode)
+            helperStatus = status
+            externalConflictPIDs = status.externalConflictPIDs
+            if let ver = status.coreVersion, !ver.isEmpty {
+                coreVersion = ver
+            }
+            let msg = mode == .systemProxy
+                ? "已切换至系统代理模式" + (status.mixedInboundPort.map { "（127.0.0.1:\($0)）" } ?? "")
+                : "已切换至 TUN 接管模式"
+            daemonFeedbackMessage = msg
+            showToast(msg)
+            onStatusBarNeedsUpdate?()
+            if status.running {
+                try? await Task.sleep(for: .milliseconds(600))
+                reconnect()
+            } else {
+                connectionState = .stopped
+                onStatusBarNeedsUpdate?()
+            }
+        } catch let err as HelperClientError {
+            handleDaemonClientError(err)
+            await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
+        } catch {
+            daemonErrorMessage = error.localizedDescription
+            showToast("切换接管模式失败：\(error.localizedDescription)")
+            await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
+        }
+    }
+
+    // MARK: - Phase 3 One-Click Setup Wizard
+
+    func runOneClickSetupWizard() async {
+        guard !isRunningSetupWizard, !isDaemonBusy else { return }
+        isRunningSetupWizard = true
+        setupWizardFeedback = nil
+        setupWizardError = nil
+        defer { isRunningSetupWizard = false }
+
+        let result = await setupWizard.runInteractiveSetup()
+        switch result {
+        case .cancelled:
+            return
+        case .failed(let message):
+            setupWizardError = message
+            showToast(message)
+        case .succeeded:
+            setupWizardFeedback = "本机托管环境已初始化，正在连接 sing-box…"
+            hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
+            await refreshHelperStatus()
+            inspectRuleSets()
+            if helperInstalled && helperStatus?.running == false && externalConflictPIDs.isEmpty {
+                await startCoreService()
+            } else {
+                reconnect(force: true)
+            }
+            setupWizardFeedback = "托管环境已就绪"
+        }
+    }
+
+    // MARK: - Phase 3 Subscription Quota
+
+    func updateSubscriptionRefreshFrequency(_ freq: SubscriptionRefreshFrequency) {
+        subscriptionRefreshFrequency = freq
+        settings.subscriptionRefreshFrequency = freq
+    }
+
+    func refreshSubscriptionQuota(force: Bool = true) async {
+        let trimmed = subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            subscriptionQuotaState = .unconfigured
+            return
+        }
+        if isFetchingSubscriptionQuota { return }
+        if !force && !SubscriptionQuotaService.shouldRefresh(
+            frequency: subscriptionRefreshFrequency,
+            lastFetched: lastSubscriptionFetchDate
+        ) {
+            return
+        }
+
+        isFetchingSubscriptionQuota = true
+        if subscriptionQuotaState == .unconfigured {
+            subscriptionQuotaState = .loading
+        }
+        defer { isFetchingSubscriptionQuota = false }
+
+        let token = try? keychain.read(for: .subscriptionToken)
+        let state = await subscriptionQuotaService.fetchQuota(urlString: trimmed, bearerToken: token)
+        subscriptionQuotaState = state
+        let now = Date()
+        lastSubscriptionFetchDate = now
+        settings.lastSubscriptionFetchDate = now
+    }
+
+    // MARK: - Phase 3 Private Git Config Sync
+
+    func updateConfigSyncRepoPath(_ path: String) {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        configSyncRepoPath = trimmed
+        settings.configSyncRepoPath = trimmed
+        configSyncError = nil
+        configSyncFeedback = nil
+        if trimmed.isEmpty {
+            configSyncStatus = nil
+        } else {
+            Task { await refreshConfigSyncStatus(fetchRemote: false) }
+        }
+    }
+
+    func refreshConfigSyncStatus(fetchRemote: Bool = true) async {
+        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            configSyncStatus = nil
+            configSyncError = nil
+            return
+        }
+        guard !isConfigSyncBusy else { return }
+        isConfigSyncBusy = true
+        configSyncError = nil
+        defer { isConfigSyncBusy = false }
+
+        do {
+            configSyncStatus = try await configSyncService.inspectStatus(
+                repoPath: trimmed,
+                fetchRemote: fetchRemote
+            )
+        } catch {
+            configSyncStatus = nil
+            configSyncError = error.localizedDescription
+        }
+    }
+
+    func pullConfigSyncRepo() async {
+        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isConfigSyncBusy else { return }
+        isConfigSyncBusy = true
+        configSyncError = nil
+        configSyncFeedback = nil
+        defer { isConfigSyncBusy = false }
+
+        do {
+            let output = try await configSyncService.safePull(repoPath: trimmed)
+            configSyncFeedback = "安全拉取完成：\(output)"
+            configSyncStatus = try? await configSyncService.inspectStatus(repoPath: trimmed, fetchRemote: false)
+        } catch {
+            configSyncError = error.localizedDescription
+        }
+    }
+
+    func validateAndPushConfigSyncRepo() async {
+        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isConfigSyncBusy else { return }
+        isConfigSyncBusy = true
+        configSyncError = nil
+        configSyncFeedback = nil
+        defer { isConfigSyncBusy = false }
+
+        let bundledCore = Bundle.main.resourceURL?.appendingPathComponent("bundled-sing-box").path
+        let preferredBin = FileManager.default.isExecutableFile(atPath: "\(HelperConstants.defaultCoreDir)/bin/sing-box")
+            ? "\(HelperConstants.defaultCoreDir)/bin/sing-box"
+            : bundledCore
+
+        do {
+            let output = try await configSyncService.validateAndPush(
+                repoPath: trimmed,
+                singBoxBinaryPath: preferredBin
+            )
+            configSyncFeedback = "校验并推送完成：\(output)"
+            configSyncStatus = try? await configSyncService.inspectStatus(repoPath: trimmed, fetchRemote: false)
+        } catch {
+            configSyncError = error.localizedDescription
+        }
+    }
+
     private func handleDaemonClientError(_ err: HelperClientError) {
         switch err {
         case .helperNotInstalled:
@@ -988,8 +1247,12 @@ final class AppState {
     }
 
     func updateSubscriptionURL(_ url: String) {
-        subscriptionURLString = url
-        settings.subscriptionURLString = url
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        subscriptionURLString = trimmed
+        settings.subscriptionURLString = trimmed
+        if trimmed.isEmpty {
+            subscriptionQuotaState = .unconfigured
+        }
     }
 
     func updatePhase2DaemonAutostart(_ enabled: Bool) {

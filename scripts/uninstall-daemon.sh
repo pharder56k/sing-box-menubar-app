@@ -18,6 +18,20 @@ fi
 echo "==> Booting out LaunchDaemon ${LABEL}..."
 launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
 
+# Anti-blackhole guarantee: unconditionally disable macOS HTTP/HTTPS/SOCKS system proxies
+# across all active network services so uninstalling can never leave a dead 127.0.0.1 proxy.
+echo "==> Disabling macOS system HTTP/HTTPS/SOCKS proxies across active network services..."
+if [[ -x "/usr/sbin/networksetup" ]]; then
+    while IFS= read -r svc; do
+        [[ -z "${svc}" ]] && continue
+        [[ "${svc}" == "An asterisk (*)"* ]] && continue
+        [[ "${svc}" == \** ]] && continue
+        /usr/sbin/networksetup -setwebproxystate "${svc}" off >/dev/null 2>&1 || true
+        /usr/sbin/networksetup -setsecurewebproxystate "${svc}" off >/dev/null 2>&1 || true
+        /usr/sbin/networksetup -setsocksfirewallproxystate "${svc}" off >/dev/null 2>&1 || true
+    done < <(/usr/sbin/networksetup -listallnetworkservices 2>/dev/null || true)
+fi
+
 if [[ -f "${PLIST_PATH}" ]]; then
     echo "==> Removing ${PLIST_PATH}..."
     rm -f "${PLIST_PATH}"

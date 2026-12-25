@@ -194,8 +194,20 @@ def build_keychain_command_and_stdin(
     return cmd, stdin_script
 
 
-def store_secret_in_keychain(secret: str, service: str, account: str) -> None:
-    cmd, stdin_script = build_keychain_command_and_stdin(secret=secret, service=service, account=account)
+def store_secret_in_keychain(
+    secret: str,
+    service: str,
+    account: str,
+    sudo_uid: str | None = None,
+    sudo_user: str | None = None,
+) -> None:
+    cmd, stdin_script = build_keychain_command_and_stdin(
+        secret=secret,
+        service=service,
+        account=account,
+        sudo_uid=sudo_uid,
+        sudo_user=sudo_user,
+    )
     proc = subprocess.run(cmd, input=stdin_script, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         stderr_clean = proc.stderr.strip() or f"exit code {proc.returncode}"
@@ -231,6 +243,16 @@ def main(argv: list[str] | None = None) -> int:
         "--store-keychain",
         action="store_true",
         help=f"Store the generated API secret into the desktop user's macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}) via security -i stdin.",
+    )
+    parser.add_argument(
+        "--target-uid",
+        default=None,
+        help="Optional macOS UID for --store-keychain when invoked as root (defaults to $SUDO_UID).",
+    )
+    parser.add_argument(
+        "--target-user",
+        default=None,
+        help="Optional macOS username for --store-keychain when invoked as root (defaults to $SUDO_USER).",
     )
     parser.add_argument(
         "--print-secret",
@@ -314,7 +336,13 @@ def main(argv: list[str] | None = None) -> int:
     print("Source config untouched:        " + str(source_path))
 
     if args.store_keychain:
-        store_secret_in_keychain(generated_secret, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
+        store_secret_in_keychain(
+            generated_secret,
+            KEYCHAIN_SERVICE,
+            KEYCHAIN_ACCOUNT,
+            sudo_uid=args.target_uid,
+            sudo_user=args.target_user,
+        )
         print(f"Stored API Bearer secret in macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}) via security -i stdin.")
         print(
             "Note: Because SingBoxMenuBar.app is ad-hoc signed, macOS Keychain may prompt once when the app first reads "
