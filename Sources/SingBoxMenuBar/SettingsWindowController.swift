@@ -138,9 +138,33 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let appearance = mode.nsAppearance
         window.appearance = appearance
         window.contentView?.appearance = appearance
+        updateTitlebarBackground()
         window.contentView?.needsLayout = true
         window.contentView?.needsDisplay = true
         window.invalidateShadow()
+    }
+
+    /// Seamlessly blends the NSToolbar titlebar into the SwiftUI body surface:
+    /// with `titlebarAppearsTransparent` the toolbar adopts `window.backgroundColor`,
+    /// so pin it to the exact body color for the resolved scheme. Resolved via
+    /// `AppState.resolvedColorScheme` (not `mode.nsAppearance`, which is `nil` for
+    /// `.system`) so live system Light/Dark switches — which re-enter through
+    /// `onAppearanceModeChanged` -> `applyAppearance` — update the chrome too.
+    private func updateTitlebarBackground() {
+        guard let window else { return }
+        if appState.resolvedColorScheme == .dark {
+            // Exact match with SettingsView's #111928 Midnight Slate Navy body.
+            window.backgroundColor = NSColor(
+                srgbRed: 17.0 / 255.0,
+                green: 25.0 / 255.0,
+                blue: 40.0 / 255.0,
+                alpha: 1.0
+            )
+            window.titlebarSeparatorStyle = .line
+        } else {
+            window.backgroundColor = .windowBackgroundColor
+            window.titlebarSeparatorStyle = .automatic
+        }
     }
 
     // Reclaim SwiftUI Settings view graph memory immediately on close (critical for 8GB MacBook Air).
@@ -171,6 +195,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         )
         win.title = draft.selectedTab.title
         win.minSize = NSSize(width: 560, height: 460)
+        win.titlebarAppearsTransparent = true
         win.appearance = appState.appearanceMode.nsAppearance
         win.contentViewController = hosting
         win.contentView?.appearance = appState.appearanceMode.nsAppearance
@@ -189,6 +214,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         win.center()
 
         self.window = win
+        updateTitlebarBackground()
         return win
     }
 
