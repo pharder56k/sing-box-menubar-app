@@ -1435,6 +1435,18 @@ final class AppState {
 
     // MARK: - Rule-Set Read-Only Inspector
 
+    /// Shows the live LaunchDaemon-managed `config.json` path when helper is installed and the user
+    /// has not overridden `configPath` with a custom path, avoiding the stale GUI.for.SingBox default.
+    var effectiveDisplayConfigPath: String {
+        if helperInstalled,
+           let helperConfig = helperStatus?.configPath,
+           !helperConfig.isEmpty,
+           configPath == AppSettings.defaultConfigPath {
+            return helperConfig
+        }
+        return configPath
+    }
+
     private func shouldUseHelperRuleSetSummary() -> Bool {
         guard helperInstalled else { return false }
         if configPath == AppSettings.defaultConfigPath {

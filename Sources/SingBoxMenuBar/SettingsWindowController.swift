@@ -78,7 +78,7 @@ final class SettingsDraftModel {
     func sync(from appState: AppState) {
         draftAPIURL = appState.apiBaseURLString
         draftProxyEnv = appState.proxyEnvTemplate
-        draftConfigPath = appState.configPath
+        draftConfigPath = appState.effectiveDisplayConfigPath
         draftSubURL = appState.subscriptionURLString
         draftSyncRepoPath = appState.configSyncRepoPath
 
@@ -119,6 +119,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         appState.inspectRuleSets()
         Task {
             await appState.refreshHelperStatus()
+            if draft.draftConfigPath == AppSettings.defaultConfigPath {
+                draft.draftConfigPath = appState.effectiveDisplayConfigPath
+            }
             await appState.refreshGroupsSnapshotIfNeeded()
             if !appState.configSyncRepoPath.isEmpty {
                 await appState.refreshConfigSyncStatus(fetchRemote: false)

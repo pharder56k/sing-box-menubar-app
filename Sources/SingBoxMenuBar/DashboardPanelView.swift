@@ -6,6 +6,9 @@ import SwiftUI
 @Observable
 final class DashboardPanelUIState {
     var maxPanelHeight: CGFloat = FloatingPanelController.absoluteMaxPanelHeight
+    var measuredTopChromeHeight: CGFloat = 304
+    var measuredFooterHeight: CGFloat = 41
+    var measuredGroupsContentHeight: CGFloat = 0
     var isHoveringUpdateCheck: Bool = false
     var hoveredRoutingMode: String?
     var hoveredTakeoverMode: TakeoverMode?
@@ -24,22 +27,30 @@ private struct PanelPillButtonStyle: ButtonStyle {
     var height: CGFloat = 22
 
     func makeBody(configuration: Configuration) -> some View {
-        let baseOpacity: Double = isDark ? 0.08 : 0.055
-        let hoverOpacity: Double = isDark ? 0.14 : 0.105
-        let pressOpacity: Double = isDark ? 0.19 : 0.15
-        let fillOpacity = configuration.isPressed ? pressOpacity : (isHovered ? hoverOpacity : baseOpacity)
-        let borderOpacity = isHovered ? (isDark ? 0.18 : 0.14) : (isDark ? 0.10 : 0.08)
+        let fillColor: Color
+        let borderColor: Color
+        if isDark {
+            let fillOpacity = configuration.isPressed ? 0.20 : (isHovered ? 0.15 : 0.09)
+            let borderOpacity = isHovered ? 0.24 : 0.14
+            fillColor = Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(fillOpacity)
+            borderColor = Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(borderOpacity)
+        } else {
+            let fillOpacity = configuration.isPressed ? 0.15 : (isHovered ? 0.105 : 0.055)
+            let borderOpacity = isHovered ? 0.14 : 0.08
+            fillColor = Color.primary.opacity(fillOpacity)
+            borderColor = Color.primary.opacity(borderOpacity)
+        }
 
         return configuration.label
             .padding(.horizontal, horizontalPadding)
             .frame(height: height)
             .background(
-                Color.primary.opacity(fillOpacity),
+                fillColor,
                 in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color.primary.opacity(borderOpacity), lineWidth: 0.5)
+                    .stroke(borderColor, lineWidth: 0.5)
             )
             .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
             .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -54,92 +65,226 @@ struct DashboardPanelView: View {
     let onOpenSettings: () -> Void
     let onPreferredHeightChange: (CGFloat) -> Void
 
-    // Precision instrument accent palette (tuned for crisp legibility in both Light and Dark modes)
+    // Midnight Slate Navy Dark Mode + Light Mode instrument tokens
     private var downloadAccent: Color {
-        isDark ? Color(red: 0.20, green: 0.83, blue: 0.60) : Color(red: 0.06, green: 0.72, blue: 0.51)
+        isDark
+            ? Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0) // #2DD4BF Teal-Emerald
+            : Color(red: 0.06, green: 0.72, blue: 0.51)
     }
     private var uploadAccent: Color {
-        isDark ? Color(red: 0.51, green: 0.55, blue: 0.98) : Color(red: 0.39, green: 0.40, blue: 0.95)
+        isDark
+            ? Color(red: 129.0 / 255.0, green: 140.0 / 255.0, blue: 248.0 / 255.0) // #818CF8 Indigo
+            : Color(red: 0.39, green: 0.40, blue: 0.95)
     }
     private var memoryAccent: Color {
-        isDark ? Color(red: 0.22, green: 0.74, blue: 0.97) : Color(red: 0.05, green: 0.65, blue: 0.91)
+        isDark
+            ? Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0) // #38BDF8 Sky Blue
+            : Color(red: 0.05, green: 0.65, blue: 0.91)
+    }
+    private var primaryTextColor: Color {
+        isDark
+            ? Color(red: 241.0 / 255.0, green: 245.0 / 255.0, blue: 249.0 / 255.0) // #F1F5F9
+            : Color.primary
+    }
+    private var secondaryTextColor: Color {
+        isDark
+            ? Color(red: 147.0 / 255.0, green: 168.0 / 255.0, blue: 196.0 / 255.0) // #93A8C4
+            : Color.secondary
+    }
+    private var tertiaryTextColor: Color {
+        isDark
+            ? Color(red: 147.0 / 255.0, green: 168.0 / 255.0, blue: 196.0 / 255.0).opacity(0.72)
+            : Color(nsColor: .tertiaryLabelColor)
     }
     private var hairlineColor: Color {
-        Color.primary.opacity(isDark ? 0.11 : 0.09)
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.11)
+            : Color.primary.opacity(0.09)
     }
 
     private var isDark: Bool {
         colorScheme == .dark
     }
 
+    private var panelBackgroundTint: Color {
+        // Midnight Slate Navy (#111928 @ 93%) blocks white-window washout while keeping deep navy elegance.
+        isDark
+            ? Color(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 40.0 / 255.0).opacity(0.93)
+            : Color.white.opacity(0.36)
+    }
+
+    private var footerSurfaceTint: Color {
+        isDark
+            ? Color(red: 10.0 / 255.0, green: 16.0 / 255.0, blue: 28.0 / 255.0).opacity(0.45)
+            : Color.clear
+    }
+
+    private var innerSpecularRim: some View {
+        let shape = RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous)
+        return Group {
+            if isDark {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.19),
+                            Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.08)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 1.0
+                )
+            } else {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.black.opacity(0.09), .black.opacity(0.13)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    ),
+                    lineWidth: 0.5
+                )
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var currentLayoutHeights: (groupsScrollHeight: CGFloat, panelHeight: CGFloat, isScrollable: Bool) {
+        let ordered = appState.orderedGroups
+        let fallbackGroups = ordered.isEmpty
+            ? 54.0
+            : ProxyGroupOrdering.naturalListHeight(groups: ordered, expandedTags: appState.expandedGroupTags)
+        let effectiveGroups = uiState.measuredGroupsContentHeight > 1.0
+            ? Double(uiState.measuredGroupsContentHeight)
+            : fallbackGroups
+        let chrome = Double(uiState.measuredTopChromeHeight + uiState.measuredFooterHeight)
+        let res = FloatingPanelGeometry.layoutHeights(
+            chromeHeight: chrome,
+            groupsContentHeight: effectiveGroups,
+            maxPanelHeight: Double(uiState.maxPanelHeight),
+            minPanelHeight: Double(FloatingPanelController.minPanelHeight)
+        )
+        return (CGFloat(res.groupsScrollHeight), CGFloat(res.panelHeight), res.isScrollable)
+    }
+
     var body: some View {
+        let layout = currentLayoutHeights
+
         VStack(spacing: 0) {
-            // 0. Missing Environment One-Click Setup Card
-            if appState.needsEnvironmentSetup {
-                setupWizardBanner
+            // Top chrome (all banners + header + telemetry + groups header) — measured live for exact sizing.
+            VStack(spacing: 0) {
+                // 0. Missing Environment One-Click Setup Card
+                if appState.needsEnvironmentSetup {
+                    setupWizardBanner
+                    hairline
+                }
+
+                // 1. Disconnected Error Banner
+                if let errorMessage = appState.connectionState.errorMessage {
+                    errorBanner(message: errorMessage)
+                    hairline
+                }
+
+                // 1b. External sing-box TUN Conflict Warning Banner
+                if !appState.externalConflictPIDs.isEmpty {
+                    conflictBanner(pids: appState.externalConflictPIDs)
+                    hairline
+                }
+
+                // 1c. Daemon Busy Progress Strip
+                if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
+                    daemonProgressBanner(label: opLabel)
+                    hairline
+                }
+
+                // 2. Transient Toast
+                if let toast = appState.toastMessage {
+                    toastBanner(message: toast)
+                    hairline
+                }
+
+                // 3. Core Update Strip
+                if appState.hasCoreUpdate, let latest = appState.latestRelease {
+                    coreUpdateStrip(latest: latest)
+                    hairline
+                }
+
+                // 4. Header: SING-BOX CORE + Status + Native Power Switch + Routing & Takeover Segmented Bars
+                headerSection
                 hairline
-            }
 
-            // 1. Disconnected Error Banner
-            if let errorMessage = appState.connectionState.errorMessage {
-                errorBanner(message: errorMessage)
+                // 5. 3-Column Monospaced Telemetry + Smooth Dual-Channel Sparkline + Session / Quota Bar
+                telemetrySection
                 hairline
-            }
 
-            // 1b. External sing-box TUN Conflict Warning Banner
-            if !appState.externalConflictPIDs.isEmpty {
-                conflictBanner(pids: appState.externalConflictPIDs)
+                // 6a. Outbound Groups Title Bar
+                proxyGroupsHeader
+            }
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { updateTopChromeHeight(geo.size.height) }
+                        .onChange(of: geo.size.height) { _, newHeight in
+                            updateTopChromeHeight(newHeight)
+                        }
+                }
+            )
+
+            // 6b. Collapsible Proxy Groups List (exact measured height, capped to fit panel with zero clipping)
+            proxyGroupsList(scrollHeight: layout.groupsScrollHeight, isScrollable: layout.isScrollable)
+
+            // 7. Compact Footer — measured live
+            VStack(spacing: 0) {
                 hairline
+                footerSection
             }
-
-            // 1c. Daemon Busy Progress Strip
-            if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
-                daemonProgressBanner(label: opLabel)
-                hairline
-            }
-
-            // 2. Transient Toast
-            if let toast = appState.toastMessage {
-                toastBanner(message: toast)
-                hairline
-            }
-
-            // 3. Core Update Strip
-            if appState.hasCoreUpdate, let latest = appState.latestRelease {
-                coreUpdateStrip(latest: latest)
-                hairline
-            }
-
-            // 4. Header: SING-BOX CORE + Status + Native Power Switch + Routing & Takeover Segmented Bars
-            headerSection
-            hairline
-
-            // 5. 3-Column Monospaced Telemetry + Smooth Dual-Channel Sparkline + Session / Quota Bar
-            telemetrySection
-            hairline
-
-            // 6. Collapsible Proxy Groups (adaptive screen-aware height)
-            proxyGroupsSection
-            hairline
-
-            // 7. Compact Footer
-            footerSection
+            .background(footerSurfaceTint)
+            .background(
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { updateFooterHeight(geo.size.height) }
+                        .onChange(of: geo.size.height) { _, newHeight in
+                            updateFooterHeight(newHeight)
+                        }
+                }
+            )
         }
         .frame(width: FloatingPanelController.panelWidth)
-        .fixedSize(horizontal: false, vertical: true)
-        .ignoresSafeArea()
-        .clipShape(RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous))
-        .background(
-            GeometryReader { geo in
-                Color.clear
-                    .onAppear { onPreferredHeightChange(geo.size.height) }
-                    .onChange(of: geo.size.height) { _, newHeight in
-                        onPreferredHeightChange(newHeight)
-                    }
-            }
-        )
         .frame(maxHeight: .infinity, alignment: .top)
+        .foregroundStyle(primaryTextColor)
+        .background(panelBackgroundTint)
+        .clipShape(RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous))
+        .overlay(innerSpecularRim)
+        .onAppear {
+            onPreferredHeightChange(layout.panelHeight)
+        }
+        .onChange(of: layout.panelHeight) { _, newHeight in
+            onPreferredHeightChange(newHeight)
+        }
+        .onChange(of: appState.expandedGroupTags) { _, _ in
+            onPreferredHeightChange(currentLayoutHeights.panelHeight)
+        }
+        .onChange(of: appState.orderedGroups.count) { _, _ in
+            onPreferredHeightChange(currentLayoutHeights.panelHeight)
+        }
         .preferredColorScheme(appState.appearanceMode.colorScheme)
+    }
+
+    private func updateTopChromeHeight(_ height: CGFloat) {
+        guard height > 0, abs(uiState.measuredTopChromeHeight - height) > 0.5 else { return }
+        uiState.measuredTopChromeHeight = height
+        onPreferredHeightChange(currentLayoutHeights.panelHeight)
+    }
+
+    private func updateFooterHeight(_ height: CGFloat) {
+        guard height > 0, abs(uiState.measuredFooterHeight - height) > 0.5 else { return }
+        uiState.measuredFooterHeight = height
+        onPreferredHeightChange(currentLayoutHeights.panelHeight)
+    }
+
+    private func updateGroupsContentHeight(_ height: CGFloat) {
+        guard height > 0, abs(uiState.measuredGroupsContentHeight - height) > 0.5 else { return }
+        uiState.measuredGroupsContentHeight = height
+        onPreferredHeightChange(currentLayoutHeights.panelHeight)
     }
 
     private var hairline: some View {
@@ -318,7 +463,7 @@ struct DashboardPanelView: View {
                     Text("SING-BOX CORE")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .tracking(0.8)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTextColor)
 
                     HStack(spacing: 5) {
                         Circle()
@@ -327,11 +472,11 @@ struct DashboardPanelView: View {
 
                         Text(statusLabel)
                             .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(primaryTextColor)
 
                         Text(headerMetaSuffix)
                             .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryTextColor)
                             .lineLimit(1)
 
                         Button {
@@ -395,7 +540,7 @@ struct DashboardPanelView: View {
                 Text("ROUTING")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTextColor)
                     .frame(width: 48, alignment: .leading)
 
                 HStack(spacing: 2) {
@@ -415,14 +560,14 @@ struct DashboardPanelView: View {
                                 )
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: 0.5)
+                                        .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: isDark ? 0.75 : 0.5)
                                 )
                                 .shadow(
                                     color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
                                     radius: selected ? 1.5 : 0,
                                     y: selected ? 0.5 : 0
                                 )
-                                .foregroundStyle(selected ? .primary : .secondary)
+                                .foregroundStyle(selected ? primaryTextColor : secondaryTextColor)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -442,7 +587,7 @@ struct DashboardPanelView: View {
             HStack(spacing: 8) {
                 Text("接管")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTextColor)
                     .frame(width: 48, alignment: .leading)
 
                 HStack(spacing: 2) {
@@ -458,7 +603,7 @@ struct DashboardPanelView: View {
                                 if mode == .systemProxy, let port = appState.mixedInboundPort, selected {
                                     Text(":\(port)")
                                         .font(.system(size: 9.5, design: .monospaced))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(secondaryTextColor)
                                 }
                             }
                             .frame(maxWidth: .infinity)
@@ -469,14 +614,14 @@ struct DashboardPanelView: View {
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: 0.5)
+                                    .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: isDark ? 0.75 : 0.5)
                             )
                             .shadow(
                                 color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
                                 radius: selected ? 1.5 : 0,
                                 y: selected ? 0.5 : 0
                             )
-                            .foregroundStyle(selected ? .primary : .secondary)
+                            .foregroundStyle(selected ? primaryTextColor : secondaryTextColor)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -501,19 +646,27 @@ struct DashboardPanelView: View {
     }
 
     private var segmentTrackBackground: Color {
-        Color.primary.opacity(isDark ? 0.09 : 0.055)
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.08)
+            : Color.primary.opacity(0.055)
     }
 
     private var activeSegmentBorder: Color {
-        isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08)
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.20)
+            : Color.black.opacity(0.08)
     }
 
     private func segmentFill(selected: Bool, hovered: Bool) -> Color {
         if selected {
-            return isDark ? Color.white.opacity(0.18) : Color(nsColor: .controlBackgroundColor)
+            return isDark
+                ? Color(red: 37.0 / 255.0, green: 54.0 / 255.0, blue: 83.0 / 255.0) // #253653
+                : Color(nsColor: .controlBackgroundColor)
         }
         if hovered {
-            return Color.primary.opacity(isDark ? 0.07 : 0.045)
+            return isDark
+                ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.09)
+                : Color.primary.opacity(0.045)
         }
         return .clear
     }
@@ -722,17 +875,17 @@ struct DashboardPanelView: View {
                 Text(title)
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .tracking(0.5)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTextColor)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(parts.number)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(primaryTextColor)
                 if !parts.unit.isEmpty {
                     Text(parts.unit)
                         .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTextColor)
                 }
             }
             .lineLimit(1)
@@ -754,44 +907,26 @@ struct DashboardPanelView: View {
 
     // MARK: - Proxy Groups
 
-    private var estimatedNonGroupsChromeHeight: Double {
-        var height = 0.0
-        if appState.needsEnvironmentSetup { height += 64.0 }
-        if appState.connectionState.errorMessage != nil { height += 44.0 }
-        if !appState.externalConflictPIDs.isEmpty { height += 44.0 }
-        if appState.isDaemonBusy, appState.daemonOperationLabel != nil { height += 36.0 }
-        if appState.toastMessage != nil { height += 32.0 }
-        if appState.hasCoreUpdate, appState.latestRelease != nil { height += 32.0 }
-        // Header (~116) + Telemetry (~146) + Groups title (~27) + Footer (~40) + Hairlines (~3)
-        height += 332.0
-        return height
+    private var proxyGroupsHeader: some View {
+        let ordered = appState.orderedGroups
+        return HStack {
+            Text("OUTBOUND GROUPS")
+                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                .tracking(0.6)
+                .foregroundStyle(secondaryTextColor)
+            Spacer()
+            Text("\(ordered.count) 组 · \(appState.connectionsOut) 连接")
+                .font(.system(size: 10, design: .monospaced))
+                .foregroundStyle(tertiaryTextColor)
+        }
+        .padding(.horizontal, 14)
+        .padding(.top, 9)
+        .padding(.bottom, 6)
     }
 
-    private var proxyGroupsSection: some View {
+    private func proxyGroupsList(scrollHeight: CGFloat, isScrollable: Bool) -> some View {
         let ordered = appState.orderedGroups
-        let availableGroupsMaxHeight = max(140.0, Double(uiState.maxPanelHeight) - estimatedNonGroupsChromeHeight)
-        let naturalHeight = ProxyGroupOrdering.naturalListHeight(
-            groups: ordered,
-            expandedTags: appState.expandedGroupTags
-        )
-        let scrollHeight = CGFloat(min(naturalHeight, availableGroupsMaxHeight))
-        let isScrollable = naturalHeight > availableGroupsMaxHeight + 1.0
-
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("OUTBOUND GROUPS")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(ordered.count) 组 · \(appState.connectionsOut) 连接")
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(.horizontal, 14)
-            .padding(.top, 9)
-            .padding(.bottom, 6)
-
+        return Group {
             if ordered.isEmpty {
                 HStack {
                     Spacer()
@@ -801,6 +936,15 @@ struct DashboardPanelView: View {
                     Spacer()
                 }
                 .padding(.vertical, 20)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { updateGroupsContentHeight(geo.size.height) }
+                            .onChange(of: geo.size.height) { _, newHeight in
+                                updateGroupsContentHeight(newHeight)
+                            }
+                    }
+                )
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
@@ -812,8 +956,17 @@ struct DashboardPanelView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        GeometryReader { geo in
+                            Color.clear
+                                .onAppear { updateGroupsContentHeight(geo.size.height) }
+                                .onChange(of: geo.size.height) { _, newHeight in
+                                    updateGroupsContentHeight(newHeight)
+                                }
+                        }
+                    )
                 }
-                .frame(height: scrollHeight)
+                .frame(height: max(0, scrollHeight))
                 .mask {
                     if isScrollable {
                         VStack(spacing: 0) {
@@ -861,19 +1014,19 @@ struct DashboardPanelView: View {
 
                         Text(group.tag)
                             .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(primaryTextColor)
                             .lineLimit(1)
 
                         if group.isSelectedNestedGroup {
                             Text("→ \(group.selected)")
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(tertiaryTextColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         } else {
                             Text(group.selected)
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTextColor)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
@@ -885,7 +1038,7 @@ struct DashboardPanelView: View {
                                 Text("\(delay) ms")
                                     .font(.system(size: 10, weight: .regular, design: .monospaced))
                                     .monospacedDigit()
-                                    .foregroundStyle(latencyColor(delay).opacity(0.55))
+                                    .foregroundStyle(latencyColor(delay).opacity(isDark ? 0.72 : 0.58))
                             } else {
                                 Text("\(delay) ms")
                                     .font(.system(size: 10.5, weight: .medium, design: .monospaced))
@@ -912,7 +1065,7 @@ struct DashboardPanelView: View {
                         } else {
                             Text("PING")
                                 .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(isDark ? primaryTextColor : secondaryTextColor)
                         }
                     }
                     .buttonStyle(
@@ -972,7 +1125,7 @@ struct DashboardPanelView: View {
 
                 Text(item.tag)
                     .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .foregroundStyle(isSelected ? primaryTextColor : secondaryTextColor)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -1018,7 +1171,7 @@ struct DashboardPanelView: View {
             .padding(.vertical, 5)
             .background(
                 isSelected
-                    ? downloadAccent.opacity(isDark ? 0.14 : 0.10)
+                    ? downloadAccent.opacity(isDark ? 0.15 : 0.10)
                     : (isHovered ? Color.primary.opacity(isDark ? 0.06 : 0.045) : Color.clear),
                 in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
@@ -1044,9 +1197,9 @@ struct DashboardPanelView: View {
     }
 
     private func latencyColor(_ ms: Int32) -> Color {
-        if ms <= 120 { return downloadAccent }
-        if ms <= 280 { return isDark ? Color(red: 0.98, green: 0.68, blue: 0.25) : .orange }
-        return isDark ? Color(red: 0.98, green: 0.42, blue: 0.42) : .red
+        if ms <= 120 { return downloadAccent } // #2DD4BF in Dark Mode
+        if ms <= 280 { return isDark ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0) : .orange } // #FCD34D in Dark Mode
+        return isDark ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0) : .red // #FDA4AF in Dark Mode
     }
 
     // MARK: - Compact Footer
@@ -1059,7 +1212,7 @@ struct DashboardPanelView: View {
                     .frame(width: 5.5, height: 5.5)
                 Text(appState.endpointHostPortDisplay)
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTextColor)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -1072,6 +1225,7 @@ struct DashboardPanelView: View {
             } label: {
                 Text("Dashboard ↗")
                     .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(primaryTextColor)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(
@@ -1094,6 +1248,7 @@ struct DashboardPanelView: View {
             } label: {
                 Text("Proxy Env")
                     .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(primaryTextColor)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .buttonStyle(
@@ -1116,6 +1271,7 @@ struct DashboardPanelView: View {
             } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(primaryTextColor)
                     .frame(width: 14)
             }
             .buttonStyle(

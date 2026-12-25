@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SingBoxCore
 import SwiftUI
 
@@ -6,7 +7,6 @@ final class NonActivatingFloatingPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    // Prevent AppKit from shifting our precisely placed menu bar panel when using .titled + .fullSizeContentView.
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         frameRect
     }
@@ -17,7 +17,7 @@ final class FloatingPanelController: NSObject {
     static let panelWidth: CGFloat = 348
     static let cornerRadius: CGFloat = 16
     static let absoluteMaxPanelHeight: CGFloat = 760
-    static let minPanelHeight: CGFloat = 300
+    static let minPanelHeight: CGFloat = 280
     static let menuBarGap: CGFloat = 6
 
     private let appState: AppState
@@ -28,6 +28,13 @@ final class FloatingPanelController: NSObject {
     private var globalMonitor: Any?
     private var localMonitor: Any?
     private weak var anchorButton: NSStatusBarButton?
+
+    // Strictly preserved anchor coordinates from show(relativeTo:) so resizing (expand OR collapse)
+    // NEVER drifts the panel's top edge away from the 6pt menu bar gap.
+    private var anchorOriginX: CGFloat?
+    private var anchorTopY: CGFloat?
+    private var pendingPreferredHeight: CGFloat?
+    private var resizeScheduled: Bool = false
 
     var isVisible: Bool {
         panel?.isVisible ?? false
@@ -77,8 +84,15 @@ final class FloatingPanelController: NSObject {
     }
 
     private func currentMaxPanelHeight(for screen: NSScreen?) -> CGFloat {
-        let visibleHeight = (screen ?? anchorButton?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
-        return max(360, min(Self.absoluteMaxPanelHeight, visibleHeight - 80))
+        let visibleHeight = Double((screen ?? anchorButton?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)
+        return CGFloat(
+            FloatingPanelGeometry.maxPanelHeight(
+                visibleScreenHeight: visibleHeight,
+                absoluteMaxHeight: Double(Self.absoluteMaxPanelHeight),
+                screenMargin: 80.0,
+                minHeight: 360.0
+            )
+        )
     }
 
     private func ensurePanel() -> NonActivatingFloatingPanel {
@@ -87,20 +101,16 @@ final class FloatingPanelController: NSObject {
         }
 
         let initialRect = NSRect(x: 0, y: 0, width: Self.panelWidth, height: 500)
-        // Use .titled + .fullSizeContentView + hidden titlebar chrome so WindowServer computes native
-        // rounded-corner masking & soft drop shadow with ZERO square gray corner artifacts on macOS 26/27.
+        // Borderless non-activating panel paired with a 9-part rounded-mask NSVisualEffectView:
+        // - Zero 1px pure-black AppKit `.titled` outer border ring in Dark Mode
+        // - Zero 32pt hidden titlebar contentLayoutRect inset
+        // - Zero 4-corner square gray backdrop/shadow artifacts (WindowServer shadow follows maskImage alpha)
         let newPanel = NonActivatingFloatingPanel(
             contentRect: initialRect,
-            styleMask: [.titled, .fullSizeContentView, .nonactivatingPanel],
+            styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        newPanel.titlebarAppearsTransparent = true
-        newPanel.titleVisibility = .hidden
-        newPanel.titlebarSeparatorStyle = .none
-        newPanel.standardWindowButton(.closeButton)?.isHidden = true
-        newPanel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        newPanel.standardWindowButton(.zoomButton)?.isHidden = true
         newPanel.level = .statusBar
         newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
         newPanel.isOpaque = false
@@ -119,7 +129,7 @@ final class FloatingPanelController: NSObject {
                 self?.onOpenSettings()
             },
             onPreferredHeightChange: { [weak self] preferredHeight in
-                self?.resizePanelIfNeeded(preferredHeight: preferredHeight)
+                self?.scheduleResize(preferredHeight: preferredHeight)
             }
         )
 
@@ -127,13 +137,11 @@ final class FloatingPanelController: NSObject {
         // Explicitly locked Phase 0 constraint: prevent NSHostingView auto-resizing feedback loops.
         host.sizingOptions = []
         host.safeAreaRegions = []
-        host.translatesAutoresizingMaskIntoConstraints = true
-        host.autoresizingMask = [.width, .height]
-        host.frame = NSRect(origin: .zero, size: initialRect.size)
+        host.translatesAutoresizingMaskIntoConstraints = false
         applyRoundedTransparentLayer(to: host)
         self.hostingView = host
 
-        let container = makeGlassOrBlurContainer(frame: NSRect(origin: .zero, size: initialRect.size), hostingView: host)
+        let container = makeVibrantRoundedContainer(frame: NSRect(origin: .zero, size: initialRect.size), hostingView: host)
         newPanel.contentView = container
         self.panel = newPanel
         return newPanel
@@ -147,32 +155,69 @@ final class FloatingPanelController: NSObject {
         view.layer?.masksToBounds = true
     }
 
-    private func makeGlassOrBlurContainer(frame: NSRect, hostingView: NSView) -> NSView {
+    /// Creates a 9-part stretchable rounded mask image so `NSVisualEffectView`'s backdrop layer and
+    /// WindowServer shadow follow the exact 16pt rounded rectangle at any dynamic height with zero square corners.
+    private static func makeRoundedMaskImage(cornerRadius: CGFloat) -> NSImage {
+        let edge = cornerRadius * 2.0 + 2.0
+        let size = NSSize(width: edge, height: edge)
+        let image = NSImage(size: size, flipped: false) { rect in
+            NSColor.black.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: cornerRadius, yRadius: cornerRadius).fill()
+            return true
+        }
+        image.capInsets = NSEdgeInsets(
+            top: cornerRadius,
+            left: cornerRadius,
+            bottom: cornerRadius,
+            right: cornerRadius
+        )
+        image.resizingMode = .stretch
+        return image
+    }
+
+    private func makeVibrantRoundedContainer(frame: NSRect, hostingView: NSView) -> NSView {
         let wrapper = NSView(frame: frame)
         wrapper.autoresizingMask = [.width, .height]
         applyRoundedTransparentLayer(to: wrapper)
 
-        if #available(macOS 26.0, *) {
-            let glass = NSGlassEffectView(frame: wrapper.bounds)
-            glass.autoresizingMask = [.width, .height]
-            glass.cornerRadius = Self.cornerRadius
-            glass.style = .regular
-            applyRoundedTransparentLayer(to: glass)
-            glass.contentView = hostingView
-            wrapper.addSubview(glass)
-            return wrapper
-        } else {
-            let blur = NSVisualEffectView(frame: wrapper.bounds)
-            blur.autoresizingMask = [.width, .height]
-            blur.material = .popover
-            blur.blendingMode = .behindWindow
-            blur.state = .active
-            applyRoundedTransparentLayer(to: blur)
-            blur.layer?.borderWidth = 0.5
-            blur.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.35).cgColor
-            blur.addSubview(hostingView)
-            wrapper.addSubview(blur)
-            return wrapper
+        let blur = NSVisualEffectView(frame: wrapper.bounds)
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        blur.material = .popover
+        blur.blendingMode = .behindWindow
+        blur.state = .active
+        blur.maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
+        applyRoundedTransparentLayer(to: blur)
+
+        wrapper.addSubview(blur)
+        blur.addSubview(hostingView)
+
+        NSLayoutConstraint.activate([
+            blur.leadingAnchor.constraint(equalTo: wrapper.leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: wrapper.trailingAnchor),
+            blur.topAnchor.constraint(equalTo: wrapper.topAnchor),
+            blur.bottomAnchor.constraint(equalTo: wrapper.bottomAnchor),
+
+            hostingView.leadingAnchor.constraint(equalTo: blur.leadingAnchor),
+            hostingView.trailingAnchor.constraint(equalTo: blur.trailingAnchor),
+            hostingView.topAnchor.constraint(equalTo: blur.topAnchor),
+            hostingView.bottomAnchor.constraint(equalTo: blur.bottomAnchor),
+        ])
+
+        return wrapper
+    }
+
+    /// Coalesces SwiftUI geometry callbacks onto the next main-queue turn so `panel.setFrame` never
+    /// re-enters `NSHostingView.layout()` mid-pass when expanding or collapsing outbound groups.
+    private func scheduleResize(preferredHeight: CGFloat) {
+        pendingPreferredHeight = preferredHeight
+        guard !resizeScheduled else { return }
+        resizeScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.resizeScheduled = false
+            if let height = self.pendingPreferredHeight {
+                self.resizePanelIfNeeded(preferredHeight: height)
+            }
         }
     }
 
@@ -182,16 +227,29 @@ final class FloatingPanelController: NSObject {
         if abs(panelUIState.maxPanelHeight - maxH) > 1.0 {
             panelUIState.maxPanelHeight = maxH
         }
-        let clamped = min(max(preferredHeight, Self.minPanelHeight), maxH)
-        guard abs(panel.frame.height - clamped) > 1.0 else { return }
 
-        var frame = panel.frame
-        let topY = frame.maxY
-        frame.size.width = Self.panelWidth
-        frame.size.height = clamped
-        frame.origin.y = topY - clamped
-        panel.setFrame(frame, display: true)
+        let topY = anchorTopY ?? panel.frame.maxY
+        let originX = anchorOriginX ?? panel.frame.origin.x
+        let target = FloatingPanelGeometry.resizedFrame(
+            originX: Double(originX),
+            anchorTopY: Double(topY),
+            width: Double(Self.panelWidth),
+            preferredHeight: Double(preferredHeight),
+            minHeight: Double(Self.minPanelHeight),
+            maxHeight: Double(maxH)
+        )
+        let targetRect = NSRect(x: target.x, y: target.y, width: target.width, height: target.height)
+
+        let heightDelta = abs(panel.frame.height - targetRect.height)
+        let topDelta = abs(panel.frame.maxY - targetRect.maxY)
+        guard heightDelta > 0.5 || topDelta > 0.5 else { return }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        panel.setFrame(targetRect, display: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.invalidateShadow()
+        CATransaction.commit()
     }
 
     private func position(panel: NSPanel, relativeTo button: NSStatusBarButton) {
@@ -205,15 +263,37 @@ final class FloatingPanelController: NSObject {
         panelUIState.maxPanelHeight = maxH
 
         let width = Self.panelWidth
-        let height = min(max(panel.frame.height, Self.minPanelHeight), maxH)
         var originX = buttonRectOnScreen.midX - width / 2.0
         originX = max(visibleFrame.minX + 8, min(originX, visibleFrame.maxX - width - 8))
-        // Always maintain a crisp 6pt breathing gap below the true menu bar bottom edge.
-        let topY = min(buttonRectOnScreen.minY, visibleFrame.maxY) - Self.menuBarGap
-        let originY = topY - height
 
-        panel.setFrame(NSRect(x: originX, y: originY, width: width, height: height), display: true)
+        // Always maintain a crisp 6pt breathing gap below the true menu bar bottom edge and lock anchorTopY.
+        let topY = CGFloat(
+            FloatingPanelGeometry.anchorTopY(
+                buttonMinY: Double(buttonRectOnScreen.minY),
+                visibleFrameMaxY: Double(visibleFrame.maxY),
+                menuBarGap: Double(Self.menuBarGap)
+            )
+        )
+        self.anchorOriginX = originX
+        self.anchorTopY = topY
+
+        let preferredH = pendingPreferredHeight ?? panel.frame.height
+        let target = FloatingPanelGeometry.resizedFrame(
+            originX: Double(originX),
+            anchorTopY: Double(topY),
+            width: Double(width),
+            preferredHeight: Double(preferredH),
+            minHeight: Double(Self.minPanelHeight),
+            maxHeight: Double(maxH)
+        )
+        let targetRect = NSRect(x: target.x, y: target.y, width: target.width, height: target.height)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        panel.setFrame(targetRect, display: true)
+        panel.contentView?.layoutSubtreeIfNeeded()
         panel.invalidateShadow()
+        CATransaction.commit()
     }
 
     private func installDismissMonitors() {

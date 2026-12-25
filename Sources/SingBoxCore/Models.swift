@@ -302,3 +302,73 @@ public enum ConnectionState: Equatable, Sendable {
         return nil
     }
 }
+
+public struct PanelRect: Equatable, Sendable {
+    public let x: Double
+    public let y: Double
+    public let width: Double
+    public let height: Double
+
+    public var maxY: Double { y + height }
+
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+    }
+}
+
+public enum FloatingPanelGeometry {
+    /// Computes the panel's maximum height capped by `min(absoluteMaxHeight, visibleHeight - screenMargin)`.
+    public static func maxPanelHeight(
+        visibleScreenHeight: Double,
+        absoluteMaxHeight: Double = 760.0,
+        screenMargin: Double = 80.0,
+        minHeight: Double = 360.0
+    ) -> Double {
+        max(minHeight, min(absoluteMaxHeight, visibleScreenHeight - screenMargin))
+    }
+
+    /// Computes the locked top Y coordinate `min(buttonMinY, visibleMaxY) - menuBarGap` below the menu bar.
+    public static func anchorTopY(
+        buttonMinY: Double,
+        visibleFrameMaxY: Double,
+        menuBarGap: Double = 6.0
+    ) -> Double {
+        min(buttonMinY, visibleFrameMaxY) - menuBarGap
+    }
+
+    /// Allocates exact groups scroll height and total panel height from real measured chrome & groups heights,
+    /// guaranteeing total content height never overflows the panel and never undercuts chrome + visible list.
+    public static func layoutHeights(
+        chromeHeight: Double,
+        groupsContentHeight: Double,
+        maxPanelHeight: Double,
+        minPanelHeight: Double = 280.0
+    ) -> (groupsScrollHeight: Double, panelHeight: Double, isScrollable: Bool) {
+        let safeChrome = max(0.0, chromeHeight)
+        let safeGroups = max(0.0, groupsContentHeight)
+        let maxGroupsHeight = max(0.0, maxPanelHeight - safeChrome)
+        let groupsScrollHeight = min(safeGroups, maxGroupsHeight)
+        let isScrollable = safeGroups > maxGroupsHeight + 1.0
+        let rawPanelHeight = safeChrome + groupsScrollHeight
+        let panelHeight = min(maxPanelHeight, max(minPanelHeight, ceil(rawPanelHeight)))
+        return (groupsScrollHeight, panelHeight, isScrollable)
+    }
+
+    /// Computes a resized frame strictly pinned to `anchorTopY` so `result.maxY == anchorTopY`
+    /// on both expand (grow) and collapse (shrink).
+    public static func resizedFrame(
+        originX: Double,
+        anchorTopY: Double,
+        width: Double,
+        preferredHeight: Double,
+        minHeight: Double = 280.0,
+        maxHeight: Double
+    ) -> PanelRect {
+        let clampedHeight = min(max(ceil(preferredHeight), minHeight), maxHeight)
+        let originY = anchorTopY - clampedHeight
+        return PanelRect(x: originX, y: originY, width: width, height: clampedHeight)
+    }
+}

@@ -10,27 +10,49 @@ struct SettingsView: View {
     private let installDaemonCommand = "sudo ./scripts/install-daemon.sh"
 
     private var downloadAccent: Color {
-        isDark ? Color(red: 0.20, green: 0.83, blue: 0.60) : Color(red: 0.06, green: 0.72, blue: 0.51)
+        isDark
+            ? Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0) // #2DD4BF
+            : Color(red: 0.06, green: 0.72, blue: 0.51)
     }
 
     private var uploadAccent: Color {
-        isDark ? Color(red: 0.51, green: 0.55, blue: 0.98) : Color(red: 0.39, green: 0.40, blue: 0.95)
+        isDark
+            ? Color(red: 129.0 / 255.0, green: 140.0 / 255.0, blue: 248.0 / 255.0) // #818CF8
+            : Color(red: 0.39, green: 0.40, blue: 0.95)
     }
 
     private var isDark: Bool {
         colorScheme == .dark
     }
 
+    private var windowSurfaceColor: Color {
+        isDark
+            ? Color(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 40.0 / 255.0) // #111928 Midnight Slate Navy
+            : Color(nsColor: .windowBackgroundColor)
+    }
+
     private var cardSurfaceColor: Color {
-        isDark ? Color.white.opacity(0.055) : Color(nsColor: .controlBackgroundColor)
+        isDark
+            ? Color(red: 24.0 / 255.0, green: 35.0 / 255.0, blue: 56.0 / 255.0) // #182338
+            : Color(nsColor: .controlBackgroundColor)
     }
 
     private var cardBorderColor: Color {
-        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.12) // #94C5FF @ 12%
+            : Color.black.opacity(0.08)
     }
 
     private var hairlineColor: Color {
-        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.11)
+            : Color.black.opacity(0.07)
+    }
+
+    private var nestedSurfaceColor: Color {
+        isDark
+            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.07)
+            : Color.primary.opacity(0.03)
     }
 
     var body: some View {
@@ -51,7 +73,7 @@ struct SettingsView: View {
             .padding(.vertical, 18)
         }
         .frame(minWidth: 560, minHeight: 460)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(windowSurfaceColor)
         .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
 
@@ -843,7 +865,7 @@ struct SettingsView: View {
                                 commitDraftConfigPath()
                             }
 
-                        if draft.draftConfigPath.trimmingCharacters(in: .whitespacesAndNewlines) != appState.configPath {
+                        if draft.draftConfigPath.trimmingCharacters(in: .whitespacesAndNewlines) != appState.effectiveDisplayConfigPath {
                             Button("应用") {
                                 commitDraftConfigPath()
                             }
@@ -933,7 +955,7 @@ struct SettingsView: View {
                                     }
                                 }
                             }
-                            .background(Color.primary.opacity(isDark ? 0.03 : 0.025), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .background(nestedSurfaceColor, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                             .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
 
                             if report.entries.count > 12 {
@@ -1462,7 +1484,7 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color.primary.opacity(isDark ? 0.06 : 0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .background(nestedSurfaceColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
     }
 
     // MARK: - Helpers
@@ -1483,7 +1505,7 @@ struct SettingsView: View {
         let trimmed = draft.draftConfigPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         draft.draftConfigPath = trimmed
-        if trimmed != appState.configPath {
+        if trimmed != appState.effectiveDisplayConfigPath {
             appState.updateConfigPath(trimmed)
         }
     }

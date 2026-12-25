@@ -403,6 +403,63 @@ struct SingBoxGRPCWebClientTests {
         defaults.set("invalid-mode", forKey: "appearanceMode")
         #expect(AppSettings(defaults: defaults).appearanceMode == .system)
     }
+
+    @Test("FloatingPanelGeometry preserves anchorTopY on expand/collapse and never clips chrome + visible list")
+    func floatingPanelGeometryResizeAndLayoutMath() {
+        // 1. Anchor top Y always maintains crisp 6pt gap below true menu bar edge
+        let topY = FloatingPanelGeometry.anchorTopY(buttonMinY: 1054, visibleFrameMaxY: 1048, menuBarGap: 6)
+        #expect(topY == 1042)
+
+        // 2. Screen-aware max height caps at 760 on large displays and visibleHeight - 80 on 13-inch Air
+        #expect(FloatingPanelGeometry.maxPanelHeight(visibleScreenHeight: 1400) == 760)
+        #expect(FloatingPanelGeometry.maxPanelHeight(visibleScreenHeight: 740) == 660)
+
+        // 3. Expanding then collapsing keeps maxY strictly pinned to anchorTopY (zero downward drift)
+        let expanded = FloatingPanelGeometry.resizedFrame(
+            originX: 900,
+            anchorTopY: topY,
+            width: 348,
+            preferredHeight: 742.4,
+            minHeight: 280,
+            maxHeight: 760
+        )
+        #expect(expanded.height == 743)
+        #expect(expanded.maxY == topY)
+        #expect(expanded.y == topY - 743)
+
+        let collapsed = FloatingPanelGeometry.resizedFrame(
+            originX: 900,
+            anchorTopY: topY,
+            width: 348,
+            preferredHeight: 612.2,
+            minHeight: 280,
+            maxHeight: 760
+        )
+        #expect(collapsed.height == 613)
+        #expect(collapsed.maxY == topY)
+        #expect(collapsed.y == topY - 613)
+
+        // 4. Layout allocation never undercuts chrome + visible list height and caps cleanly when overflowing
+        let fitting = FloatingPanelGeometry.layoutHeights(
+            chromeHeight: 344.5,
+            groupsContentHeight: 368.0,
+            maxPanelHeight: 760.0
+        )
+        #expect(fitting.isScrollable == false)
+        #expect(fitting.groupsScrollHeight == 368.0)
+        #expect(fitting.panelHeight >= 344.5 + 368.0)
+        #expect(fitting.panelHeight <= 760.0)
+
+        let overflowing = FloatingPanelGeometry.layoutHeights(
+            chromeHeight: 344.5,
+            groupsContentHeight: 680.0,
+            maxPanelHeight: 760.0
+        )
+        #expect(overflowing.isScrollable == true)
+        #expect(overflowing.groupsScrollHeight == 760.0 - 344.5)
+        #expect(overflowing.panelHeight == 760.0)
+        #expect(overflowing.groupsScrollHeight + 344.5 <= overflowing.panelHeight)
+    }
 }
 
 // MARK: - Minimal Loopback HTTP Test Server (Zero Dependencies)
