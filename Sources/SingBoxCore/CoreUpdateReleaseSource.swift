@@ -421,11 +421,16 @@ private struct GitHubAssetDTO: Decodable {
     }
 }
 
-struct ProcessRunOutput: Sendable {
-    let exitCode: Int32
-    let stdout: String
-    let stderr: String
+public struct ProcessRunOutput: Sendable {
+    public let exitCode: Int32
+    public let stdout: String
+    public let stderr: String
 
+    public init(exitCode: Int32, stdout: String, stderr: String) {
+        self.exitCode = exitCode
+        self.stdout = stdout
+        self.stderr = stderr
+    }
     var combinedOutput: String {
         [stdout, stderr]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -434,7 +439,7 @@ struct ProcessRunOutput: Sendable {
     }
 
     /// Truncates combined output to `maxBytes` UTF-8 bytes so oversized subprocess logs never exceed the 64KB wire cap.
-    func truncatedCombinedOutput(maxBytes: Int = 6_144) -> String {
+    public func truncatedCombinedOutput(maxBytes: Int = 6_144) -> String {
         let full = combinedOutput
         let utf8 = full.utf8
         guard utf8.count > maxBytes else { return full }

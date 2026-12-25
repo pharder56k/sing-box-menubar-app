@@ -239,7 +239,8 @@ struct TakeoverModeTests {
         let engine = HelperDaemonEngine(
             config: config,
             processDetector: NoConflictProcessDetector(),
-            systemProxyManager: mockProxy
+            systemProxyManager: mockProxy,
+            tunDNSManager: StubTunDNSManager()
         )
 
         // 1. Start in default TUN mode: must disable system proxies first.
@@ -313,7 +314,8 @@ struct TakeoverModeTests {
         let engine = HelperDaemonEngine(
             config: config,
             processDetector: NoConflictProcessDetector(),
-            systemProxyManager: mockProxy
+            systemProxyManager: mockProxy,
+            tunDNSManager: StubTunDNSManager()
         )
 
         let startResp = await engine.handle(HelperRequest(command: .start))
@@ -342,7 +344,8 @@ struct TakeoverModeTests {
         let engine = HelperDaemonEngine(
             config: config,
             processDetector: NoConflictProcessDetector(),
-            systemProxyManager: mockProxy
+            systemProxyManager: mockProxy,
+            tunDNSManager: StubTunDNSManager()
         )
 
         let startResp = await engine.handle(HelperRequest(command: .start))

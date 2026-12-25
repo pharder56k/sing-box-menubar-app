@@ -322,7 +322,7 @@ public enum TakeoverConfigDeriver {
         try atomicWriteSecureFile(data: data, to: stateFileURL(in: coreDir), mode: 0o600)
     }
 
-    private static func atomicWriteSecureFile(data: Data, to destinationURL: URL, mode: mode_t) throws {
+    static func atomicWriteSecureFile(data: Data, to destinationURL: URL, mode: mode_t) throws {
         let fm = FileManager.default
         let parentDir = destinationURL.deletingLastPathComponent()
         try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
@@ -393,5 +393,13 @@ public enum TakeoverConfigDeriver {
                 userInfo: [NSLocalizedDescriptionKey: "原子替换失败：\(String(cString: strerror(err)))"]
             )
         }
+    }
+}
+
+/// Shared internal alias so other core modules (e.g. `TunDNSManager`) reuse the
+/// exact same atomic secure-write implementation as `TakeoverConfigDeriver`.
+enum SecureFileWriter {
+    static func atomicWrite(data: Data, to destinationURL: URL, mode: mode_t) throws {
+        try TakeoverConfigDeriver.atomicWriteSecureFile(data: data, to: destinationURL, mode: mode)
     }
 }

@@ -3,9 +3,10 @@ import Foundation
 public enum HelperConstants {
     /// Version of the privileged LaunchDaemon shipped inside this App build.
     /// Bump this whenever the helper binary / protocol changes (e.g. 0.4.0 added
-    /// the `install-app-update` command); the App compares the installed daemon's
+    /// the `install-app-update` command; 0.4.2 added TUN-mode system-DNS
+    /// adoption/restore); the App compares the installed daemon's
     /// reported version against it to offer a one-click daemon upgrade.
-    public static let helperVersion = "0.4.0"
+    public static let helperVersion = "0.4.2"
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)
@@ -203,6 +204,10 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
     public let ruleSetSummary: RuleSetInspectionReport?
     public let takeoverMode: TakeoverMode?
     public let mixedInboundPort: Int?
+    /// True when TUN DNS adoption is active (a `tun-dns-backup.json` exists).
+    /// Optional + custom-decoded so older/newer App and helper builds stay
+    /// wire-compatible in both directions.
+    public let tunDNSManaged: Bool?
 
     public init(
         running: Bool,
@@ -215,7 +220,8 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         helperVersion: String = HelperConstants.helperVersion,
         ruleSetSummary: RuleSetInspectionReport? = nil,
         takeoverMode: TakeoverMode? = nil,
-        mixedInboundPort: Int? = nil
+        mixedInboundPort: Int? = nil,
+        tunDNSManaged: Bool? = nil
     ) {
         self.running = running
         self.pid = pid
@@ -228,6 +234,33 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         self.ruleSetSummary = ruleSetSummary
         self.takeoverMode = takeoverMode
         self.mixedInboundPort = mixedInboundPort
+        self.tunDNSManaged = tunDNSManaged
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case running, pid, coreVersion, backupVersion, externalConflictPIDs
+        case configPath, cacheDBModifiedAt, helperVersion
+        case ruleSetSummary, takeoverMode, mixedInboundPort, tunDNSManaged
+    }
+
+    /// Custom decoder: older payloads without `tunDNSManaged` (and any field
+    /// added after a payload was produced) decode as nil instead of failing,
+    /// keeping the wire protocol backward/forward compatible.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.running = try container.decode(Bool.self, forKey: .running)
+        self.pid = try container.decodeIfPresent(Int32.self, forKey: .pid)
+        self.coreVersion = try container.decodeIfPresent(String.self, forKey: .coreVersion)
+        self.backupVersion = try container.decodeIfPresent(String.self, forKey: .backupVersion)
+        self.externalConflictPIDs = try container.decodeIfPresent([Int32].self, forKey: .externalConflictPIDs) ?? []
+        self.configPath = try container.decode(String.self, forKey: .configPath)
+        self.cacheDBModifiedAt = try container.decodeIfPresent(Date.self, forKey: .cacheDBModifiedAt)
+        self.helperVersion = try container.decodeIfPresent(String.self, forKey: .helperVersion)
+            ?? HelperConstants.helperVersion
+        self.ruleSetSummary = try container.decodeIfPresent(RuleSetInspectionReport.self, forKey: .ruleSetSummary)
+        self.takeoverMode = try container.decodeIfPresent(TakeoverMode.self, forKey: .takeoverMode)
+        self.mixedInboundPort = try container.decodeIfPresent(Int.self, forKey: .mixedInboundPort)
+        self.tunDNSManaged = try container.decodeIfPresent(Bool.self, forKey: .tunDNSManaged)
     }
 }
 

@@ -154,7 +154,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: MockReleaseFetcher(versionTag: "v1.14.9", scriptBody: ""),
-            processDetector: MockProcessDetector(externalPIDs: [55555])
+            processDetector: MockProcessDetector(externalPIDs: [55555]),
+            tunDNSManager: StubTunDNSManager()
         )
         let resp = await engine.handle(HelperRequest(command: .start))
         #expect(resp.ok == false)
@@ -167,7 +168,8 @@ struct CoreUpdateTransactionTests {
         let failingEngine = HelperDaemonEngine(
             config: config,
             releaseFetcher: MockReleaseFetcher(versionTag: "v1.14.9", scriptBody: ""),
-            processDetector: MockProcessDetector(externalPIDs: [], forcedError: ProcessDetectionError.psFailed("simulated"))
+            processDetector: MockProcessDetector(externalPIDs: [], forcedError: ProcessDetectionError.psFailed("simulated")),
+            tunDNSManager: StubTunDNSManager()
         )
         let failClosedResp = await failingEngine.handle(HelperRequest(command: .start))
         #expect(failClosedResp.ok == false)
@@ -206,7 +208,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: fetcher,
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         let startResp = await engine.handle(HelperRequest(command: .start))
@@ -248,7 +251,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: badCheckFetcher,
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         let startResp = await engine.handle(HelperRequest(command: .start))
@@ -279,7 +283,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: crashingFetcher,
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         let startResp = await engine.handle(HelperRequest(command: .start))
@@ -313,7 +318,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: mismatchFetcher,
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         let resp = await engine.handle(HelperRequest(command: .updateCore, targetVersion: "v1.14.9"))
@@ -487,7 +493,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: MockReleaseFetcher(versionTag: "v1.14.10", scriptBody: ""),
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
         let status = await engine.currentStatus()
         #expect(status.backupVersion == "1.14.9")
@@ -502,7 +509,8 @@ struct CoreUpdateTransactionTests {
         let engine = HelperDaemonEngine(
             config: config,
             releaseFetcher: MockReleaseFetcher(versionTag: "v1.14.9", scriptBody: ""),
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         _ = await engine.handle(HelperRequest(command: .start))
@@ -534,7 +542,8 @@ struct CoreUpdateTransactionTests {
         let failEngine = HelperDaemonEngine(
             config: failConfig,
             releaseFetcher: MockReleaseFetcher(versionTag: "v1.14.9", scriptBody: ""),
-            processDetector: MockProcessDetector(externalPIDs: [])
+            processDetector: MockProcessDetector(externalPIDs: []),
+            tunDNSManager: StubTunDNSManager()
         )
 
         _ = await failEngine.handle(HelperRequest(command: .start))

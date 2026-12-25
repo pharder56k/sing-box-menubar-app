@@ -188,7 +188,7 @@ struct HelperProtocolAndSocketTests {
                 allowedUID: getuid(),
                 healthGraceSeconds: 0.1
             )
-            let engine = HelperDaemonEngine(config: engineCfg)
+            let engine = HelperDaemonEngine(config: engineCfg, tunDNSManager: StubTunDNSManager())
             let rsServer = HelperUnixSocketServer(engine: engine)
             try rsServer.start()
             defer { rsServer.stop() }

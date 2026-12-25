@@ -153,23 +153,78 @@ public actor HelperDaemonEngine {
     private let releaseFetcher: any CoreReleaseFetching
     private let processDetector: any ExternalProcessDetecting
     private let systemProxyManager: any SystemProxyManaging
+    private let tunDNSManager: any TunDNSManaging
 
     private var managedProcess: Process?
     private var takeoverMode: TakeoverMode
     private var intentionallyStopped: Bool = false
     private var isMutatingOperationInProgress: Bool = false
+    /// Bumped on every intentional termination so stale crash callbacks can
+    /// never restore DNS adopted by a newer TUN run.
+    private var dnsGeneration: Int = 0
+    /// True between successful TUN DNS adoption and its restore.
+    private var tunDNSAdopted: Bool = false
 
     public init(
         config: HelperDaemonConfig,
         releaseFetcher: any CoreReleaseFetching = GitHubCoreReleaseFetcher(),
         processDetector: any ExternalProcessDetecting = SystemSingBoxProcessDetector(),
-        systemProxyManager: any SystemProxyManaging = NetworkSetupSystemProxyManager()
+        systemProxyManager: any SystemProxyManaging = NetworkSetupSystemProxyManager(),
+        tunDNSManager: (any TunDNSManaging)? = nil
     ) {
         self.config = config
         self.releaseFetcher = releaseFetcher
         self.processDetector = processDetector
         self.systemProxyManager = systemProxyManager
         self.takeoverMode = TakeoverConfigDeriver.loadState(in: config.coreDir).takeoverMode
+        if let tunDNSManager {
+            self.tunDNSManager = tunDNSManager
+        } else {
+            self.tunDNSManager = TunDNSManager(coreDir: config.coreDir, logger: { message in
+                fputs("[SingBoxHelper] \(message)\n", stderr)
+            })
+        }
+        // Startup recovery: a leftover TUN DNS backup with no TUN core running
+        // means a previous helper died without restoring (crash/kill/power
+        // loss). Restore it now; when the persisted mode is TUN we still
+        // restore first because no core is running yet — the next successful
+        // TUN start will re-adopt from the then-current values.
+        if self.takeoverMode == .systemProxy, self.tunDNSManager.hasBackup() {
+            let restored = self.tunDNSManager.restore()
+            fputs("[SingBoxHelper] TUN DNS 启动恢复：已按残留备份还原 \(restored.count) 个网卡\n", stderr)
+        } else if self.tunDNSManager.hasBackup() {
+            // TUN mode but no core running at engine birth: same reasoning —
+            // restore leaked DNS before anything else. Best-effort, logged.
+            let restored = self.tunDNSManager.restore()
+            fputs("[SingBoxHelper] TUN DNS 启动恢复：已按残留备份还原 \(restored.count) 个网卡（核心未运行）\n", stderr)
+        }
+    }
+
+    // MARK: - TUN DNS adoption helpers
+
+    /// Adopt managed DNS for a TUN run. Best-effort: listing/adoption failures
+    /// are logged and never block core startup (DNS stays whatever it was).
+    /// - Returns: a `steps` token to append, or nil.
+    private func adoptTunDNSIfNeeded() -> String? {
+        do {
+            let adopted = try tunDNSManager.adoptForTUN()
+            if tunDNSManager.hasBackup() {
+                tunDNSAdopted = true
+            }
+            return adopted.isEmpty ? nil : "tun_dns_adopted:\(adopted.joined(separator: ","))"
+        } catch {
+            fputs("[SingBoxHelper] TUN DNS 托管失败（继续启动核心）：\(error.localizedDescription)\n", stderr)
+            return nil
+        }
+    }
+
+    /// Restore managed DNS exactly once per adoption. Safe to call anywhere.
+    /// - Returns: a `steps` token to append, or nil.
+    private func restoreTunDNSIfAdopted() -> String? {
+        guard tunDNSAdopted || tunDNSManager.hasBackup() else { return nil }
+        let restored = tunDNSManager.restore()
+        tunDNSAdopted = false
+        return restored.isEmpty ? nil : "tun_dns_restored:\(restored.joined(separator: ","))"
     }
 
     // MARK: - RPC Dispatcher
@@ -250,7 +305,8 @@ public actor HelperDaemonEngine {
             helperVersion: HelperConstants.helperVersion,
             ruleSetSummary: ruleSetSummary,
             takeoverMode: takeoverMode,
-            mixedInboundPort: mixedPort
+            mixedInboundPort: mixedPort,
+            tunDNSManaged: tunDNSManager.hasBackup()
         )
     }
 
@@ -298,6 +354,9 @@ public actor HelperDaemonEngine {
 
     public func startCore() async -> HelperResponse {
         if let existingPID = runningManagedPID() {
+            if takeoverMode == .tun && !tunDNSAdopted {
+                _ = adoptTunDNSIfNeeded()
+            }
             return .success(message: "sing-box 核心已在运行（PID \(existingPID)）", status: currentStatus())
         }
 
@@ -357,6 +416,8 @@ public actor HelperDaemonEngine {
                     )
                 } catch {
                     try? systemProxyManager.disableAll()
+                    dnsGeneration += 1
+                    managedProcess?.terminationHandler = nil
                     await terminateManagedChild()
                     return .failure(
                         code: .systemProxyFailed,
@@ -365,6 +426,9 @@ public actor HelperDaemonEngine {
                     )
                 }
             }
+            if takeoverMode == .tun {
+                _ = adoptTunDNSIfNeeded()
+            }
             intentionallyStopped = false
             let msg = takeoverMode == .systemProxy
                 ? "sing-box 核心已启动（系统代理模式）"
@@ -372,6 +436,7 @@ public actor HelperDaemonEngine {
             return .success(message: msg, status: currentStatus())
         } catch {
             try? systemProxyManager.disableAll()
+            _ = restoreTunDNSIfAdopted()
             return .failure(
                 code: .startupFailed,
                 message: "启动 sing-box 核心失败：\(error.localizedDescription)",
@@ -382,9 +447,11 @@ public actor HelperDaemonEngine {
 
     public func stopCore() async -> HelperResponse {
         intentionallyStopped = true
+        dnsGeneration += 1
         await terminateManagedChild()
         // Anti-blackhole guarantee: unconditionally disable macOS system proxies whenever core stops.
         try? systemProxyManager.disableAll()
+        _ = restoreTunDNSIfAdopted()
         return .success(message: "sing-box 核心已停止", status: currentStatus())
     }
 
@@ -432,10 +499,12 @@ public actor HelperDaemonEngine {
             try? systemProxyManager.disableAll()
         }
 
+        dnsGeneration += 1
         await terminateManagedChild()
 
         if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
             try? systemProxyManager.disableAll()
+            _ = restoreTunDNSIfAdopted()
             return conflictResp
         }
 
@@ -453,6 +522,8 @@ public actor HelperDaemonEngine {
                     )
                 } catch {
                     try? systemProxyManager.disableAll()
+                    dnsGeneration += 1
+                    managedProcess?.terminationHandler = nil
                     await terminateManagedChild()
                     return .failure(
                         code: .systemProxyFailed,
@@ -461,10 +532,14 @@ public actor HelperDaemonEngine {
                     )
                 }
             }
+            if takeoverMode == .tun {
+                _ = adoptTunDNSIfNeeded()
+            }
             intentionallyStopped = false
             return .success(message: "sing-box 核心已重启", status: currentStatus())
         } catch {
             try? systemProxyManager.disableAll()
+            _ = restoreTunDNSIfAdopted()
             return .failure(
                 code: .startupFailed,
                 message: "重启后启动失败：\(error.localizedDescription)",
@@ -510,16 +585,20 @@ public actor HelperDaemonEngine {
             try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .tun), in: config.coreDir)
 
             if wasRunning {
+                dnsGeneration += 1
                 await terminateManagedChild()
                 if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+                    if let step = restoreTunDNSIfAdopted() { steps.append(step) }
                     return conflictResp
                 }
                 do {
                     try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: sourceArg)
+                    if let step = adoptTunDNSIfNeeded() { steps.append(step) }
                     intentionallyStopped = false
                     steps.append("tun_core_started")
                 } catch {
                     try? systemProxyManager.disableAll()
+                    if let step = restoreTunDNSIfAdopted() { steps.append(step) }
                     return .failure(
                         code: .startupFailed,
                         message: "切换至 TUN 模式启动失败：\(error.localizedDescription)",
@@ -580,6 +659,7 @@ public actor HelperDaemonEngine {
         if !wasRunning {
             // Anti-blackhole: never turn on macOS system proxy while core is stopped.
             try? systemProxyManager.disableAll()
+            if let step = restoreTunDNSIfAdopted() { steps.append(step) }
             takeoverMode = .systemProxy
             try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: config.coreDir)
             steps.append("persisted_system_proxy_mode_stopped")
@@ -591,7 +671,9 @@ public actor HelperDaemonEngine {
         }
 
         // 3. Restart managed sing-box using derived config and enable macOS system proxy.
+        dnsGeneration += 1
         await terminateManagedChild()
+        if let step = restoreTunDNSIfAdopted() { steps.append(step) }
         if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
             try? systemProxyManager.disableAll()
             return conflictResp
@@ -603,6 +685,8 @@ public actor HelperDaemonEngine {
         } catch let startError {
             // Anti-blackhole + rollback: clear system proxies immediately and restore previous mode.
             try? systemProxyManager.disableAll()
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
             steps.append("startup_failed_proxies_cleared")
             takeoverMode = previousMode
@@ -611,6 +695,7 @@ public actor HelperDaemonEngine {
             if previousMode == .tun {
                 let sourceArg = resolveConfigArgument()
                 if (try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds), configArg: sourceArg)) != nil {
+                    if let step = adoptTunDNSIfNeeded() { steps.append(step) }
                     intentionallyStopped = false
                     steps.append("rolled_back_to_tun")
                     return .failure(
@@ -638,13 +723,18 @@ public actor HelperDaemonEngine {
             steps.append("system_proxy_enabled:\(inbound.host):\(inbound.port)")
         } catch let proxyError {
             try? systemProxyManager.disableAll()
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
             steps.append("system_proxy_enable_failed_rolled_back")
             takeoverMode = previousMode
             try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: previousMode), in: config.coreDir)
             if previousMode == .tun {
                 let sourceArg = resolveConfigArgument()
-                _ = try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds), configArg: sourceArg)
+                if (try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds), configArg: sourceArg)) != nil {
+                    if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+                    intentionallyStopped = false
+                }
             }
             return .failure(
                 code: .systemProxyFailed,
@@ -776,6 +866,8 @@ public actor HelperDaemonEngine {
         // Step 4b: Stop old child, atomically swap binary, start new child, verify health grace window.
         let wasRunning = runningManagedPID() != nil
         if wasRunning {
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
         }
 
@@ -800,6 +892,9 @@ public actor HelperDaemonEngine {
 
         do {
             try await launchManagedChild(graceSeconds: config.healthGraceSeconds)
+            if takeoverMode == .tun {
+                if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+            }
             intentionallyStopped = false
             steps.append("step4c_health_verified:\(stagedVersion)")
             return .success(
@@ -809,6 +904,8 @@ public actor HelperDaemonEngine {
             )
         } catch let startError {
             steps.append("step4c_startup_failed_triggering_rollback")
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
 
             if let backupURL {
@@ -875,6 +972,8 @@ public actor HelperDaemonEngine {
         }
         steps.append("rollback_check_passed:\(backup.version)")
 
+        dnsGeneration += 1
+        managedProcess?.terminationHandler = nil
         await terminateManagedChild()
 
         if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
@@ -885,6 +984,9 @@ public actor HelperDaemonEngine {
             try atomicInstallBinary(from: backup.url, to: config.binaryPath)
             steps.append("rollback_swapped:\(backup.url.lastPathComponent)")
             try await launchManagedChild(graceSeconds: config.healthGraceSeconds)
+            if takeoverMode == .tun {
+                if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+            }
             intentionallyStopped = false
             steps.append("rollback_restarted:\(backup.version)")
             return .success(
@@ -945,6 +1047,8 @@ public actor HelperDaemonEngine {
         }
 
         // P1-3: Stop managed sing-box child FIRST so cache.db is cleanly closed (crash-consistent backup).
+        dnsGeneration += 1
+        managedProcess?.terminationHandler = nil
         await terminateManagedChild()
         steps.append("core_stopped_for_consistent_backup")
 
@@ -1010,6 +1114,8 @@ public actor HelperDaemonEngine {
             )
         } catch let startError {
             steps.append("restart_failed_restoring_cache_db")
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
 
             if let backupCacheURL {
@@ -1122,7 +1228,15 @@ public actor HelperDaemonEngine {
         //    the helper may restart (orphaning the child), and the App may be replaced
         //    underneath a running core. wasCoreRunning lets the new App resume it.
         let wasCoreRunning = runningManagedPID() != nil
+        // TUN DNS continuity across the helper restart: restore now; the new
+        // app/helper re-adopts on TUN start (resume flow). Never leave the
+        // machine pointing at 223.5.5.5 with no core/helper managing it.
+        if takeoverMode == .tun {
+            _ = restoreTunDNSIfAdopted()
+        }
         if wasCoreRunning {
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
             await terminateManagedChild()
             try? systemProxyManager.disableAll()
             guard runningManagedPID() == nil else {
@@ -1502,9 +1616,11 @@ public actor HelperDaemonEngine {
 
     public func shutdown() async {
         intentionallyStopped = true
+        dnsGeneration += 1
         await terminateManagedChild()
         // Anti-blackhole guarantee: unconditionally disable macOS system proxies on daemon exit (SIGTERM/SIGINT).
         try? systemProxyManager.disableAll()
+        _ = restoreTunDNSIfAdopted()
     }
 
     // MARK: - Cache DB Path Boundary Validation (P0-2)
@@ -1756,6 +1872,7 @@ public actor HelperDaemonEngine {
         // Parent process can close its copy of the log descriptor immediately after spawn.
         try? logHandle?.close()
         managedProcess = process
+        installCrashTerminationHandler(for: process)
 
         // Verify the child stays alive across the health grace window.
         let deadline = Date().addingTimeInterval(graceSeconds)
@@ -1781,6 +1898,29 @@ public actor HelperDaemonEngine {
                 userInfo: [NSLocalizedDescriptionKey: "sing-box 进程退出（exit code \(code)，详情见 \(config.logFilePath.path)）"]
             )
         }
+    }
+
+    private func installCrashTerminationHandler(for process: Process) {
+        let generation = dnsGeneration
+        let pid = process.processIdentifier
+        process.terminationHandler = { [weak self] _ in
+            Task { [weak self] in
+                guard let self else { return }
+                await self.handleManagedProcessTermination(pid: pid, generation: generation)
+            }
+        }
+    }
+
+    private func handleManagedProcessTermination(pid: Int32, generation: Int) async {
+        // Intentional terminations bump the generation first; stale callbacks
+        // (and the handler of an old, already-replaced process) are ignored —
+        // DNS ownership belongs to the current run only.
+        guard generation == dnsGeneration, !intentionallyStopped else { return }
+        guard managedProcess?.processIdentifier == pid, managedProcess?.isRunning == false else { return }
+        managedProcess = nil
+        guard takeoverMode == .tun, tunDNSAdopted || tunDNSManager.hasBackup() else { return }
+        fputs("[SingBoxHelper] 检测到 sing-box 核心异常退出（PID \(pid)），正在还原 TUN 托管 DNS\n", stderr)
+        _ = restoreTunDNSIfAdopted()
     }
 
     private func terminateManagedChild() async {
