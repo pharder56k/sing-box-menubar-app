@@ -1,0 +1,664 @@
+import SingBoxCore
+import SwiftUI
+
+/// Direction B · 精密仪表盘精修版 (336pt compact floating panel)
+struct DashboardPanelView: View {
+    @Bindable var appState: AppState
+    let onOpenSettings: () -> Void
+    let onPreferredHeightChange: (CGFloat) -> Void
+
+    // Precision instrument accent palette
+    private let downloadAccent = Color(red: 0.06, green: 0.72, blue: 0.51) // Emerald
+    private let uploadAccent = Color(red: 0.39, green: 0.40, blue: 0.95)   // Indigo
+    private let memoryAccent = Color(red: 0.05, green: 0.65, blue: 0.91)   // Sky Blue
+    private let hairlineColor = Color.primary.opacity(0.09)
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 1. Disconnected Error Banner
+            if let errorMessage = appState.connectionState.errorMessage {
+                errorBanner(message: errorMessage)
+                hairline
+            }
+
+            // 2. Transient Toast
+            if let toast = appState.toastMessage {
+                toastBanner(message: toast)
+                hairline
+            }
+
+            // 3. Core Update Strip
+            if appState.hasCoreUpdate, let latest = appState.latestRelease {
+                coreUpdateStrip(latest: latest)
+                hairline
+            }
+
+            // 4. Header: SING-BOX CORE + Version/Status + Power + Routing Segmented Control
+            headerSection
+            hairline
+
+            // 5. 3-Column Monospaced Telemetry + Dual-Channel Sparkline + Session Bar
+            telemetrySection
+            hairline
+
+            // 6. Collapsible Proxy Groups
+            proxyGroupsSection
+            hairline
+
+            // 7. Compact Footer
+            footerSection
+        }
+        .frame(width: FloatingPanelController.panelWidth)
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { onPreferredHeightChange(geo.size.height) }
+                    .onChange(of: geo.size.height) { _, newHeight in
+                        onPreferredHeightChange(newHeight)
+                    }
+            }
+        )
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(hairlineColor)
+            .frame(height: 0.5)
+    }
+
+    // MARK: - Banners
+
+    private func errorBanner(message: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.red)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("重连") {
+                appState.reconnect()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color.red.opacity(0.11))
+    }
+
+    private func toastBanner(message: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "info.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            Text(message)
+                .font(.system(size: 11))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05))
+    }
+
+    private func coreUpdateStrip(latest: CoreReleaseInfo) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(Color.accentColor)
+                .frame(width: 6, height: 6)
+            Text("核心可更新")
+                .font(.system(size: 11, weight: .medium))
+            Text("v\(appState.coreVersion) → \(latest.tagName)")
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                appState.openLatestReleaseNotes()
+            } label: {
+                Text("说明 ↗")
+                    .font(.system(size: 10.5, weight: .medium))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Color.accentColor)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6.5)
+        .background(Color.accentColor.opacity(0.10))
+    }
+
+    // MARK: - Header & Routing
+
+    private var headerSection: some View {
+        VStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text("SING-BOX CORE")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundStyle(.secondary)
+
+                        Button {
+                            Task { await appState.checkCoreUpdate(force: true) }
+                        } label: {
+                            if appState.isCheckingUpdates {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.6)
+                            } else {
+                                Image(systemName: "arrow.triangle.2.circlepath")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .help("检查 sing-box 核心版本更新")
+                    }
+
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 7, height: 7)
+                        Text(statusLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("v\(appState.coreVersion)")
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    appState.handlePowerToggle()
+                } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(appState.connectionState.isConnected ? downloadAccent : .secondary)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            (appState.connectionState.isConnected ? downloadAccent.opacity(0.14) : Color.primary.opacity(0.06)),
+                            in: Circle()
+                        )
+                        .overlay(
+                            Circle().stroke(
+                                appState.connectionState.isConnected ? downloadAccent.opacity(0.35) : hairlineColor,
+                                lineWidth: 0.75
+                            )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(appState.connectionState.isConnected ? "Phase 2 将启用守护服务启停" : "重新连接 API")
+            }
+
+            // ROUTING segmented bar
+            HStack(spacing: 8) {
+                Text("ROUTING")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 2) {
+                    ForEach(appState.clashModes, id: \.self) { mode in
+                        let selected = mode.lowercased() == appState.currentClashMode.lowercased()
+                        Button {
+                            appState.setClashMode(mode)
+                        } label: {
+                            Text(shortModeTitle(mode))
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(
+                                    selected ? Color.primary.opacity(0.11) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 5)
+                                )
+                                .foregroundStyle(selected ? .primary : .secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!appState.connectionState.isConnected)
+                    }
+                }
+                .padding(2)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(hairlineColor, lineWidth: 0.5))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+    }
+
+    private var statusDotColor: Color {
+        switch appState.connectionState {
+        case .connected: return downloadAccent
+        case .connecting: return .orange
+        case .stopped: return .secondary
+        case .disconnected: return .red
+        }
+    }
+
+    private var statusLabel: String {
+        switch appState.connectionState {
+        case .connected: return "运行中"
+        case .connecting: return "连接中"
+        case .stopped: return "已停止"
+        case .disconnected: return "未连接"
+        }
+    }
+
+    private func shortModeTitle(_ mode: String) -> String {
+        switch mode.lowercased() {
+        case "rule": return "规则"
+        case "global": return "全局"
+        case "direct": return "直连"
+        default: return mode
+        }
+    }
+
+    // MARK: - Telemetry & Sparkline
+
+    private var telemetrySection: some View {
+        VStack(spacing: 10) {
+            // 3-Column Monospaced Readout
+            HStack(spacing: 0) {
+                telemetryColumn(
+                    title: "DOWNLOAD",
+                    value: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
+                    accent: downloadAccent
+                )
+                Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
+                telemetryColumn(
+                    title: "UPLOAD",
+                    value: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
+                    accent: uploadAccent
+                )
+                Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
+                telemetryColumn(
+                    title: "MEMORY",
+                    value: SpeedSmoother.formatByteCount(appState.memoryBytes),
+                    accent: memoryAccent
+                )
+            }
+
+            // Dual-channel Sparkline
+            DualChannelSparkline(
+                samples: appState.speedHistory,
+                downloadColor: downloadAccent,
+                uploadColor: uploadAccent
+            )
+            .frame(height: 44)
+            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(hairlineColor, lineWidth: 0.5))
+
+            // Session Traffic / Phase 3 Quota Bar
+            VStack(spacing: 4) {
+                HStack {
+                    Text("本次会话")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("↓ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.downlinkTotalBytes))))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.uplinkTotalBytes))))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                GeometryReader { geo in
+                    let total = Double(max(0, appState.downlinkTotalBytes + appState.uplinkTotalBytes))
+                    let downRatio = total > 0 ? Double(max(0, appState.downlinkTotalBytes)) / total : 0.0
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.07))
+                        if total > 0 {
+                            HStack(spacing: 1) {
+                                Capsule()
+                                    .fill(downloadAccent.opacity(0.85))
+                                    .frame(width: max(4, geo.size.width * downRatio))
+                                Capsule()
+                                    .fill(uploadAccent.opacity(0.85))
+                            }
+                        }
+                    }
+                }
+                .frame(height: 3.5)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func telemetryColumn(title: String, value: String, accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 5, height: 5)
+                Text(title)
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                    .tracking(0.5)
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 6)
+    }
+
+    // MARK: - Proxy Groups
+
+    private var proxyGroupsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("OUTBOUND GROUPS")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(appState.orderedGroups.count) 组 · \(appState.connectionsOut) 连接")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 9)
+            .padding(.bottom, 6)
+
+            if appState.orderedGroups.isEmpty {
+                HStack {
+                    Spacer()
+                    Text(appState.connectionState.isConnected ? "暂无可展示节点组" : "连接 sing-box API 后展示节点组")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.vertical, 20)
+            } else {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(appState.orderedGroups) { group in
+                            proxyGroupBlock(group)
+                            hairline
+                        }
+                    }
+                }
+                .frame(maxHeight: 230)
+            }
+        }
+    }
+
+    private func proxyGroupBlock(_ group: ProxyGroup) -> some View {
+        let isExpanded = appState.expandedGroupTags.contains(group.tag)
+        let isPinned = appState.pinnedGroupTags.contains(group.tag)
+        let isTesting = appState.testingGroupTags.contains(group.tag)
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Button {
+                    appState.toggleGroupExpanded(group.tag)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 10)
+
+                        if isPinned {
+                            Image(systemName: "pin.fill")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(Color.accentColor)
+                        }
+
+                        Text(group.tag)
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1)
+
+                        Text(group.selected)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+
+                        Spacer(minLength: 4)
+
+                        if let delay = group.selectedDelay {
+                            Text("\(delay) ms")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(latencyColor(delay))
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    appState.urlTest(groupTag: group.tag)
+                } label: {
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.65)
+                            .frame(width: 34, height: 18)
+                    } else {
+                        Text("PING")
+                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isTesting || !appState.connectionState.isConnected)
+                .help("对该节点组执行 URLTest 延迟测速")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+
+            if isExpanded {
+                VStack(spacing: 2) {
+                    ForEach(group.items) { item in
+                        nodeRow(group: group, item: item)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func nodeRow(group: ProxyGroup, item: ProxyGroupItem) -> some View {
+        let isSelected = item.tag == group.selected
+
+        return Button {
+            guard group.selectable else { return }
+            appState.selectOutbound(groupTag: group.tag, outboundTag: item.tag)
+        } label: {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(isSelected ? downloadAccent : Color.clear)
+                    .overlay(Circle().stroke(isSelected ? downloadAccent : Color.primary.opacity(0.22), lineWidth: 1))
+                    .frame(width: 6.5, height: 6.5)
+
+                Text(item.tag)
+                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                Spacer(minLength: 6)
+
+                if item.urlTestDelay > 0 {
+                    // Inline proportional latency bar
+                    let ratio = min(1.0, max(0.12, Double(item.urlTestDelay) / 450.0))
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule()
+                            .fill(latencyColor(item.urlTestDelay))
+                            .frame(width: 28 * ratio)
+                    }
+                    .frame(width: 28, height: 3)
+
+                    Text("\(item.urlTestDelay) ms")
+                        .font(.system(size: 10, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(latencyColor(item.urlTestDelay))
+                        .frame(width: 44, alignment: .trailing)
+                } else {
+                    Text("—")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .frame(width: 44, alignment: .trailing)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(
+                isSelected ? downloadAccent.opacity(0.10) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 6)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!group.selectable)
+    }
+
+    private func latencyColor(_ ms: Int32) -> Color {
+        if ms <= 120 { return downloadAccent }
+        if ms <= 280 { return .orange }
+        return .red
+    }
+
+    // MARK: - Compact Footer
+
+    private var footerSection: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(statusDotColor)
+                    .frame(width: 5.5, height: 5.5)
+                Text(appState.endpointHostPortDisplay)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            Button {
+                appState.openOfficialDashboard()
+            } label: {
+                Text("Dashboard ↗")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("打开 sing-box 官方 Web Dashboard")
+
+            Button {
+                appState.copyProxyEnvToPasteboard()
+            } label: {
+                Text("Proxy Env")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .padding(.horizontal, 6.5)
+                    .padding(.vertical, 3.5)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("复制终端代理环境变量")
+
+            Button {
+                onOpenSettings()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12, weight: .medium))
+                    .frame(width: 24, height: 22)
+                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+            }
+            .buttonStyle(.plain)
+            .help("打开设置（⌘,）")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+    }
+}
+
+// MARK: - Dual-Channel Sparkline Canvas
+
+struct DualChannelSparkline: View {
+    let samples: [SpeedSample]
+    let downloadColor: Color
+    let uploadColor: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let insetX: CGFloat = 4
+            let insetY: CGFloat = 5
+            let plotW = max(1, size.width - insetX * 2)
+            let plotH = max(1, size.height - insetY * 2)
+
+            // Subtle mid baseline
+            var midLine = Path()
+            midLine.move(to: CGPoint(x: insetX, y: insetY + plotH * 0.5))
+            midLine.addLine(to: CGPoint(x: insetX + plotW, y: insetY + plotH * 0.5))
+            context.stroke(
+                midLine,
+                with: .color(.primary.opacity(0.06)),
+                style: StrokeStyle(lineWidth: 0.5, dash: [3, 3])
+            )
+
+            guard samples.count >= 2 else { return }
+
+            let maxRate = max(
+                1024.0,
+                samples.reduce(0.0) { acc, item in
+                    max(acc, max(item.downlinkBytesPerSecond, item.uplinkBytesPerSecond))
+                }
+            )
+
+            let stepX = plotW / CGFloat(samples.count - 1)
+
+            func makePath(value: (SpeedSample) -> Double) -> Path {
+                var path = Path()
+                for (index, sample) in samples.enumerated() {
+                    let x = insetX + CGFloat(index) * stepX
+                    let norm = min(1.0, max(0.0, value(sample) / maxRate))
+                    let y = insetY + plotH - CGFloat(norm) * plotH
+                    if index == 0 {
+                        path.move(to: CGPoint(x: x, y: y))
+                    } else {
+                        path.addLine(to: CGPoint(x: x, y: y))
+                    }
+                }
+                return path
+            }
+
+            let downLine = makePath { $0.downlinkBytesPerSecond }
+            var downFill = downLine
+            downFill.addLine(to: CGPoint(x: insetX + plotW, y: insetY + plotH))
+            downFill.addLine(to: CGPoint(x: insetX, y: insetY + plotH))
+            downFill.closeSubpath()
+
+            context.fill(
+                downFill,
+                with: .linearGradient(
+                    Gradient(colors: [downloadColor.opacity(0.26), downloadColor.opacity(0.02)]),
+                    startPoint: CGPoint(x: 0, y: insetY),
+                    endPoint: CGPoint(x: 0, y: insetY + plotH)
+                )
+            )
+            context.stroke(downLine, with: .color(downloadColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+
+            let upLine = makePath { $0.uplinkBytesPerSecond }
+            context.stroke(upLine, with: .color(uploadColor.opacity(0.9)), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+        }
+    }
+}

@@ -1,0 +1,43 @@
+// swift-tools-version: 6.0
+import Foundation
+import PackageDescription
+
+let cltTestingPluginDir = "/Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing"
+let cltTestingMacroLib = "\(cltTestingPluginDir)/libTestingMacros.dylib"
+let testSwiftSettings: [SwiftSetting] = FileManager.default.fileExists(atPath: cltTestingMacroLib)
+    ? [.unsafeFlags(["-plugin-path", cltTestingPluginDir])]
+    : []
+
+let package = Package(
+    name: "SingBoxMenuBar",
+    platforms: [
+        .macOS(.v14)
+    ],
+    products: [
+        .library(
+            name: "SingBoxCore",
+            targets: ["SingBoxCore"]
+        ),
+        .executable(
+            name: "SingBoxMenuBar",
+            targets: ["SingBoxMenuBar"]
+        )
+    ],
+    targets: [
+        .target(
+            name: "SingBoxCore",
+            path: "Sources/SingBoxCore"
+        ),
+        .executableTarget(
+            name: "SingBoxMenuBar",
+            dependencies: ["SingBoxCore"],
+            path: "Sources/SingBoxMenuBar"
+        ),
+        .testTarget(
+            name: "SingBoxCoreTests",
+            dependencies: ["SingBoxCore"],
+            path: "Tests/SingBoxCoreTests",
+            swiftSettings: testSwiftSettings
+        )
+    ]
+)

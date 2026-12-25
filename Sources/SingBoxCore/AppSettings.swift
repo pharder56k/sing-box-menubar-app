@@ -1,0 +1,103 @@
+import Foundation
+
+/// Non-secret user settings stored in UserDefaults.
+/// Secrets (API Bearer token, subscription token) are NEVER stored here; they live exclusively in KeychainStore.
+public final class AppSettings: @unchecked Sendable {
+    public static let defaultAPIBaseURL = "http://127.0.0.1:20124"
+    public static let defaultConfigPath = "~/Library/Application Support/GUI.for.SingBox/sing-box/config.json"
+    public static let defaultProxyEnvTemplate = "export https_proxy=http://127.0.0.1:20122 http_proxy=http://127.0.0.1:20122 all_proxy=socks5://127.0.0.1:20122"
+
+    private enum Keys {
+        static let apiBaseURL = "apiBaseURL"
+        static let showMenuBarSpeed = "showMenuBarSpeed"
+        static let hideIdleSpeed = "hideIdleSpeed"
+        static let showUpdateBadge = "showUpdateBadge"
+        static let pinnedGroupTags = "pinnedGroupTags"
+        static let updateCheckFrequency = "updateCheckFrequency"
+        static let lastUpdateCheckTimestamp = "lastUpdateCheckTimestamp"
+        static let configPath = "configPath"
+        static let proxyEnvTemplate = "proxyEnvTemplate"
+        static let subscriptionURL = "subscriptionURL"
+        static let phase2DaemonAutostart = "phase2DaemonAutostart"
+    }
+
+    private let defaults: UserDefaults
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    public var apiBaseURLString: String {
+        get { defaults.string(forKey: Keys.apiBaseURL) ?? Self.defaultAPIBaseURL }
+        set { defaults.set(newValue, forKey: Keys.apiBaseURL) }
+    }
+
+    public var dashboardURL: URL? {
+        LoopbackURLValidator.dashboardURL(from: apiBaseURLString)
+    }
+
+    public var showMenuBarSpeed: Bool {
+        get { defaults.object(forKey: Keys.showMenuBarSpeed) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showMenuBarSpeed) }
+    }
+
+    public var hideIdleSpeed: Bool {
+        get { defaults.object(forKey: Keys.hideIdleSpeed) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.hideIdleSpeed) }
+    }
+
+    public var showUpdateBadge: Bool {
+        get { defaults.object(forKey: Keys.showUpdateBadge) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showUpdateBadge) }
+    }
+
+    public var pinnedGroupTags: [String] {
+        get { defaults.stringArray(forKey: Keys.pinnedGroupTags) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.pinnedGroupTags) }
+    }
+
+    public var updateCheckFrequency: UpdateCheckFrequency {
+        get {
+            guard let raw = defaults.string(forKey: Keys.updateCheckFrequency),
+                  let parsed = UpdateCheckFrequency(rawValue: raw) else {
+                return .daily
+            }
+            return parsed
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.updateCheckFrequency) }
+    }
+
+    public var lastUpdateCheckDate: Date? {
+        get {
+            let ts = defaults.double(forKey: Keys.lastUpdateCheckTimestamp)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue.timeIntervalSince1970, forKey: Keys.lastUpdateCheckTimestamp)
+            } else {
+                defaults.removeObject(forKey: Keys.lastUpdateCheckTimestamp)
+            }
+        }
+    }
+
+    public var configPath: String {
+        get { defaults.string(forKey: Keys.configPath) ?? Self.defaultConfigPath }
+        set { defaults.set(newValue, forKey: Keys.configPath) }
+    }
+
+    public var proxyEnvTemplate: String {
+        get { defaults.string(forKey: Keys.proxyEnvTemplate) ?? Self.defaultProxyEnvTemplate }
+        set { defaults.set(newValue, forKey: Keys.proxyEnvTemplate) }
+    }
+
+    public var subscriptionURLString: String {
+        get { defaults.string(forKey: Keys.subscriptionURL) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.subscriptionURL) }
+    }
+
+    public var phase2DaemonAutostart: Bool {
+        get { defaults.bool(forKey: Keys.phase2DaemonAutostart) }
+        set { defaults.set(newValue, forKey: Keys.phase2DaemonAutostart) }
+    }
+}

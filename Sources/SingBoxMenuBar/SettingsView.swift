@@ -1,0 +1,595 @@
+import AppKit
+import SingBoxCore
+import SwiftUI
+
+struct SettingsView: View {
+    @Bindable var appState: AppState
+    @Bindable var draft: SettingsDraftModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Native-feeling 4-tab toolbar strip
+            HStack(spacing: 6) {
+                ForEach(SettingsTab.allCases) { tab in
+                    let active = draft.selectedTab == tab
+                    Button {
+                        draft.selectedTab = tab
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: tab.symbolName)
+                                .font(.system(size: 16, weight: active ? .semibold : .regular))
+                            Text(tab.title)
+                                .font(.system(size: 11, weight: active ? .semibold : .regular))
+                        }
+                        .frame(width: 108, height: 46)
+                        .background(
+                            active ? Color.accentColor.opacity(0.14) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 8)
+                        )
+                        .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(Color(nsColor: .windowBackgroundColor))
+
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    switch draft.selectedTab {
+                    case .general:
+                        generalTab
+                    case .connection:
+                        connectionTab
+                    case .core:
+                        coreAndUpdatesTab
+                    case .subscription:
+                        subscriptionTab
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .frame(width: 580, height: 490)
+        .onAppear {
+            draft.sync(from: appState)
+        }
+    }
+
+    // MARK: - Tab 1: 通用
+
+    private var generalTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "启动与守护服务") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(
+                        "登录 macOS 时自动启动 SingBoxMenuBar",
+                        isOn: Binding(
+                            get: { appState.loginItemEnabled },
+                            set: { appState.setLoginItemEnabled($0) }
+                        )
+                    )
+                    if let note = appState.loginItemStatusMessage {
+                        Text(note)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Toggle(
+                            "开机自动启动 sing-box 系统服务（LaunchDaemon）",
+                            isOn: Binding(
+                                get: { appState.phase2DaemonAutostart },
+                                set: { appState.updatePhase2DaemonAutostart($0) }
+                            )
+                        )
+                        .disabled(true)
+                        Spacer()
+                        phaseBadge("Phase 2")
+                    }
+                    Text("Phase 2 将通过受控本地 LaunchDaemon + Unix Domain Socket（权限 600）托管 sing-box 裸核，严禁免密 sudoers。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            settingsCard(title: "菜单栏显示") {
+                VStack(alignment: .leading, spacing: 10) {
+                    Toggle(
+                        "在菜单栏显示实时上下行网速（3 秒滑动平均）",
+                        isOn: Binding(
+                            get: { appState.showMenuBarSpeed },
+                            set: { appState.updateShowMenuBarSpeed($0) }
+                        )
+                    )
+                    Toggle(
+                        "空闲时自动隐藏网速（上下行均低于 1 KB/s）",
+                        isOn: Binding(
+                            get: { appState.hideIdleSpeed },
+                            set: { appState.updateHideIdleSpeed($0) }
+                        )
+                    )
+                    .disabled(!appState.showMenuBarSpeed)
+                }
+            }
+
+            settingsCard(title: "置顶节点组") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("置顶的节点组会在主面板顶部优先显示。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+
+                    if !appState.groups.isEmpty {
+                        FlowChipsView(items: appState.groups.map(\.tag)) { tag in
+                            let pinned = appState.pinnedGroupTags.contains(tag)
+                            Button {
+                                appState.togglePinnedGroup(tag)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: pinned ? "pin.fill" : "pin")
+                                        .font(.system(size: 10))
+                                    Text(tag)
+                                        .font(.system(size: 11.5))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    pinned ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
+                                    in: Capsule()
+                                )
+                                .foregroundStyle(pinned ? Color.accentColor : Color.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    } else if !appState.pinnedGroupTags.isEmpty {
+                        FlowChipsView(items: appState.pinnedGroupTags) { tag in
+                            Button {
+                                appState.togglePinnedGroup(tag)
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Text(tag).font(.system(size: 11.5))
+                                    Image(systemName: "xmark").font(.system(size: 9))
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.accentColor.opacity(0.16), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("手动添加节点组名称（如 Proxy）", text: $draft.manualPinnedTag)
+                            .textFieldStyle(.roundedBorder)
+                        Button("添加") {
+                            let trimmed = draft.manualPinnedTag.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty && !appState.pinnedGroupTags.contains(trimmed) {
+                                appState.togglePinnedGroup(trimmed)
+                            }
+                            draft.manualPinnedTag = ""
+                        }
+                        .disabled(draft.manualPinnedTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 2: 连接与密钥
+
+    private var connectionTab: some View {
+        let isValidLoopback = LoopbackURLValidator.isLoopback(draft.draftAPIURL)
+
+        return VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "sing-box 1.14 原生 API（gRPC-Web）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 8) {
+                        TextField("http://127.0.0.1:20124", text: $draft.draftAPIURL)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 12, design: .monospaced))
+
+                        Button("保存并重连") {
+                            appState.updateAPIBaseURL(draft.draftAPIURL)
+                            appState.reconnect()
+                        }
+                        .disabled(!isValidLoopback)
+                    }
+
+                    HStack(spacing: 6) {
+                        Image(systemName: isValidLoopback ? "checkmark.shield.fill" : "xmark.shield.fill")
+                            .foregroundStyle(isValidLoopback ? .green : .red)
+                            .font(.system(size: 11))
+                        Text(isValidLoopback
+                             ? "已通过回环校验 · 官方 Dashboard：\(LoopbackURLValidator.dashboardURL(from: draft.draftAPIURL)?.absoluteString ?? "—")"
+                             : "安全拦截：仅允许 127.0.0.1 / localhost / ::1 回环地址")
+                            .font(.system(size: 11))
+                            .foregroundStyle(isValidLoopback ? Color.secondary : Color.red)
+                    }
+                }
+            }
+
+            settingsCard(title: "API Bearer 密钥（macOS Keychain）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("状态：")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Text(appState.hasStoredAPISecret ? "已加密存储于系统钥匙串" : "未设置（如服务端未启用 secret 可留空）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(appState.hasStoredAPISecret ? Color.green : Color.secondary)
+                        Spacer()
+                        Text("Keychain: \(KeychainStore.defaultService)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
+
+                    HStack(spacing: 8) {
+                        SecureField("输入新的 Bearer 密钥（不会回显明文）", text: $draft.draftSecret)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("存入 Keychain") {
+                            do {
+                                try appState.saveAPISecret(draft.draftSecret)
+                                draft.draftSecret = ""
+                                draft.secretFeedback = "已安全写入 macOS Keychain"
+                                appState.reconnect()
+                            } catch {
+                                draft.secretFeedback = error.localizedDescription
+                            }
+                        }
+                        .disabled(draft.draftSecret.isEmpty)
+
+                        Button("清除", role: .destructive) {
+                            do {
+                                try appState.clearAPISecret()
+                                draft.secretFeedback = "已从 Keychain 移除密钥"
+                                appState.reconnect()
+                            } catch {
+                                draft.secretFeedback = error.localizedDescription
+                            }
+                        }
+                        .disabled(!appState.hasStoredAPISecret)
+                    }
+
+                    if let secretFeedback = draft.secretFeedback {
+                        Text(secretFeedback)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+
+                    HStack(spacing: 10) {
+                        Button {
+                            draft.isTestingConnection = true
+                            draft.connectionTestStatus = nil
+                            let urlToTest = draft.draftAPIURL
+                            let tempSecret = draft.draftSecret.isEmpty ? nil : draft.draftSecret
+                            Task {
+                                let result = await appState.testConnection(urlString: urlToTest, overrideSecret: tempSecret)
+                                draft.connectionTestStatus = result
+                                draft.isTestingConnection = false
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                if draft.isTestingConnection {
+                                    ProgressView().controlSize(.small)
+                                }
+                                Text("测试连接")
+                            }
+                        }
+                        .disabled(!isValidLoopback || draft.isTestingConnection)
+
+                        if let status = draft.connectionTestStatus {
+                            Text(status.message)
+                                .font(.system(size: 11))
+                                .foregroundStyle(status.success ? Color.green : Color.red)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+            }
+
+            settingsCard(title: "终端代理环境变量模板（Proxy Env）") {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField("export https_proxy=...", text: $draft.draftProxyEnv)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+                    HStack {
+                        Text("点击主面板或右键菜单中的 Proxy Env 将复制此命令。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("保存模板") {
+                            appState.updateProxyEnvTemplate(draft.draftProxyEnv)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 3: 核心与更新
+
+    private var coreAndUpdatesTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "sing-box 核心版本与更新检查") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("当前运行版本：v\(appState.coreVersion)")
+                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                            if let latest = appState.latestRelease {
+                                Text("GitHub 最新稳定版：\(latest.tagName)" + (appState.hasCoreUpdate ? "（可更新）" : "（已是最新）"))
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .foregroundStyle(appState.hasCoreUpdate ? Color.accentColor : Color.secondary)
+                            } else {
+                                Text("GitHub 最新稳定版：尚未检查")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button {
+                            Task { await appState.checkCoreUpdate(force: true) }
+                        } label: {
+                            Text(appState.isCheckingUpdates ? "检查中…" : "立即检查")
+                        }
+                        .disabled(appState.isCheckingUpdates)
+
+                        Button("Release Notes ↗") {
+                            appState.openLatestReleaseNotes()
+                        }
+                    }
+
+                    if let err = appState.updateCheckError {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                    }
+
+                    Divider()
+
+                    HStack {
+                        Text("自动检查频率")
+                            .font(.system(size: 12))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { appState.updateCheckFrequency },
+                            set: { appState.updateCheckFrequency($0) }
+                        )) {
+                            ForEach(UpdateCheckFrequency.allCases) { freq in
+                                Text(freq.displayName).tag(freq)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                    }
+
+                    Toggle(
+                        "有新稳定版时在菜单栏图标显示静态蓝点",
+                        isOn: Binding(
+                            get: { appState.showUpdateBadge },
+                            set: { appState.updateShowUpdateBadge($0) }
+                        )
+                    )
+
+                    Text("Phase 1 仅执行只读检查与打开 Release Notes；Phase 2 将支持 4 步安全升级（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            settingsCard(title: "Rule-Set 规则集与 cache.db 健康状态（只读）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 6) {
+                        TextField("config.json 路径", text: Binding(
+                            get: { appState.configPath },
+                            set: { appState.updateConfigPath($0) }
+                        ))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11, design: .monospaced))
+
+                        Button("选择…") {
+                            chooseConfigFile()
+                        }
+                        Button("刷新") {
+                            appState.inspectRuleSets()
+                        }
+                    }
+
+                    if let report = appState.ruleSetReport {
+                        HStack(spacing: 12) {
+                            statPill("远程 .srs", value: "\(report.remoteCount)")
+                            statPill("本地规则集", value: "\(report.localCount)")
+                            statPill(
+                                "cache.db",
+                                value: report.cacheFile.exists
+                                    ? (report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) } ?? "存在")
+                                    : (report.cacheFile.enabled ? "未生成" : "未启用")
+                            )
+                            Spacer()
+                            if let mod = report.cacheFile.lastModified {
+                                Text("更新于 \(mod.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if report.entries.isEmpty {
+                            Text("配置中未定义 route.rule_set 条目。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            VStack(spacing: 4) {
+                                ForEach(report.entries.prefix(12)) { entry in
+                                    HStack(spacing: 6) {
+                                        Text(entry.tag)
+                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                            .lineLimit(1)
+                                        Text(entry.type)
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                (entry.isRemote ? Color.blue : Color.secondary).opacity(0.14),
+                                                in: RoundedRectangle(cornerRadius: 3)
+                                            )
+                                        Text(entry.format)
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if let interval = entry.updateInterval {
+                                            Text("每 \(interval)")
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                }
+                                if report.entries.count > 12 {
+                                    Text("共 \(report.entries.count) 条规则集（显示前 12 条）")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(.tertiary)
+                                }
+                            }
+                            .padding(8)
+                            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    } else if let err = appState.ruleSetError {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    HStack {
+                        Button("强制刷新规则集（带 cache.db 备份）") {}
+                            .disabled(true)
+                        phaseBadge("Phase 2")
+                        Spacer()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Tab 4: 订阅流量
+
+    private var subscriptionTab: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            settingsCard(title: "订阅流量余量配置（Phase 3 预览）") {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Phase 3 将自动读取订阅源的 Subscription-Userinfo 响应头展示已用 / 总量 / 到期时间；若订阅源未提供则如实展示本机统计流量。")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        phaseBadge("Phase 3")
+                    }
+
+                    TextField("订阅地址 URL（仅用于 Phase 3 只读查询）", text: $draft.draftSubURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 11.5, design: .monospaced))
+
+                    HStack(spacing: 8) {
+                        SecureField("订阅 Token（可选，存入 Keychain）", text: $draft.draftSubToken)
+                            .textFieldStyle(.roundedBorder)
+
+                        Button("保存配置") {
+                            appState.updateSubscriptionURL(draft.draftSubURL)
+                            if !draft.draftSubToken.isEmpty {
+                                do {
+                                    try appState.saveSubscriptionToken(draft.draftSubToken)
+                                    draft.draftSubToken = ""
+                                    draft.subTokenFeedback = "订阅 Token 已加密存入 Keychain"
+                                } catch {
+                                    draft.subTokenFeedback = error.localizedDescription
+                                }
+                            } else {
+                                draft.subTokenFeedback = "已保存订阅地址"
+                            }
+                        }
+
+                        if appState.hasStoredSubscriptionToken {
+                            Button("清除 Token", role: .destructive) {
+                                try? appState.clearSubscriptionToken()
+                                draft.subTokenFeedback = "已清除 Keychain 中的订阅 Token"
+                            }
+                        }
+                    }
+
+                    if let subTokenFeedback = draft.subTokenFeedback {
+                        Text(subTokenFeedback)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private func phaseBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.secondary.opacity(0.16), in: Capsule())
+            .foregroundStyle(.secondary)
+    }
+
+    private func statPill(_ title: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private func chooseConfigFile() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "选择 sing-box config.json 文件或所在目录（仅只读解析）"
+        if panel.runModal() == .OK, let url = panel.url {
+            appState.updateConfigPath(url.path)
+        }
+    }
+}
+
+/// Simple wrapping chips layout for pinned group toggles.
+private struct FlowChipsView<ItemView: View>: View {
+    let items: [String]
+    @ViewBuilder let content: (String) -> ItemView
+
+    var body: some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 6)], alignment: .leading, spacing: 6) {
+            ForEach(items, id: \.self) { item in
+                content(item)
+            }
+        }
+    }
+}
