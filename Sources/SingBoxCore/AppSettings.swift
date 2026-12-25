@@ -16,6 +16,25 @@ public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Identifiabl
     }
 }
 
+public struct SubscriptionSourceConfig: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var urlString: String
+    public var enabled: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        name: String,
+        urlString: String,
+        enabled: Bool = true
+    ) {
+        self.id = id
+        self.name = name
+        self.urlString = urlString
+        self.enabled = enabled
+    }
+}
+
 public enum SubscriptionRefreshFrequency: String, CaseIterable, Identifiable, Sendable {
     case every30Minutes = "30m"
     case every60Minutes = "60m"
@@ -61,6 +80,7 @@ public final class AppSettings: @unchecked Sendable {
         static let configPath = "configPath"
         static let proxyEnvTemplate = "proxyEnvTemplate"
         static let subscriptionURL = "subscriptionURL"
+        static let subscriptionSourcesJSON = "subscriptionSourcesJSON"
         static let subscriptionRefreshFrequency = "subscriptionRefreshFrequency"
         static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
         static let configSyncRepoPath = "configSyncRepoPath"
@@ -168,6 +188,43 @@ public final class AppSettings: @unchecked Sendable {
     public var subscriptionURLString: String {
         get { defaults.string(forKey: Keys.subscriptionURL) ?? "" }
         set { defaults.set(newValue, forKey: Keys.subscriptionURL) }
+    }
+
+    /// Multi-source VPS / subscription quota configs stored as UTF-8 JSON array under `subscriptionSourcesJSON`.
+    /// Defaults to `[]` (no hardcoded URLs); automatically migrates legacy single `subscriptionURL` when present.
+    public var subscriptionSources: [SubscriptionSourceConfig] {
+        get {
+            if let rawJSON = defaults.string(forKey: Keys.subscriptionSourcesJSON) {
+                guard let data = rawJSON.data(using: .utf8),
+                      let decoded = try? JSONDecoder().decode([SubscriptionSourceConfig].self, from: data) else {
+                    return []
+                }
+                return decoded
+            }
+            if let rawData = defaults.data(forKey: Keys.subscriptionSourcesJSON),
+               let decoded = try? JSONDecoder().decode([SubscriptionSourceConfig].self, from: rawData) {
+                return decoded
+            }
+            let legacy = subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !legacy.isEmpty {
+                return [
+                    SubscriptionSourceConfig(
+                        id: "legacy-default",
+                        name: "订阅流量",
+                        urlString: legacy,
+                        enabled: true
+                    )
+                ]
+            }
+            return []
+        }
+        set {
+            let encoder = JSONEncoder()
+            if let data = try? encoder.encode(newValue),
+               let jsonString = String(data: data, encoding: .utf8) {
+                defaults.set(jsonString, forKey: Keys.subscriptionSourcesJSON)
+            }
+        }
     }
 
     public var subscriptionRefreshFrequency: SubscriptionRefreshFrequency {

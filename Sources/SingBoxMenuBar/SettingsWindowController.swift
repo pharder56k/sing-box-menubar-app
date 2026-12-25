@@ -70,7 +70,8 @@ final class SettingsDraftModel {
     var showAllRuleSets: Bool = false
 
     // Subscription tab drafts & feedback
-    var draftSubURL: String = ""
+    var draftNewSourceName: String = ""
+    var draftNewSourceURL: String = ""
     var draftSubToken: String = ""
     var subTokenFeedback: String?
     var quotaFeedback: String?
@@ -79,7 +80,6 @@ final class SettingsDraftModel {
         draftAPIURL = appState.apiBaseURLString
         draftProxyEnv = appState.proxyEnvTemplate
         draftConfigPath = appState.effectiveDisplayConfigPath
-        draftSubURL = appState.subscriptionURLString
         draftSyncRepoPath = appState.configSyncRepoPath
 
         // Reset stale inline feedback whenever Settings is reopened
@@ -90,6 +90,8 @@ final class SettingsDraftModel {
         secretFeedback = nil
         proxyEnvFeedback = nil
         showClearSecretConfirmation = false
+        draftNewSourceName = ""
+        draftNewSourceURL = ""
         subTokenFeedback = nil
         quotaFeedback = nil
     }

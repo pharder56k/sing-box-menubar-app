@@ -762,9 +762,10 @@ struct DashboardPanelView: View {
             )
             .frame(height: 42)
 
-            // Session Traffic / Subscription Quota Bar
-            if case .available(let quota) = appState.subscriptionQuotaState {
-                subscriptionQuotaBar(quota: quota)
+            // Session Traffic / Multi-Source VPS Subscription Quota Stack
+            let quotas = appState.availableQuotaSnapshots
+            if !quotas.isEmpty {
+                multiSubscriptionQuotaStack(snapshots: quotas)
             } else {
                 sessionTrafficBar
             }
@@ -773,36 +774,61 @@ struct DashboardPanelView: View {
         .padding(.vertical, 10)
     }
 
-    private func subscriptionQuotaBar(quota: SubscriptionQuotaInfo) -> some View {
+    private func quotaBarColor(for ratio: Double) -> Color {
+        if ratio > 0.90 {
+            return isDark
+                ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
+                : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+        }
+        if ratio >= 0.70 {
+            return isDark
+                ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
+                : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+        }
+        return downloadAccent
+    }
+
+    private func multiSubscriptionQuotaStack(snapshots: [SubscriptionQuotaSnapshot]) -> some View {
+        VStack(spacing: 6) {
+            ForEach(snapshots) { snapshot in
+                if let quota = snapshot.quota {
+                    singleCompactQuotaRow(name: snapshot.sourceName, quota: quota)
+                }
+            }
+        }
+    }
+
+    private func singleCompactQuotaRow(name: String, quota: SubscriptionQuotaInfo) -> some View {
         let ratio = min(1.0, max(0.0, quota.usageRatio))
         let percent = Int(round(ratio * 100.0))
-        let barColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.75 ? .orange : downloadAccent)
+        let barColor = quotaBarColor(for: ratio)
         let expirySuffix: String
         if let days = quota.remainingDays() {
-            expirySuffix = days > 0 ? " · 剩余 \(days) 天" : " · 已到期"
+            expirySuffix = days > 0 ? " · 剩 \(days) 天" : " · 已到期"
         } else {
             expirySuffix = ""
         }
 
-        return VStack(spacing: 4) {
+        return VStack(spacing: 3.5) {
             HStack(spacing: 4) {
-                Text("订阅流量\(expirySuffix)")
+                Text("\(name)\(expirySuffix)")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTextColor)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                Text("\(SubscriptionQuotaInfo.formatGigabytes(quota.usedBytes)) / \(SubscriptionQuotaInfo.formatGigabytes(quota.totalBytes)) · \(percent)%")
+                Text("\(SubscriptionQuotaInfo.formatCompactGigabytes(quota.usedBytes)) / \(SubscriptionQuotaInfo.formatCompactGigabytes(quota.totalBytes)) (\(percent)%)")
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(secondaryTextColor)
                     .lineLimit(1)
             }
 
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.07))
+                    Capsule().fill(Color.primary.opacity(isDark ? 0.11 : 0.07))
                     if ratio > 0 {
                         Capsule()
-                            .fill(barColor.opacity(0.88))
+                            .fill(barColor.opacity(0.90))
                             .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
                     }
                 }
@@ -1033,17 +1059,10 @@ struct DashboardPanelView: View {
                         Spacer(minLength: 4)
 
                         if let delay = group.selectedDelay {
-                            if group.isSelectedNestedGroup {
-                                Text("\(delay) ms")
-                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(latencyColor(delay).opacity(isDark ? 0.72 : 0.58))
-                            } else {
-                                Text("\(delay) ms")
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .monospacedDigit()
-                                    .foregroundStyle(latencyColor(delay))
-                            }
+                            Text("\(delay) ms")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(latencyColor(delay))
                         }
                     }
                     .contentShape(Rectangle())
@@ -1122,7 +1141,7 @@ struct DashboardPanelView: View {
                     .overlay(Circle().stroke(isSelected ? downloadAccent : Color.primary.opacity(0.22), lineWidth: 1))
                     .frame(width: 6.5, height: 6.5)
 
-                Text(item.tag)
+                Text(item.isNestedGroup ? "→ \(item.tag)" : item.tag)
                     .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
                     .foregroundStyle(isSelected ? primaryTextColor : secondaryTextColor)
                     .lineLimit(1)
@@ -1136,29 +1155,21 @@ struct DashboardPanelView: View {
                         .foregroundStyle(.tertiary)
                         .frame(width: 44, alignment: .trailing)
                 } else if item.urlTestDelay > 0 {
-                    if item.isNestedGroup {
-                        Text("→ \(item.urlTestDelay) ms")
-                            .font(.system(size: 9.5, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(latencyColor(item.urlTestDelay).opacity(0.6))
-                            .frame(minWidth: 52, alignment: .trailing)
-                    } else {
-                        // Inline proportional latency bar
-                        let ratio = min(1.0, max(0.12, Double(item.urlTestDelay) / 450.0))
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.08))
-                            Capsule()
-                                .fill(latencyColor(item.urlTestDelay))
-                                .frame(width: 28 * ratio)
-                        }
-                        .frame(width: 28, height: 3)
-
-                        Text("\(item.urlTestDelay) ms")
-                            .font(.system(size: 10, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(latencyColor(item.urlTestDelay))
-                            .frame(width: 44, alignment: .trailing)
+                    // Calibrated inline latency bar (faster = longer bar) + full-opacity latency readout
+                    let ratio = LatencyRating.barFraction(for: item.urlTestDelay)
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
+                        Capsule()
+                            .fill(latencyColor(item.urlTestDelay))
+                            .frame(width: 28 * ratio)
                     }
+                    .frame(width: 28, height: 3)
+
+                    Text("\(item.urlTestDelay) ms")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(latencyColor(item.urlTestDelay))
+                        .frame(width: 44, alignment: .trailing)
                 } else {
                     Text("—")
                         .font(.system(size: 10, design: .monospaced))
@@ -1196,9 +1207,21 @@ struct DashboardPanelView: View {
     }
 
     private func latencyColor(_ ms: Int32) -> Color {
-        if ms <= 120 { return downloadAccent } // #2DD4BF in Dark Mode
-        if ms <= 280 { return isDark ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0) : .orange } // #FCD34D in Dark Mode
-        return isDark ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0) : .red // #FDA4AF in Dark Mode
+        switch LatencyRating.tier(for: ms) {
+        case .good:
+            // < 250 ms: Teal-Emerald (#2DD4BF Dark / Emerald Light)
+            return downloadAccent
+        case .normal:
+            // 250 ... 500 ms: Warm Amber (#FCD34D Dark / #D97706 Light)
+            return isDark
+                ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
+                : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+        case .slow:
+            // > 500 ms or timeout: High-Contrast Coral-Red (#FDA4AF Dark / #DC2626 Light)
+            return isDark
+                ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
+                : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+        }
     }
 
     // MARK: - Compact Footer

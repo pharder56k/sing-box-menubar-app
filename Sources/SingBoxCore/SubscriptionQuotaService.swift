@@ -73,6 +73,18 @@ public struct SubscriptionQuotaInfo: Codable, Equatable, Sendable {
             return String(format: "%.2f GB", gb)
         }
     }
+
+    /// Compact formatting for stacked multi-VPS panel bars: e.g. `55.3G`, `465.7G`, `1.2T`.
+    public static func formatCompactGigabytes(_ bytes: UInt64) -> String {
+        let gb = Double(bytes) / 1_073_741_824.0
+        if gb >= 1024.0 {
+            return String(format: "%.1fT", gb / 1024.0)
+        } else if gb >= 10.0 {
+            return String(format: "%.1fG", gb)
+        } else {
+            return String(format: "%.2fG", gb)
+        }
+    }
 }
 
 public enum SubscriptionQuotaState: Equatable, Sendable {
@@ -85,6 +97,28 @@ public enum SubscriptionQuotaState: Equatable, Sendable {
     public var info: SubscriptionQuotaInfo? {
         if case .available(let info) = self { return info }
         return nil
+    }
+}
+
+public struct SubscriptionQuotaSnapshot: Equatable, Sendable, Identifiable {
+    public var id: String { sourceID }
+    public let sourceID: String
+    public let sourceName: String
+    public let state: SubscriptionQuotaState
+    public let quota: SubscriptionQuotaInfo?
+    public let fetchedAt: Date
+
+    public init(
+        sourceID: String,
+        sourceName: String,
+        state: SubscriptionQuotaState,
+        fetchedAt: Date = Date()
+    ) {
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.state = state
+        self.quota = state.info
+        self.fetchedAt = fetchedAt
     }
 }
 
@@ -224,6 +258,40 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
             )
         }
         return nil
+    }
+
+    /// Concurrently fetches traffic quota for all enabled sources, preserving original source order.
+    /// Uses HEAD-first zero-body inspection and NEVER logs, caches, or persists raw response bodies.
+    public func fetchQuotas(
+        sources: [SubscriptionSourceConfig],
+        bearerToken: String? = nil
+    ) async -> [SubscriptionQuotaSnapshot] {
+        let enabledSources = sources.filter {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !enabledSources.isEmpty else { return [] }
+
+        return await withTaskGroup(of: (Int, SubscriptionQuotaSnapshot).self, returning: [SubscriptionQuotaSnapshot].self) { group in
+            for (index, source) in enabledSources.enumerated() {
+                group.addTask {
+                    let state = await self.fetchQuota(urlString: source.urlString, bearerToken: bearerToken)
+                    let snapshot = SubscriptionQuotaSnapshot(
+                        sourceID: source.id,
+                        sourceName: source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "流量源" : source.name,
+                        state: state,
+                        fetchedAt: Date()
+                    )
+                    return (index, snapshot)
+                }
+            }
+
+            var indexedResults: [(Int, SubscriptionQuotaSnapshot)] = []
+            indexedResults.reserveCapacity(enabledSources.count)
+            for await item in group {
+                indexedResults.append(item)
+            }
+            return indexedResults.sorted { $0.0 < $1.0 }.map(\.1)
+        }
     }
 
     public func fetchQuota(urlString: String, bearerToken: String? = nil) async -> SubscriptionQuotaState {

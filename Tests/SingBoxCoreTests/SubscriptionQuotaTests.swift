@@ -211,4 +211,109 @@ struct SubscriptionQuotaTests {
             Issue.record("Expected .unavailable for plain subscription endpoint, got \(res3)")
         }
     }
+
+    @Test("AppSettings persists subscriptionSourcesJSON, defaults empty, and migrates legacy single subscriptionURL")
+    func multiSourcePersistenceAndLegacyMigration() {
+        let suiteName = "com.harder.sing-box-menubar.subtests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        // Fresh install defaults to empty [] (no hardcoded private IPs/URLs)
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.subscriptionSources.isEmpty)
+
+        // Legacy single subscriptionURL migrates seamlessly when subscriptionSourcesJSON is absent
+        settings.subscriptionURLString = "https://legacy.example.test/sub"
+        #expect(settings.subscriptionSources.count == 1)
+        #expect(settings.subscriptionSources[0].urlString == "https://legacy.example.test/sub")
+        #expect(settings.subscriptionSources[0].enabled == true)
+
+        // Persisting multi-source JSON array overrides legacy single URL cleanly
+        let sources = [
+            SubscriptionSourceConfig(id: "vps-a", name: "VPS-A", urlString: "https://a.example.test/sub", enabled: true),
+            SubscriptionSourceConfig(id: "vps-b", name: "VPS-B", urlString: "https://b.example.test/sub", enabled: false),
+        ]
+        settings.subscriptionSources = sources
+        #expect(AppSettings(defaults: defaults).subscriptionSources == sources)
+
+        // CLI-style direct JSON string write into `subscriptionSourcesJSON` decodes identically
+        let cliJSON = """
+        [{"id":"cli-1","name":"Node-1","urlString":"https://one.example.test/sub","enabled":true}]
+        """
+        defaults.set(cliJSON, forKey: "subscriptionSourcesJSON")
+        let reloaded = AppSettings(defaults: defaults).subscriptionSources
+        #expect(reloaded.count == 1)
+        #expect(reloaded[0].id == "cli-1")
+        #expect(reloaded[0].name == "Node-1")
+    }
+
+    @Test("fetchQuotas queries enabled sources concurrently via HEAD-first, preserves order, and omits expire=0")
+    func concurrentMultiSourceFetchWithZeroExpire() async {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockSubscriptionURLProtocol.self]
+        let session = URLSession(configuration: config)
+        let service = SubscriptionQuotaService(session: session)
+
+        let hostA = "multi-a-\(UUID().uuidString.lowercased()).test"
+        let hostB = "multi-b-\(UUID().uuidString.lowercased()).test"
+        defer {
+            MockSubscriptionURLProtocol.registry.unregister(host: hostA)
+            MockSubscriptionURLProtocol.registry.unregister(host: hostB)
+        }
+
+        // Source A: HEAD succeeds with Subscription-Userinfo + expire=0 (no expiry)
+        MockSubscriptionURLProtocol.registry.register(host: hostA) { req in
+            #expect(req.httpMethod == "HEAD")
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Subscription-Userinfo": "upload=10737418240; download=48640504627; total=500041695232; expire=0"
+                ]
+            )!
+            return (resp, Data())
+        }
+
+        // Source B: HEAD returns 405, falls back to GET reading Subscription-Userinfo header (ignoring config body)
+        MockSubscriptionURLProtocol.registry.register(host: hostB) { req in
+            if req.httpMethod == "HEAD" {
+                let resp = HTTPURLResponse(url: req.url!, statusCode: 405, httpVersion: "HTTP/1.1", headerFields: nil)!
+                return (resp, Data())
+            }
+            let resp = HTTPURLResponse(
+                url: req.url!,
+                statusCode: 200,
+                httpVersion: "HTTP/1.1",
+                headerFields: [
+                    "Subscription-Userinfo": "upload=5368709120; download=16106127360; total=214748364800; expire=0"
+                ]
+            )!
+            return (resp, Data("secret-proxy-config-body-ignored".utf8))
+        }
+
+        let sources = [
+            SubscriptionSourceConfig(id: "s1", name: "圣何塞", urlString: "https://\(hostA)/sub", enabled: true),
+            SubscriptionSourceConfig(id: "s-off", name: "已停用", urlString: "https://disabled.example.test/sub", enabled: false),
+            SubscriptionSourceConfig(id: "s2", name: "GCP 美西", urlString: "https://\(hostB)/sub", enabled: true),
+        ]
+
+        let snapshots = await service.fetchQuotas(sources: sources)
+        #expect(snapshots.count == 2)
+        #expect(snapshots[0].sourceID == "s1")
+        #expect(snapshots[0].sourceName == "圣何塞")
+        #expect(snapshots[0].quota?.source == .headerUserinfo)
+        #expect(snapshots[0].quota?.expireDate == nil)
+        #expect(snapshots[0].quota?.remainingDays() == nil)
+        #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[0].quota?.usedBytes ?? 0) == "55.3G")
+        #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[0].quota?.totalBytes ?? 0) == "465.7G")
+
+        #expect(snapshots[1].sourceID == "s2")
+        #expect(snapshots[1].sourceName == "GCP 美西")
+        #expect(snapshots[1].quota?.source == .headerUserinfo)
+        #expect(snapshots[1].quota?.expireDate == nil)
+        #expect(snapshots[1].quota?.remainingDays() == nil)
+        #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[1].quota?.usedBytes ?? 0) == "20.0G")
+        #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[1].quota?.totalBytes ?? 0) == "200.0G")
+    }
 }

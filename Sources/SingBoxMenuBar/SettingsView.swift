@@ -1097,87 +1097,149 @@ struct SettingsView: View {
     // MARK: - Tab 4: 订阅流量
 
     private var subscriptionTab: some View {
-        let trimmedURL = draft.draftSubURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isValidSubURL = isValidSubscriptionURL(trimmedURL)
+        let trimmedNewURL = draft.draftNewSourceURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isValidNewURL = trimmedNewURL.isEmpty || SubscriptionQuotaService.validateSubscriptionURL(trimmedNewURL) != nil
+        let canAddSource = !trimmedNewURL.isEmpty && isValidNewURL
 
         return VStack(alignment: .leading, spacing: 18) {
-            groupedSection(title: "订阅接口与认证") {
-                VStack(alignment: .leading, spacing: 11) {
-                    Text("自动读取订阅源的 Subscription-Userinfo 响应头或标准 JSON 用量接口，在主面板展示已用 / 总量 / 到期天数；若订阅源不支持则诚实回退展示本次会话流量。")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("订阅地址 URL（留空可清除）")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-
-                        TextField("https://example.com/api/v1/client/subscribe", text: $draft.draftSubURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .onChange(of: draft.draftSubURL) { _, _ in
-                                draft.subTokenFeedback = nil
+            groupedSection(
+                title: "VPS / 订阅流量源（支持多源并行展示）",
+                headerTrailing: {
+                    Button {
+                        Task { await appState.refreshSubscriptionQuota(force: true) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if appState.isFetchingSubscriptionQuota {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.72)
+                                    .frame(width: 11, height: 11)
                             }
-
-                        if !isValidSubURL {
-                            inlineFeedbackRow(success: false, text: "URL 格式无效：仅支持 http:// 或 https:// 完整地址（或留空以清除配置）")
+                            Text(appState.isFetchingSubscriptionQuota ? "查询中…" : "立即全部查询")
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(!appState.hasEnabledSubscriptionSources || appState.isFetchingSubscriptionQuota)
+                }
+            ) {
+                VStack(alignment: .leading, spacing: 0) {
+                    if appState.subscriptionSources.isEmpty {
+                        HStack(spacing: 10) {
+                            Image(systemName: "chart.bar.doc.horizontal")
+                                .font(.system(size: 14))
+                                .foregroundStyle(.tertiary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("尚未配置 VPS 或订阅流量源")
+                                    .font(.system(size: 12, weight: .medium))
+                                Text("添加后优先通过 HEAD 仅读取 Subscription-Userinfo 响应头（零正文落盘），在主面板以紧凑双条展示。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(14)
+                    } else {
+                        ForEach(Array(appState.subscriptionSources.enumerated()), id: \.element.id) { index, source in
+                            subscriptionSourceRow(source)
+                            if index < appState.subscriptionSources.count - 1 {
+                                rowDivider
+                            }
                         }
                     }
 
                     rowDivider
 
-                    HStack(spacing: 8) {
-                        Text("订阅 Token 状态")
-                            .font(.system(size: 12, weight: .medium))
-                        keychainStatusBadge(stored: appState.hasStoredSubscriptionToken)
-                        Spacer()
-                        Text("Keychain: \(KeychainStore.defaultService)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.tertiary)
+                    // Inline add-source form
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("添加流量源")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 8) {
+                            TextField("名称（如 圣何塞 / GCP 美西）", text: $draft.draftNewSourceName)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 156)
+
+                            TextField("订阅地址 URL（http:// 或 https://）", text: $draft.draftNewSourceURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                                .onSubmit {
+                                    if canAddSource {
+                                        addDraftSubscriptionSource()
+                                    }
+                                }
+
+                            Button("添加") {
+                                addDraftSubscriptionSource()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!canAddSource)
+                        }
+
+                        if !isValidNewURL {
+                            inlineFeedbackRow(success: false, text: "URL 格式无效：仅支持 http:// 或 https:// 完整地址")
+                        }
                     }
+                    .padding(14)
 
-                    HStack(spacing: 8) {
-                        SecureField("订阅 Token（可选，加密存入 Keychain，永不回显）", text: $draft.draftSubToken)
-                            .textFieldStyle(.roundedBorder)
+                    rowDivider
 
-                        Button("保存配置") {
-                            appState.updateSubscriptionURL(trimmedURL)
-                            if !draft.draftSubToken.isEmpty {
+                    // Optional global Bearer token stored exclusively in Keychain
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Text("可选全局订阅 Token")
+                                .font(.system(size: 12, weight: .medium))
+                            keychainStatusBadge(stored: appState.hasStoredSubscriptionToken)
+                            Spacer()
+                            Text("Keychain: \(KeychainStore.defaultService)")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.tertiary)
+                        }
+
+                        HStack(spacing: 8) {
+                            SecureField("可选 Bearer Token（加密存入 Keychain，永不回显）", text: $draft.draftSubToken)
+                                .textFieldStyle(.roundedBorder)
+
+                            Button("存入 Token") {
                                 do {
                                     try appState.saveSubscriptionToken(draft.draftSubToken)
                                     draft.draftSubToken = ""
-                                    draft.subTokenFeedback = trimmedURL.isEmpty
-                                        ? "已清除订阅地址，Token 已写入 Keychain"
-                                        : "订阅地址已保存，Token 已加密写入 macOS Keychain"
+                                    draft.subTokenFeedback = "Token 已加密写入 macOS Keychain"
                                 } catch {
                                     draft.subTokenFeedback = error.localizedDescription
                                 }
-                            } else {
-                                draft.subTokenFeedback = trimmedURL.isEmpty ? "已清除订阅地址" : "已保存订阅地址"
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(!isValidSubURL)
-
-                        if appState.hasStoredSubscriptionToken {
-                            Button("清除 Token", role: .destructive) {
-                                try? appState.clearSubscriptionToken()
-                                draft.subTokenFeedback = "已清除 Keychain 中的订阅 Token"
                             }
                             .controlSize(.small)
+                            .disabled(draft.draftSubToken.isEmpty)
+
+                            if appState.hasStoredSubscriptionToken {
+                                Button("清除 Token", role: .destructive) {
+                                    try? appState.clearSubscriptionToken()
+                                    draft.subTokenFeedback = "已清除 Keychain 中的订阅 Token"
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        if let subTokenFeedback = draft.subTokenFeedback {
+                            inlineFeedbackRow(success: true, text: subTokenFeedback)
                         }
                     }
-
-                    if let subTokenFeedback = draft.subTokenFeedback {
-                        inlineFeedbackRow(success: true, text: subTokenFeedback)
-                    }
+                    .padding(14)
 
                     rowDivider
 
                     HStack {
-                        Text("自动刷新频率")
-                            .font(.system(size: 12.5))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自动刷新频率")
+                                .font(.system(size: 12.5))
+                            if let fetched = appState.lastSubscriptionFetchDate {
+                                Text("上次查询：\(fetched.formatted(date: .abbreviated, time: .shortened))")
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appState.subscriptionRefreshFrequency },
@@ -1191,41 +1253,11 @@ struct SettingsView: View {
                         .labelsHidden()
                         .frame(width: 240)
                     }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            appState.updateSubscriptionURL(trimmedURL)
-                            if !draft.draftSubToken.isEmpty {
-                                try? appState.saveSubscriptionToken(draft.draftSubToken)
-                                draft.draftSubToken = ""
-                            }
-                            Task { await appState.refreshSubscriptionQuota(force: true) }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if appState.isFetchingSubscriptionQuota {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.75)
-                                        .frame(width: 12, height: 12)
-                                }
-                                Text(appState.isFetchingSubscriptionQuota ? "查询中…" : "立即查询")
-                            }
-                        }
-                        .controlSize(.small)
-                        .disabled(trimmedURL.isEmpty || !isValidSubURL || appState.isFetchingSubscriptionQuota)
-
-                        if let fetched = appState.lastSubscriptionFetchDate {
-                            Text("上次查询：\(fetched.formatted(date: .abbreviated, time: .shortened))")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                    }
+                    .padding(14)
                 }
-                .padding(14)
             }
 
-            // Card 2: Live Quota / Fallback Preview Card
+            // Card 2: Live Stacked Multi-Quota / Fallback Preview Card
             groupedSection(title: "主面板流量余量预览") {
                 subscriptionQuotaPreviewCard
                     .padding(14)
@@ -1233,73 +1265,200 @@ struct SettingsView: View {
         }
     }
 
+    private func addDraftSubscriptionSource() {
+        let name = draft.draftNewSourceName
+        let url = draft.draftNewSourceURL
+        appState.addSubscriptionSource(name: name, urlString: url)
+        draft.draftNewSourceName = ""
+        draft.draftNewSourceURL = ""
+        draft.subTokenFeedback = "已添加流量源，正在查询余量…"
+        Task { await appState.refreshSubscriptionQuota(force: true) }
+    }
+
+    private func subscriptionSourceRow(_ source: SubscriptionSourceConfig) -> some View {
+        let snapshot = appState.quotaSnapshot(forSourceID: source.id)
+
+        return HStack(alignment: .center, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(source.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(source.enabled ? .primary : .secondary)
+                        .lineLimit(1)
+
+                    if let snapshot {
+                        sourceSnapshotBadge(snapshot)
+                    } else if !source.enabled {
+                        Text("已停用")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.tertiary)
+                    } else {
+                        Text("待查询")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Text(source.urlString)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(source.urlString)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { source.enabled },
+                    set: { enabled in
+                        appState.setSubscriptionSourceEnabled(id: source.id, enabled: enabled)
+                        if enabled {
+                            Task { await appState.refreshSubscriptionQuota(force: true) }
+                        }
+                    }
+                )
+            )
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+
+            Button(role: .destructive) {
+                appState.removeSubscriptionSource(id: source.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .focusEffectDisabled()
+            .help("删除此流量源")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    @ViewBuilder
+    private func sourceSnapshotBadge(_ snapshot: SubscriptionQuotaSnapshot) -> some View {
+        switch snapshot.state {
+        case .available(let info):
+            let ratio = min(1.0, max(0.0, info.usageRatio))
+            let percent = Int(round(ratio * 100.0))
+            let tint = previewQuotaBarColor(for: ratio)
+            Text("\(SubscriptionQuotaInfo.formatCompactGigabytes(info.usedBytes)) / \(SubscriptionQuotaInfo.formatCompactGigabytes(info.totalBytes)) (\(percent)%)")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(tint.opacity(isDark ? 0.18 : 0.13), in: Capsule())
+                .foregroundStyle(tint)
+        case .loading:
+            Text("查询中…")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        case .unavailable:
+            Text("无用量头")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.orange)
+        case .failed(let msg):
+            Text("查询失败")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.red)
+                .help(msg)
+        case .unconfigured:
+            EmptyView()
+        }
+    }
+
+    private func previewQuotaBarColor(for ratio: Double) -> Color {
+        if ratio > 0.90 {
+            return isDark
+                ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
+                : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+        }
+        if ratio >= 0.70 {
+            return isDark
+                ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
+                : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
+        }
+        return downloadAccent
+    }
+
     @ViewBuilder
     private var subscriptionQuotaPreviewCard: some View {
-        switch appState.subscriptionQuotaState {
-        case .loading:
+        let validSnapshots = appState.availableQuotaSnapshots
+
+        if !validSnapshots.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(validSnapshots) { snapshot in
+                    if let info = snapshot.quota {
+                        let ratio = min(1.0, max(0.0, info.usageRatio))
+                        let percent = Int(round(ratio * 100.0))
+                        let barColor = previewQuotaBarColor(for: ratio)
+                        let expirySuffix: String = {
+                            guard let days = info.remainingDays() else { return "" }
+                            return days > 0 ? " · 剩 \(days) 天" : " · 已到期"
+                        }()
+
+                        VStack(spacing: 4) {
+                            HStack(spacing: 4) {
+                                Text("\(snapshot.sourceName)\(expirySuffix)")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(.primary)
+                                Spacer()
+                                Text("\(SubscriptionQuotaInfo.formatCompactGigabytes(info.usedBytes)) / \(SubscriptionQuotaInfo.formatCompactGigabytes(info.totalBytes)) (\(percent)%)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Capsule().fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
+                                    if ratio > 0 {
+                                        Capsule()
+                                            .fill(barColor.opacity(0.90))
+                                            .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
+                                    }
+                                }
+                            }
+                            .frame(height: 4.5)
+                        }
+                    }
+                }
+            }
+        } else if appState.isFetchingSubscriptionQuota {
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.mini)
                     .scaleEffect(0.8)
                     .frame(width: 14, height: 14)
-                Text("正在向订阅源查询流量配额…")
+                Text("正在并发查询已启用流量源…")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
-
-        case .available(let info):
-            let ratio = min(1.0, max(0.0, info.usageRatio))
-            let barColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.75 ? .orange : downloadAccent)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 8) {
-                    statPill("已用", value: SubscriptionQuotaInfo.formatGigabytes(info.usedBytes))
-                    statPill("总量", value: SubscriptionQuotaInfo.formatGigabytes(info.totalBytes))
-                    statPill("占比", value: "\(Int(round(ratio * 100)))%")
-                    if let days = info.remainingDays() {
-                        statPill("到期", value: days > 0 ? "剩余 \(days) 天" : "已到期")
-                    }
-                    Spacer()
-                }
-
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
-                        if ratio > 0 {
-                            Capsule()
-                                .fill(barColor.opacity(0.88))
-                                .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
-                        }
-                    }
-                }
-                .frame(height: 5)
-
-                Text(
-                    "数据来源：\(info.source.displayName)"
-                        + (info.expireDate.map { " · 到期时间：\($0.formatted(date: .abbreviated, time: .omitted))" } ?? "")
-                )
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
-            }
-
-        case .unconfigured:
+        } else if !appState.hasEnabledSubscriptionSources {
             fallbackSessionPreview(
                 statusIcon: "info.circle.fill",
                 statusColor: .secondary,
-                statusMessage: "当前未配置订阅地址，主面板诚实回退展示本次会话流量："
+                statusMessage: "当前未启用任何流量源，主面板诚实回退展示本次会话流量："
             )
-
-        case .unavailable(let reason):
+        } else {
+            let reasonText: String = {
+                if case .failed(let msg) = appState.subscriptionQuotaState {
+                    return "查询失败：\(msg)（主面板已回退展示本次会话流量）"
+                }
+                if case .unavailable(let reason) = appState.subscriptionQuotaState {
+                    return "\(reason)（主面板已回退展示本次会话流量）"
+                }
+                return "尚未获取有效配额，点击上方「立即全部查询」刷新（当前回退展示本次会话流量）："
+            }()
             fallbackSessionPreview(
                 statusIcon: "exclamationmark.triangle.fill",
                 statusColor: .orange,
-                statusMessage: "\(reason)（主面板已回退展示本次会话流量）"
-            )
-
-        case .failed(let message):
-            fallbackSessionPreview(
-                statusIcon: "xmark.circle.fill",
-                statusColor: .red,
-                statusMessage: "查询失败：\(message)（主面板已回退展示本次会话流量）"
+                statusMessage: reasonText
             )
         }
     }

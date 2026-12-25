@@ -65,6 +65,7 @@ final class AppState {
     var configPath: String
     var proxyEnvTemplate: String
     var subscriptionURLString: String
+    var subscriptionSources: [SubscriptionSourceConfig]
     var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
     var configSyncRepoPath: String
     var phase2DaemonAutostart: Bool
@@ -98,8 +99,9 @@ final class AppState {
     var ruleSetReport: RuleSetInspectionReport?
     var ruleSetError: String?
 
-    // Phase 3: Subscription Quota
+    // Phase 3: Subscription Quota (Multi-Source VPS + Legacy Single Fallback)
     var subscriptionQuotaState: SubscriptionQuotaState = .unconfigured
+    var subscriptionQuotaSnapshots: [SubscriptionQuotaSnapshot] = []
     var isFetchingSubscriptionQuota: Bool = false
     var lastSubscriptionFetchDate: Date?
 
@@ -166,6 +168,7 @@ final class AppState {
         self.configPath = settings.configPath
         self.proxyEnvTemplate = settings.proxyEnvTemplate
         self.subscriptionURLString = settings.subscriptionURLString
+        self.subscriptionSources = settings.subscriptionSources
         self.subscriptionRefreshFrequency = settings.subscriptionRefreshFrequency
         self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
         self.configSyncRepoPath = settings.configSyncRepoPath
@@ -174,7 +177,7 @@ final class AppState {
         self.hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
         self.hasStoredSubscriptionToken = keychain.hasValue(for: .subscriptionToken)
         self.helperInstalled = helperClient.isHelperInstalled()
-        if self.subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if !self.subscriptionSources.contains(where: { $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             self.subscriptionQuotaState = .unconfigured
         }
 
@@ -207,6 +210,18 @@ final class AppState {
     /// All discovered outbound groups in configured order including hidden ones (used by Settings Tab 1).
     var manageableGroups: [ProxyGroup] {
         ProxyGroupOrdering.allOrdered(groups, customOrder: groupOrder)
+    }
+
+    /// Enabled subscription sources that have a valid fetched traffic quota, in user-configured order.
+    var availableQuotaSnapshots: [SubscriptionQuotaSnapshot] {
+        let enabledIDs = Set(subscriptionSources.filter(\.enabled).map(\.id))
+        return subscriptionQuotaSnapshots.filter { enabledIDs.contains($0.sourceID) && $0.quota != nil }
+    }
+
+    var hasEnabledSubscriptionSources: Bool {
+        subscriptionSources.contains {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
     }
 
     var shouldShowUpdateDot: Bool {
@@ -363,7 +378,7 @@ final class AppState {
         if visible {
             speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
-            if !subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            if hasEnabledSubscriptionSources,
                SubscriptionQuotaService.shouldRefresh(
                    frequency: subscriptionRefreshFrequency,
                    lastFetched: lastSubscriptionFetchDate
@@ -455,7 +470,7 @@ final class AppState {
                     Task { await self.checkCoreUpdate(force: false) }
                 }
 
-                if !self.subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                if self.hasEnabledSubscriptionSources,
                    SubscriptionQuotaService.shouldRefresh(
                        frequency: self.subscriptionRefreshFrequency,
                        lastFetched: self.lastSubscriptionFetchDate
@@ -1007,16 +1022,68 @@ final class AppState {
         }
     }
 
-    // MARK: - Phase 3 Subscription Quota
+    // MARK: - Phase 3 Subscription Quota (Multi-Source)
 
     func updateSubscriptionRefreshFrequency(_ freq: SubscriptionRefreshFrequency) {
         subscriptionRefreshFrequency = freq
         settings.subscriptionRefreshFrequency = freq
     }
 
+    func addSubscriptionSource(name: String, urlString: String) {
+        let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard SubscriptionQuotaService.validateSubscriptionURL(trimmedURL) != nil else { return }
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName = trimmedName.isEmpty
+            ? (URL(string: trimmedURL)?.host ?? "流量源")
+            : trimmedName
+        let source = SubscriptionSourceConfig(
+            id: UUID().uuidString,
+            name: displayName,
+            urlString: trimmedURL,
+            enabled: true
+        )
+        subscriptionSources.append(source)
+        settings.subscriptionSources = subscriptionSources
+    }
+
+    func setSubscriptionSourceEnabled(id: String, enabled: Bool) {
+        guard let idx = subscriptionSources.firstIndex(where: { $0.id == id }) else { return }
+        subscriptionSources[idx].enabled = enabled
+        settings.subscriptionSources = subscriptionSources
+        if !enabled {
+            subscriptionQuotaSnapshots.removeAll { $0.sourceID == id }
+        }
+        if !hasEnabledSubscriptionSources {
+            subscriptionQuotaSnapshots = []
+            subscriptionQuotaState = .unconfigured
+        }
+    }
+
+    func removeSubscriptionSource(id: String) {
+        subscriptionSources.removeAll { $0.id == id }
+        subscriptionQuotaSnapshots.removeAll { $0.sourceID == id }
+        settings.subscriptionSources = subscriptionSources
+        if !hasEnabledSubscriptionSources {
+            subscriptionQuotaState = .unconfigured
+        }
+    }
+
+    func quotaSnapshot(forSourceID id: String) -> SubscriptionQuotaSnapshot? {
+        subscriptionQuotaSnapshots.first(where: { $0.sourceID == id })
+    }
+
     func refreshSubscriptionQuota(force: Bool = true) async {
-        let trimmed = subscriptionURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
+        // Reload from UserDefaults if updated externally (e.g. via CLI defaults write).
+        let storedSources = settings.subscriptionSources
+        if storedSources != subscriptionSources {
+            subscriptionSources = storedSources
+        }
+
+        let enabledSources = subscriptionSources.filter {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if enabledSources.isEmpty {
+            subscriptionQuotaSnapshots = []
             subscriptionQuotaState = .unconfigured
             return
         }
@@ -1029,14 +1096,24 @@ final class AppState {
         }
 
         isFetchingSubscriptionQuota = true
-        if subscriptionQuotaState == .unconfigured {
+        if subscriptionQuotaSnapshots.isEmpty {
             subscriptionQuotaState = .loading
         }
         defer { isFetchingSubscriptionQuota = false }
 
         let token = try? keychain.read(for: .subscriptionToken)
-        let state = await subscriptionQuotaService.fetchQuota(urlString: trimmed, bearerToken: token)
-        subscriptionQuotaState = state
+        let snapshots = await subscriptionQuotaService.fetchQuotas(
+            sources: enabledSources,
+            bearerToken: token
+        )
+        subscriptionQuotaSnapshots = snapshots
+        if let firstAvailable = snapshots.first(where: { $0.quota != nil }) {
+            subscriptionQuotaState = firstAvailable.state
+        } else if let firstSnapshot = snapshots.first {
+            subscriptionQuotaState = firstSnapshot.state
+        } else {
+            subscriptionQuotaState = .unconfigured
+        }
         let now = Date()
         lastSubscriptionFetchDate = now
         settings.lastSubscriptionFetchDate = now

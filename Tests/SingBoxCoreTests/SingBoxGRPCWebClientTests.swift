@@ -476,6 +476,25 @@ struct SingBoxGRPCWebClientTests {
         #expect(overflowing.panelHeight == 760.0)
         #expect(overflowing.groupsScrollHeight + 344.5 <= overflowing.panelHeight)
     }
+
+    @Test("LatencyRating calibrates HTTP/TLS URLTest tiers (<250 good, 250..500 normal, >500 slow) and bar fraction")
+    func latencyRatingThresholdsAndBarFraction() {
+        #expect(LatencyRating.tier(for: 45) == .good)
+        #expect(LatencyRating.tier(for: 249) == .good)
+        #expect(LatencyRating.tier(for: 250) == .normal)
+        #expect(LatencyRating.tier(for: 393) == .normal)
+        #expect(LatencyRating.tier(for: 500) == .normal)
+        #expect(LatencyRating.tier(for: 501) == .slow)
+        #expect(LatencyRating.tier(for: 0) == .slow)
+
+        let fastBar = LatencyRating.barFraction(for: 70)
+        let midBar = LatencyRating.barFraction(for: 393)
+        let slowBar = LatencyRating.barFraction(for: 650)
+        #expect(fastBar > midBar)
+        #expect(midBar > slowBar)
+        #expect(midBar > 0.35 && midBar < 0.55)
+        #expect(slowBar == 0.15)
+    }
 }
 
 // MARK: - Minimal Loopback HTTP Test Server (Zero Dependencies)

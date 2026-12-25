@@ -372,3 +372,28 @@ public enum FloatingPanelGeometry {
         return PanelRect(x: originX, y: originY, width: width, height: clampedHeight)
     }
 }
+
+/// Calibrated HTTP/TLS URLTest latency rating tiers and inline indicator bar scaling.
+public enum LatencyTier: Equatable, Sendable {
+    /// `< 250 ms`: fast / optimal proxy latency
+    case good
+    /// `250 ... 500 ms`: normal trans-Pacific / US West HTTP/TLS URLTest latency
+    case normal
+    /// `> 500 ms` (or timeout): slow / degraded latency
+    case slow
+}
+
+public enum LatencyRating {
+    public static func tier(for ms: Int32) -> LatencyTier {
+        if ms > 0 && ms < 250 { return .good }
+        if ms >= 250 && ms <= 500 { return .normal }
+        return .slow
+    }
+
+    /// Faster nodes fill a longer bar (`1.0 - ms / 700.0` clamped to `[0.15, 1.0]`),
+    /// so ~393 ms yields a clean mid-length amber bar and >500 ms yields a short red warning bar.
+    public static func barFraction(for ms: Int32) -> Double {
+        guard ms > 0 else { return 0.15 }
+        return max(0.15, min(1.0, 1.0 - Double(ms) / 700.0))
+    }
+}
