@@ -268,6 +268,124 @@ struct AppUpdateTests {
         }
     }
 
+    // MARK: - Repeated / second self-update regression (0.4.1 -> 0.4.2 -> 0.4.3)
+
+    /// Regression: Foundation's `Bundle(path:)` caches `Info.plist` by path for the life of
+    /// the process. A long-lived helper that validated 0.4.1 at `Staged/SingBoxMenuBar.app`
+    /// and later validated 0.4.2 at the same path reported "期望 0.4.2，实际 0.4.1".
+    /// Rewriting the plist at a fixed path must be observed fresh by both the App-side
+    /// reader and the helper-side validator, and the location validator must accept the
+    /// per-attempt session layout while still rejecting escapes.
+    @Test("Second update: same-path rewrite 0.4.1 -> 0.4.2 -> 0.4.3 is read fresh (no Bundle cache), session path accepted")
+    func repeatedStagedUpdateReadsFreshVersion() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-appupdate-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let updatesDir = home.appendingPathComponent(
+            "Library/Application Support/SingBoxMenuBar/Updates", isDirectory: true)
+        let stagedDir = updatesDir.appendingPathComponent("Staged", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+
+        func writeShortVersion(_ version: String, at appURL: URL) throws {
+            let contentsDir = appURL.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": "com.harder.sing-box-menubar",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": "1",
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contentsDir.appendingPathComponent("Info.plist"))
+        }
+
+        // --- Fixed legacy path: overwrite in place three times (the exact bug shape) ---
+        let fixedApp = stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        try writeShortVersion("0.4.1", at: fixedApp)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: fixedApp)?.shortVersion == "0.4.1")
+        #expect(try HelperDaemonEngine.bundleInfo(atAppURL: fixedApp).shortVersion == "0.4.1")
+
+        try writeShortVersion("0.4.2", at: fixedApp)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: fixedApp)?.shortVersion == "0.4.2")
+        let info042 = try HelperDaemonEngine.bundleInfo(atAppURL: fixedApp)
+        #expect(info042.shortVersion == "0.4.2")
+        // Helper must not reject with the stale-cached "实际 0.4.1".
+        _ = try HelperDaemonEngine.validateStagedAppBundle(
+            stagedAppURL: fixedApp, expectedVersion: "0.4.2", currentAppURL: nil)
+
+        try writeShortVersion("0.4.3", at: fixedApp)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: fixedApp)?.shortVersion == "0.4.3")
+        #expect(try HelperDaemonEngine.bundleInfo(atAppURL: fixedApp).shortVersion == "0.4.3")
+        _ = try HelperDaemonEngine.validateStagedAppBundle(
+            stagedAppURL: fixedApp, expectedVersion: "0.4.3", currentAppURL: nil)
+
+        // --- New per-attempt session layout: Staged/<version>-<uuid>/SingBoxMenuBar.app ---
+        // The 0.4.0/0.4.1 helper's validateStagedAppLocation only requires the app to be
+        // under Updates/Staged/ and named SingBoxMenuBar.app (verified against git tags
+        // v0.4.0..v0.4.2, where the function is unchanged), so session paths must pass,
+        // including a nested-looking session dir name.
+        for attemptVersion in ["0.4.2", "0.4.3"] {
+            let sessionApp = AppUpdateService.stagedAppURL(
+                stagingDirectory: stagedDir, version: attemptVersion)
+            #expect(sessionApp.lastPathComponent == "SingBoxMenuBar.app")
+            #expect(sessionApp.deletingLastPathComponent().deletingLastPathComponent() == stagedDir)
+            try writeShortVersion(attemptVersion, at: sessionApp)
+            let resolved = try HelperDaemonEngine.validateStagedAppLocation(
+                stagedAppPath: sessionApp.path, homeDirectory: home.path)
+            #expect(resolved.lastPathComponent == "SingBoxMenuBar.app")
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: resolved, expectedVersion: attemptVersion, currentAppURL: nil)
+            // Staging must never nest SingBoxMenuBar.app/SingBoxMenuBar.app.
+            #expect(!FileManager.default.fileExists(
+                atPath: sessionApp.appendingPathComponent("SingBoxMenuBar.app").path))
+        }
+
+        // Session-removal helper removes only the session dir, leaving siblings intact.
+        let sessionApp = AppUpdateService.stagedAppURL(stagingDirectory: stagedDir, version: "0.4.2")
+        try writeShortVersion("0.4.2", at: sessionApp)
+        AppUpdateService.removeStagedSession(at: sessionApp)
+        #expect(!FileManager.default.fileExists(atPath: sessionApp.path))
+        #expect(FileManager.default.fileExists(atPath: fixedApp.path))
+    }
+
+    @Test("Stale cleanup: temp DMGs and not-newer staged apps removed; newer staged app kept")
+    func cleanupStaleUpdatesKeepsNewerStagedApp() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-appupdate-cleanup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let updatesDir = root.appendingPathComponent("Updates", isDirectory: true)
+        let stagedDir = updatesDir.appendingPathComponent("Staged", isDirectory: true)
+        try FileManager.default.createDirectory(at: stagedDir, withIntermediateDirectories: true)
+
+        func writeShortVersion(_ version: String, at appURL: URL) throws {
+            let contentsDir = appURL.appendingPathComponent("Contents", isDirectory: true)
+            try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+            let plist: [String: Any] = [
+                "CFBundleIdentifier": "com.harder.sing-box-menubar",
+                "CFBundleShortVersionString": version,
+                "CFBundleVersion": "1",
+            ]
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            try data.write(to: contentsDir.appendingPathComponent("Info.plist"))
+        }
+
+        // Leftover from a completed 0.4.0 -> 0.4.1 install + a temp DMG download.
+        let legacyStaged = stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        try writeShortVersion("0.4.1", at: legacyStaged)
+        let tempDMG = updatesDir.appendingPathComponent("SingBoxMenuBar-v0.4.2-\(UUID().uuidString).dmg")
+        try Data("not-a-real-dmg".utf8).write(to: tempDMG)
+
+        // A newer staged app (manual-install fallback payload) must survive cleanup.
+        let newerSession = AppUpdateService.stagedAppURL(stagingDirectory: stagedDir, version: "0.4.3")
+        try writeShortVersion("0.4.3", at: newerSession)
+
+        AppUpdateService.cleanupStaleUpdates(
+            updatesDirectory: updatesDir, currentVersion: "0.4.1")
+
+        #expect(!FileManager.default.fileExists(atPath: legacyStaged.path))
+        #expect(!FileManager.default.fileExists(atPath: tempDMG.path))
+        #expect(FileManager.default.fileExists(atPath: newerSession.path))
+    }
+
     // MARK: - Helper version gating (outdated-daemon upgrade)
 
     @Test("Helper version: 0.4.0 daemon needs upgrade to bundled 0.4.2; current/newer do not")

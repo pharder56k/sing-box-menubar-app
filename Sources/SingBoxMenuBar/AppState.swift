@@ -334,6 +334,9 @@ final class AppState {
     func start() {
         installSleepWakeObservers()
         installSystemAppearanceObserver()
+        // Reclaim stale update leftovers (completed-install staging dirs, temp DMGs)
+        // so Updates/ does not grow unbounded across repeated self-updates.
+        AppUpdateService.cleanupStaleUpdates(currentVersion: currentAppVersion)
         resumeCoreAfterAppUpdateIfNeeded()
         scheduleInitialAppUpdateCheck()
         Task { [weak self] in
@@ -1851,9 +1854,9 @@ final class AppState {
                 relaunchApp()
             } catch let err as HelperClientError {
                 if case .daemonError(let code, _) = err, code == HelperErrorCode.unknownCommand.rawValue {
-                    fallbackToManualAppInstall()
+                    fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
                 } else if err.isNotInstalled {
-                    fallbackToManualAppInstall()
+                    fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
                 } else {
                     throw err
                 }
@@ -1864,7 +1867,7 @@ final class AppState {
         }
     }
 
-    private func fallbackToManualAppInstall() {
+    private func fallbackToManualAppInstall(stagedAppURL: URL? = nil) {
         appUpdateError = nil
         if helperNeedsUpgrade, let outdated = outdatedHelperVersionLabel {
             // Prefer the one-click daemon upgrade so future app updates are self-installed;
@@ -1875,11 +1878,41 @@ final class AppState {
         }
         appUpdateProgressText = nil
         let stagedDir = AppUpdateService.stagingDirectory()
-        let stagedApp = stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        // downloadAndStage returns a per-attempt session path
+        // (Staged/<version>-<uuid>/SingBoxMenuBar.app); fall back to the newest
+        // staged app under Staged/, then the legacy flat path.
+        let stagedApp = stagedAppURL
+            ?? Self.latestStagedAppURL(in: stagedDir)
+            ?? stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
         if FileManager.default.fileExists(atPath: stagedApp.path) {
             NSWorkspace.shared.activateFileViewerSelecting([stagedApp])
         } else {
             NSWorkspace.shared.open(stagedDir)
+        }
+    }
+
+    /// Newest `.app` directly under `Staged/` or one level below it (session dirs), by mtime.
+    static func latestStagedAppURL(in stagedDir: URL, fileManager: FileManager = .default) -> URL? {
+        guard let entries = try? fileManager.contentsOfDirectory(
+            at: stagedDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return nil }
+        var candidates: [URL] = []
+        for entry in entries {
+            if entry.pathExtension.lowercased() == "app" {
+                candidates.append(entry)
+            } else {
+                let nested = entry.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+                if fileManager.fileExists(atPath: nested.path) {
+                    candidates.append(nested)
+                }
+            }
+        }
+        return candidates.max { lhs, rhs in
+            let l = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+            let r = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+            return (l ?? .distantPast) < (r ?? .distantPast)
         }
     }
 

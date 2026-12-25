@@ -197,6 +197,135 @@ public final class AppUpdateService: @unchecked Sendable {
         updatesDirectory(fileManager: fileManager).appendingPathComponent("Staged", isDirectory: true)
     }
 
+    /// Per-update staging location: `Staged/<version>-<uuid>/SingBoxMenuBar.app`.
+    ///
+    /// A unique sub-directory per attempt is load-bearing, not cosmetic: the long-running
+    /// `SingBoxHelper` daemon historically read the staged bundle through `Bundle(path:)`,
+    /// which caches `Info.plist` per path for the lifetime of the process. Reusing the flat
+    /// `Staged/SingBoxMenuBar.app` path on a second update therefore made the helper report
+    /// the *previous* version ("暂存应用版本不符（期望 0.4.2，实际 0.4.1）") even though the
+    /// staged app on disk was correct. A fresh path per update sidesteps any such cache in
+    /// already-installed helpers (0.4.0/0.4.2), while the new helper additionally reads the
+    /// plist directly (see `bundleInfo(atAppURL:)` in HelperDaemonEngine). The helper's
+    /// path validation only requires the app to live somewhere under `Updates/Staged/`
+    /// with the `SingBoxMenuBar.app` name, so this layout is accepted by old and new helpers.
+    public static func stagedAppURL(
+        stagingDirectory: URL,
+        version: String,
+        uuidString: String = UUID().uuidString
+    ) -> URL {
+        let sanitizedVersion = version.map { char -> Character in
+            char.isLetter || char.isNumber || char == "." || char == "-" ? char : "-"
+        }
+        let sessionName = String(sanitizedVersion) + "-" + uuidString
+        return stagingDirectory
+            .appendingPathComponent(sessionName, isDirectory: true)
+            .appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+    }
+
+    /// Reads a bundle's identity/versions by parsing `Contents/Info.plist` directly.
+    ///
+    /// Deliberately avoids `Bundle(path:)`: Foundation caches a bundle's info dictionary
+    /// by path inside the process, so a long-lived process (the helper daemon, or the app
+    /// across a re-staged path) can keep returning stale values after the files on disk
+    /// were replaced. `PropertyListSerialization` always reflects current disk content.
+    /// Returns nil when the plist is missing/unparseable or has no bundle identifier.
+    public static func readBundleInfo(
+        atAppURL appURL: URL,
+        fileManager: FileManager = .default
+    ) -> (identifier: String, shortVersion: String, buildVersion: String)? {
+        let plistURL = appURL.appendingPathComponent("Contents/Info.plist", isDirectory: false)
+        guard let data = try? Data(contentsOf: plistURL),
+              let raw = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dict = raw as? [String: Any],
+              let identifier = dict["CFBundleIdentifier"] as? String, !identifier.isEmpty else {
+            return nil
+        }
+        _ = fileManager
+        return (
+            identifier,
+            dict["CFBundleShortVersionString"] as? String ?? "",
+            dict["CFBundleVersion"] as? String ?? ""
+        )
+    }
+
+    /// Best-effort removal of a completed/failed staging session directory.
+    /// Only removes `Staged/<session>/` directories (never the flat legacy
+    /// `Staged/SingBoxMenuBar.app`, which the manual-install fallback may still present).
+    public static func removeStagedSession(at stagedAppURL: URL, fileManager: FileManager = .default) {
+        let sessionDir = stagedAppURL.deletingLastPathComponent()
+        let sessionName = sessionDir.lastPathComponent
+        guard sessionName != "Staged", stagedAppURL.lastPathComponent == "SingBoxMenuBar.app" else { return }
+        try? fileManager.removeItem(at: sessionDir)
+    }
+
+    /// Removes stale update leftovers so they do not accumulate forever:
+    /// - temporary DMG downloads left at the `Updates/` root (crashed/killed attempts),
+    /// - staged apps/sessions whose version is not newer than the running app
+    ///   (leftover from a completed install, e.g. the old flat `Staged/SingBoxMenuBar.app`),
+    /// - unreadable staged entries older than 7 days.
+    /// A staged app *newer* than the running app is kept: it may be the manual-install
+    /// fallback payload awaiting the user's drag-install.
+    public static func cleanupStaleUpdates(
+        updatesDirectory: URL,
+        currentVersion: String,
+        now: Date = Date(),
+        fileManager: FileManager = .default
+    ) {
+        guard let topLevel = try? fileManager.contentsOfDirectory(
+            at: updatesDirectory,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        // Temp DMGs at the root are only ever intermediate download artifacts.
+        for url in topLevel where url.pathExtension.lowercased() == "dmg" {
+            try? fileManager.removeItem(at: url)
+        }
+
+        let stagedDir = updatesDirectory.appendingPathComponent("Staged", isDirectory: true)
+        guard let stagedEntries = try? fileManager.contentsOfDirectory(
+            at: stagedDir,
+            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        let staleAgeCutoff = now.addingTimeInterval(-7 * 24 * 60 * 60)
+        for entry in stagedEntries {
+            let isDirectory = (try? entry.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDirectory else { continue }
+
+            // A staged entry is either a session dir holding SingBoxMenuBar.app,
+            // or the legacy flat SingBoxMenuBar.app itself.
+            let candidateApp = entry.lastPathComponent == "SingBoxMenuBar.app"
+                ? entry
+                : entry.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+            let info = readBundleInfo(atAppURL: candidateApp, fileManager: fileManager)
+            if let info, !info.shortVersion.isEmpty {
+                if let current = try? parseVersion(currentVersion),
+                   let staged = try? parseVersion(info.shortVersion),
+                   staged <= current {
+                    try? fileManager.removeItem(at: entry)
+                }
+                continue
+            }
+            // Unreadable version: only reclaim once clearly stale.
+            let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
+            if let modified, modified < staleAgeCutoff {
+                try? fileManager.removeItem(at: entry)
+            }
+        }
+    }
+
+    /// Convenience wrapper using the real `Updates/` directory.
+    public static func cleanupStaleUpdates(currentVersion: String, fileManager: FileManager = .default) {
+        cleanupStaleUpdates(
+            updatesDirectory: updatesDirectory(fileManager: fileManager),
+            currentVersion: currentVersion,
+            fileManager: fileManager
+        )
+    }
+
     // MARK: - Pure parsing / comparison helpers
 
     /// Strictly parses `1.2.3` (optional `v`/`V` prefix) into a 3-component `SemanticVersion`.
@@ -382,13 +511,18 @@ public final class AppUpdateService: @unchecked Sendable {
         let dmgFile = updatesDir.appendingPathComponent("SingBoxMenuBar-\(info.tagName)-\(UUID().uuidString).dmg")
         defer { try? fm.removeItem(at: dmgFile) }
 
-        let dmgData = try await downloadData(
-            from: downloadURL,
-            accept: "application/octet-stream",
-            onProgress: { fraction in
-                progress?(.downloading(progress: fraction))
-            }
-        )
+        let dmgData: Data
+        do {
+            dmgData = try await downloadData(
+                from: downloadURL,
+                accept: "application/octet-stream",
+                onProgress: { fraction in
+                    progress?(.downloading(progress: fraction))
+                }
+            )
+        } catch {
+            throw AppUpdateError.downloadFailed(error.localizedDescription)
+        }
 
         // 3. Verify SHA256 before touching anything else.
         progress?(.verifying)
@@ -398,22 +532,42 @@ public final class AppUpdateService: @unchecked Sendable {
         }
         try dmgData.write(to: dmgFile, options: [.atomic])
 
-        // 4. Mount the DMG read-only.
+        // 4. Mount the DMG read-only at a unique temp mountpoint; always detach
+        //    (and remove the mountpoint dir) on the way out, success or failure.
         let mountPoint = try mountDMG(at: dmgFile)
-        defer { try? detachDMG(mountPoint) }
+        defer {
+            try? detachDMG(mountPoint)
+            try? fm.removeItem(at: mountPoint)
+        }
 
         // 5. Locate and verify the top-level .app inside the mount point.
         let appURL = try locateAndVerifyApp(in: mountPoint, expectedVersion: info.version)
 
-        // 6. Stage via ditto into Updates/Staged/SingBoxMenuBar.app (clearing any old staged app).
+        // 6. Stage via ditto into a unique per-attempt session directory
+        //    (Staged/<version>-<uuid>/SingBoxMenuBar.app). Never reuse a previous
+        //    attempt's path: long-lived processes may cache bundle info by path.
+        //    The freshly created session dir guarantees the destination does not
+        //    exist yet, so ditto cannot produce a nested SingBoxMenuBar.app/SingBoxMenuBar.app.
         progress?(.staging)
-        let stagedApp = stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
-        if fm.fileExists(atPath: stagedApp.path) {
-            try fm.removeItem(at: stagedApp)
-        }
+        let stagedApp = Self.stagedAppURL(stagingDirectory: stagedDir, version: info.version)
         do {
+            try fm.createDirectory(at: stagedApp.deletingLastPathComponent(), withIntermediateDirectories: true)
             try copyApp(from: appURL, to: stagedApp)
+            // Re-verify what actually landed on disk (direct plist parse, no Bundle cache).
+            guard let stagedInfo = Self.readBundleInfo(atAppURL: stagedApp, fileManager: fm),
+                  stagedInfo.identifier == Self.bundleIdentifier else {
+                throw AppUpdateError.bundleIdentifierMismatch(
+                    Self.readBundleInfo(atAppURL: stagedApp, fileManager: fm)?.identifier ?? "（缺失）"
+                )
+            }
+            guard stagedInfo.shortVersion == info.version else {
+                throw AppUpdateError.bundleVersionMismatch(expected: info.version, actual: stagedInfo.shortVersion)
+            }
+        } catch let error as AppUpdateError {
+            Self.removeStagedSession(at: stagedApp, fileManager: fm)
+            throw error
         } catch {
+            Self.removeStagedSession(at: stagedApp, fileManager: fm)
             throw AppUpdateError.stagingFailed(error.localizedDescription)
         }
         // Best-effort removal of quarantine xattr so the staged app never shows a Gatekeeper prompt.
@@ -460,17 +614,17 @@ public final class AppUpdateService: @unchecked Sendable {
             throw AppUpdateError.appBundleNotFound(mountPoint.path)
         }
 
-        let bundle = Bundle(path: appURL.path)
-        guard let identifier = bundle?.infoDictionary?["CFBundleIdentifier"] as? String else {
+        // Parse Info.plist directly: Bundle(path:) caches info dictionaries by path
+        // for the lifetime of the process and can report a previous version after
+        // the bundle contents were replaced at the same path.
+        guard let info = Self.readBundleInfo(atAppURL: appURL, fileManager: fm) else {
             throw AppUpdateError.bundleIdentifierMismatch("（缺失）")
         }
-        guard identifier == Self.bundleIdentifier else {
-            throw AppUpdateError.bundleIdentifierMismatch(identifier)
+        guard info.identifier == Self.bundleIdentifier else {
+            throw AppUpdateError.bundleIdentifierMismatch(info.identifier)
         }
 
-        let actualVersion = (bundle?.infoDictionary?["CFBundleShortVersionString"] as? String)
-            ?? (bundle?.infoDictionary?["CFBundleVersion"] as? String)
-            ?? ""
+        let actualVersion = !info.shortVersion.isEmpty ? info.shortVersion : info.buildVersion
         guard actualVersion == expectedVersion else {
             throw AppUpdateError.bundleVersionMismatch(expected: expectedVersion, actual: actualVersion)
         }

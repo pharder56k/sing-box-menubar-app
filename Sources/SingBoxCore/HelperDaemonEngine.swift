@@ -1348,6 +1348,10 @@ public actor HelperDaemonEngine {
             }
         }
 
+        // 9b. Best-effort cleanup of the staged app (and its per-attempt session
+        //     directory) now that the install committed; failure is non-fatal.
+        AppUpdateService.removeStagedSession(at: stagedAppURL)
+
         // 10. Schedule a delayed daemon restart AFTER the response is written (never block the reply).
         if helperChanged {
             scheduleDelayedDaemonRestart()
@@ -1409,16 +1413,18 @@ public actor HelperDaemonEngine {
     }
 
     public static func bundleInfo(atAppURL appURL: URL) throws -> (identifier: String, shortVersion: String, buildVersion: String) {
-        guard let bundle = Bundle(path: appURL.path) else {
+        // Parse Contents/Info.plist directly instead of Bundle(path:).
+        //
+        // This daemon is long-lived, and Foundation caches a bundle's info
+        // dictionary by path for the whole process lifetime: after the first
+        // successful update staged 0.4.1 at Staged/SingBoxMenuBar.app, a second
+        // update replacing that same path with 0.4.2 still read "0.4.1" here and
+        // was rejected with "暂存应用版本不符（期望 0.4.2，实际 0.4.1），已拒绝".
+        // PropertyListSerialization always reflects the current on-disk plist.
+        guard let info = AppUpdateService.readBundleInfo(atAppURL: appURL) else {
             throw StagedAppPathError.bundleInfoMissing(appURL.path)
         }
-        let dict = bundle.infoDictionary ?? [:]
-        guard let identifier = dict["CFBundleIdentifier"] as? String, !identifier.isEmpty else {
-            throw StagedAppPathError.bundleInfoMissing("CFBundleIdentifier")
-        }
-        let shortVersion = dict["CFBundleShortVersionString"] as? String ?? ""
-        let buildVersion = dict["CFBundleVersion"] as? String ?? ""
-        return (identifier, shortVersion, buildVersion)
+        return (info.identifier, info.shortVersion, info.buildVersion)
     }
 
     /// Pure validation of a staged app bundle: bundle id must match the app, short version must equal
