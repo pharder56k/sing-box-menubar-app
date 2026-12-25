@@ -31,6 +31,9 @@ import Foundation
 /// - `/daemon.StartedService/SetClashMode` (`ClashMode` -> `google.protobuf.Empty`)
 ///   - `ClashMode`: `3: string mode` (note: field number 3 in upstream proto)
 public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendable {
+    public static let unaryTimeoutInterval: TimeInterval = 10
+    public static let streamTimeoutInterval: TimeInterval = 60 * 60 * 24
+
     public let baseURL: URL
     private let secretProvider: @Sendable () -> String?
     private let session: URLSession
@@ -40,6 +43,10 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
     private var isInvalidated = false
     private var activeTasks: [Int: URLSessionTask] = [:]
     private let streamRouter: SessionStreamRouter?
+
+    internal var sessionTimeoutIntervalForRequest: TimeInterval {
+        session.configuration.timeoutIntervalForRequest
+    }
 
     public init(
         baseURLString: String,
@@ -54,8 +61,11 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
             self.streamRouter = nil
         } else {
             let config = URLSessionConfiguration.ephemeral
-            config.timeoutIntervalForRequest = 10
-            config.timeoutIntervalForResource = 60 * 60 * 24
+            // Keep session-level request timeout at 24h so idle long-lived server streams
+            // (SubscribeGroups / SubscribeClashMode / SubscribeStatus) never time out after 10s.
+            // Unary RPCs enforce a 10s per-request timeout on their URLRequest.
+            config.timeoutIntervalForRequest = Self.streamTimeoutInterval
+            config.timeoutIntervalForResource = Self.streamTimeoutInterval
             config.waitsForConnectivity = false
             // Never route loopback API calls through system proxies.
             config.connectionProxyDictionary = [:]
@@ -171,7 +181,11 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
 
     // MARK: - HTTP / gRPC-Web Transport
 
-    private func buildRequest(path: String, protobufPayload: Data) throws -> URLRequest {
+    internal func buildRequest(
+        path: String,
+        protobufPayload: Data,
+        timeoutInterval: TimeInterval = SingBoxGRPCWebClient.unaryTimeoutInterval
+    ) throws -> URLRequest {
         var normalizedBase = baseURL.absoluteString
         while normalizedBase.hasSuffix("/") {
             normalizedBase.removeLast()
@@ -179,7 +193,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         guard let url = URL(string: normalizedBase + path) else {
             throw ProxyBackendError.invalidURL(normalizedBase + path)
         }
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: timeoutInterval)
         request.httpMethod = "POST"
         request.setValue("application/grpc-web+proto", forHTTPHeaderField: "Content-Type")
         request.setValue("1", forHTTPHeaderField: "X-Grpc-Web")
@@ -193,7 +207,11 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
 
     private func performUnary(path: String, requestBody: Data) async throws -> Data {
         try checkNotInvalidated()
-        let request = try buildRequest(path: path, protobufPayload: requestBody)
+        let request = try buildRequest(
+            path: path,
+            protobufPayload: requestBody,
+            timeoutInterval: Self.unaryTimeoutInterval
+        )
         let (data, response) = try await executeUnaryDataTask(for: request)
 
         guard let http = response as? HTTPURLResponse else {
@@ -317,7 +335,11 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
 
             let request: URLRequest
             do {
-                request = try buildRequest(path: path, protobufPayload: requestBody)
+                request = try buildRequest(
+                    path: path,
+                    protobufPayload: requestBody,
+                    timeoutInterval: Self.streamTimeoutInterval
+                )
             } catch {
                 continuation.finish(throwing: error)
                 return

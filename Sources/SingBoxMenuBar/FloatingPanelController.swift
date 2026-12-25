@@ -8,10 +8,11 @@ final class NonActivatingFloatingPanel: NSPanel {
 
 @MainActor
 final class FloatingPanelController: NSObject {
-    static let panelWidth: CGFloat = 336
+    static let panelWidth: CGFloat = 348
     static let maxPanelHeight: CGFloat = 620
 
     private let appState: AppState
+    private let panelUIState = DashboardPanelUIState()
     private let onOpenSettings: () -> Void
     private var panel: NonActivatingFloatingPanel?
     private var hostingView: NSHostingView<DashboardPanelView>?
@@ -44,6 +45,8 @@ final class FloatingPanelController: NSObject {
         position(panel: panel, relativeTo: button)
         panel.orderFrontRegardless()
         panel.makeKey()
+        // Clear initial keyboard focus so the first header icon button never shows a gray focus bezel on open.
+        panel.makeFirstResponder(nil)
         appState.setPanelVisible(true)
         installDismissMonitors()
     }
@@ -76,6 +79,7 @@ final class FloatingPanelController: NSObject {
 
         let rootView = DashboardPanelView(
             appState: appState,
+            uiState: panelUIState,
             onOpenSettings: { [weak self] in
                 self?.close()
                 self?.onOpenSettings()

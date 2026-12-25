@@ -1,9 +1,17 @@
+import Observation
 import SingBoxCore
 import SwiftUI
 
-/// Direction B · 精密仪表盘精修版 (336pt compact floating panel)
+@MainActor
+@Observable
+final class DashboardPanelUIState {
+    var isHoveringUpdateCheck: Bool = false
+}
+
+/// Direction B · 精密仪表盘精修版 (348pt compact floating panel)
 struct DashboardPanelView: View {
     @Bindable var appState: AppState
+    @Bindable var uiState: DashboardPanelUIState
     let onOpenSettings: () -> Void
     let onPreferredHeightChange: (CGFloat) -> Void
 
@@ -61,6 +69,7 @@ struct DashboardPanelView: View {
             footerSection
         }
         .frame(width: FloatingPanelController.panelWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -70,6 +79,7 @@ struct DashboardPanelView: View {
                     }
             }
         )
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private var hairline: some View {
@@ -205,17 +215,28 @@ struct DashboardPanelView: View {
                         Button {
                             Task { await appState.checkCoreUpdate(force: true) }
                         } label: {
-                            if appState.isCheckingUpdates {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                    .scaleEffect(0.6)
-                            } else {
-                                Image(systemName: "arrow.triangle.2.circlepath")
-                                    .font(.system(size: 9.5, weight: .medium))
-                                    .foregroundStyle(.tertiary)
+                            Group {
+                                if appState.isCheckingUpdates {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.6)
+                                } else {
+                                    Image(systemName: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 9.5, weight: .medium))
+                                        .foregroundStyle(uiState.isHoveringUpdateCheck ? .primary : .secondary)
+                                }
                             }
+                            .frame(width: 18, height: 18)
+                            .background(
+                                Circle().fill(uiState.isHoveringUpdateCheck ? Color.primary.opacity(0.08) : Color.clear)
+                            )
+                            .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
+                        .onHover { hovering in
+                            uiState.isHoveringUpdateCheck = hovering
+                        }
                         .help("检查 sing-box 核心版本更新")
                     }
 
@@ -438,15 +459,33 @@ struct DashboardPanelView: View {
 
     // MARK: - Proxy Groups
 
+    private var hasActiveTopBanners: Bool {
+        appState.connectionState.errorMessage != nil
+            || !appState.externalConflictPIDs.isEmpty
+            || appState.isDaemonBusy
+            || appState.toastMessage != nil
+            || (appState.hasCoreUpdate && appState.latestRelease != nil)
+    }
+
     private var proxyGroupsSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let ordered = appState.orderedGroups
+        let maxGroupsHeight: Double = hasActiveTopBanners ? 190.0 : 240.0
+        let scrollHeight = CGFloat(
+            ProxyGroupOrdering.estimatedListHeight(
+                groups: ordered,
+                expandedTags: appState.expandedGroupTags,
+                maxHeight: maxGroupsHeight
+            )
+        )
+
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("OUTBOUND GROUPS")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .tracking(0.6)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(appState.orderedGroups.count) 组 · \(appState.connectionsOut) 连接")
+                Text("\(ordered.count) 组 · \(appState.connectionsOut) 连接")
                     .font(.system(size: 10, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
@@ -454,7 +493,7 @@ struct DashboardPanelView: View {
             .padding(.top, 9)
             .padding(.bottom, 6)
 
-            if appState.orderedGroups.isEmpty {
+            if ordered.isEmpty {
                 HStack {
                     Spacer()
                     Text(appState.connectionState.isConnected ? "暂无可展示节点组" : "连接 sing-box API 后展示节点组")
@@ -465,14 +504,15 @@ struct DashboardPanelView: View {
                 .padding(.vertical, 20)
             } else {
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(appState.orderedGroups) { group in
+                    VStack(spacing: 0) {
+                        ForEach(ordered) { group in
                             proxyGroupBlock(group)
                             hairline
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxHeight: 230)
+                .frame(height: scrollHeight)
             }
         }
     }
@@ -622,7 +662,7 @@ struct DashboardPanelView: View {
     // MARK: - Compact Footer
 
     private var footerSection: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(statusDotColor)
@@ -631,20 +671,24 @@ struct DashboardPanelView: View {
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
+            .layoutPriority(1)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Button {
                 appState.openOfficialDashboard()
             } label: {
                 Text("Dashboard ↗")
                     .font(.system(size: 10.5, weight: .medium))
-                    .padding(.horizontal, 6.5)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3.5)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("打开 sing-box 官方 Web Dashboard")
 
             Button {
@@ -652,11 +696,13 @@ struct DashboardPanelView: View {
             } label: {
                 Text("Proxy Env")
                     .font(.system(size: 10.5, weight: .medium))
-                    .padding(.horizontal, 6.5)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 3.5)
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("复制终端代理环境变量")
 
             Button {
@@ -668,6 +714,7 @@ struct DashboardPanelView: View {
                     .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .help("打开设置（⌘,）")
         }
         .padding(.horizontal, 12)

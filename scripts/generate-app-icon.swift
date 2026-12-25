@@ -4,8 +4,8 @@ import Foundation
 import ImageIO
 
 /// Zero-dependency generator for SingBoxMenuBar's native macOS AppIcon.icns.
-/// Direction B · Precision Instrument aesthetic: dark graphite squircle plate
-/// with subtle emerald ambient glow and crisp white/emerald geometric hexagon emblem.
+/// Approved Concept 4: Twin Wing S (瑞士双翼) on a dark graphite macOS squircle plate.
+/// Reference geometry: 128x128 SVG coordinate space scaled cleanly to 16..1024px.
 
 struct IconSpec {
     let filename: String
@@ -25,31 +25,32 @@ let iconSpecs: [IconSpec] = [
     IconSpec(filename: "icon_512x512@2x.png", pixelSize: 1024),
 ]
 
-func makeHexagonPath(center: CGPoint, radius: CGFloat) -> CGPath {
+/// Converts 128x128 top-left SVG coordinates into bottom-left CoreGraphics coordinates.
+func svgPoint(_ x: CGFloat, _ y: CGFloat, scale: CGFloat) -> CGPoint {
+    CGPoint(x: x * scale, y: (128.0 - y) * scale)
+}
+
+func makeRoundedPolygonPath(points: [CGPoint], cornerRadius: CGFloat) -> CGPath {
     let path = CGMutablePath()
-    for i in 0..<6 {
-        // Point-top precision hexagon (matches StatusBarIconRenderer)
-        let angle = (CGFloat(i) * 60.0 + 90.0) * .pi / 180.0
-        let pt = CGPoint(
-            x: center.x + radius * cos(angle),
-            y: center.y + radius * sin(angle)
-        )
-        if i == 0 {
-            path.move(to: pt)
-        } else {
-            path.addLine(to: pt)
-        }
+    guard points.count >= 3 else { return path }
+
+    let last = points[points.count - 1]
+    let first = points[0]
+    let startMid = CGPoint(x: (last.x + first.x) * 0.5, y: (last.y + first.y) * 0.5)
+    path.move(to: startMid)
+
+    for i in 0..<points.count {
+        let current = points[i]
+        let next = points[(i + 1) % points.count]
+        path.addArc(tangent1End: current, tangent2End: next, radius: cornerRadius)
     }
     path.closeSubpath()
     return path
 }
 
-func makeRoundedRectPath(rect: CGRect, cornerRadius: CGFloat) -> CGPath {
-    CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-}
-
 func renderIconImage(pixelSize: Int) -> CGImage? {
     let size = CGFloat(pixelSize)
+    let s = size / 128.0
     let colorSpace = CGColorSpaceCreateDeviceRGB()
     let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
 
@@ -69,156 +70,111 @@ func renderIconImage(pixelSize: Int) -> CGImage? {
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
 
-    // Apple macOS icon grid proportions (~80.5% plate inset inside canvas)
-    let inset = size * 0.0975
-    let plateRect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
-    let cornerRadius = plateRect.width * 0.225
-    let platePath = makeRoundedRectPath(rect: plateRect, cornerRadius: cornerRadius)
+    // 1. macOS Squircle background plate (SVG rect x=4 y=4 w=120 h=120 rx=28)
+    let plateRect = CGRect(x: 4.0 * s, y: 4.0 * s, width: 120.0 * s, height: 120.0 * s)
+    let cornerRadius = 28.0 * s
+    let platePath = CGPath(roundedRect: plateRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    // 1. Subtle ground drop shadow on larger sizes
-    ctx.saveGState()
-    if pixelSize >= 64 {
-        ctx.setShadow(
-            offset: CGSize(width: 0, height: -size * 0.018),
-            blur: size * 0.036,
-            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.42)
-        )
-    }
-    ctx.addPath(platePath)
-    ctx.setFillColor(CGColor(red: 0.08, green: 0.095, blue: 0.12, alpha: 1.0))
-    ctx.fillPath()
-    ctx.restoreGState()
-
-    // 2. Dark graphite plate gradient fill + subtle emerald ambient core glow
     ctx.saveGState()
     ctx.addPath(platePath)
     ctx.clip()
 
+    // Diagonal dark graphite linear gradient: #22252C (top-left) -> #111317 (bottom-right)
     let bgColors = [
-        CGColor(red: 0.145, green: 0.165, blue: 0.200, alpha: 1.0), // #252A33 top
-        CGColor(red: 0.078, green: 0.090, blue: 0.114, alpha: 1.0), // #14171D bottom
+        CGColor(red: 0x22 / 255.0, green: 0x25 / 255.0, blue: 0x2C / 255.0, alpha: 1.0),
+        CGColor(red: 0x11 / 255.0, green: 0x13 / 255.0, blue: 0x17 / 255.0, alpha: 1.0),
     ] as CFArray
     if let bgGradient = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 1.0]) {
         ctx.drawLinearGradient(
             bgGradient,
-            start: CGPoint(x: plateRect.midX, y: plateRect.maxY),
-            end: CGPoint(x: plateRect.midX, y: plateRect.minY),
+            start: svgPoint(4.0, 4.0, scale: s),
+            end: svgPoint(124.0, 124.0, scale: s),
             options: []
         )
     }
 
-    let center = CGPoint(x: size * 0.5, y: size * 0.5)
-
-    // Subtle radial emerald instrument glow behind the hexagon
-    let glowColors = [
-        CGColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.22), // #10B981
-        CGColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.06),
-        CGColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.0),
-    ] as CFArray
-    if let glowGradient = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.52, 1.0]) {
-        ctx.drawRadialGradient(
-            glowGradient,
-            startCenter: center,
-            startRadius: 0,
-            endCenter: center,
-            endRadius: plateRect.width * 0.55,
-            options: []
-        )
-    }
-
-    // Subtle top specular highlight band inside the plate
-    let sheenColors = [
-        CGColor(red: 1, green: 1, blue: 1, alpha: 0.075),
-        CGColor(red: 1, green: 1, blue: 1, alpha: 0.0),
-    ] as CFArray
-    if let sheenGradient = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0.0, 1.0]) {
-        ctx.drawLinearGradient(
-            sheenGradient,
-            start: CGPoint(x: plateRect.midX, y: plateRect.maxY),
-            end: CGPoint(x: plateRect.midX, y: plateRect.midY),
-            options: []
-        )
-    }
-
-    // Crisp inner hairline rim stroke (separates dark plate cleanly against dark wallpapers)
-    let rimInset = max(0.5, size * 0.004)
-    let rimRect = plateRect.insetBy(dx: rimInset, dy: rimInset)
-    let rimPath = makeRoundedRectPath(rect: rimRect, cornerRadius: max(1.0, cornerRadius - rimInset))
-    ctx.addPath(rimPath)
-    ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.14))
-    ctx.setLineWidth(max(0.75, size * 0.008))
+    // Subtle inner rim border: inset 1px, stroke #FFFFFF @ 14% opacity, lineWidth 1.5
+    let borderInset = 1.0 * s
+    let borderRect = plateRect.insetBy(dx: borderInset, dy: borderInset)
+    let borderRadius = max(1.0, cornerRadius - borderInset)
+    let borderPath = CGPath(roundedRect: borderRect, cornerWidth: borderRadius, cornerHeight: borderRadius, transform: nil)
+    ctx.addPath(borderPath)
+    ctx.setStrokeColor(CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.14))
+    ctx.setLineWidth(max(0.75, 1.5 * s))
     ctx.strokePath()
 
-    // 3. Precision geometric guide hexagon (visible on >= 64px icons)
-    if pixelSize >= 64 {
-        let guideHex = makeHexagonPath(center: center, radius: size * 0.338)
-        ctx.addPath(guideHex)
-        ctx.setStrokeColor(CGColor(red: 0.204, green: 0.827, blue: 0.600, alpha: 0.24))
-        ctx.setLineWidth(max(1.0, size * 0.0065))
-        ctx.setLineJoin(.round)
-        ctx.strokePath()
-    }
+    let wingCornerRadius = 3.2 * s
 
-    // 4. Outer precision white hexagon ring (even-odd cutout matching StatusBarIconRenderer)
-    let outerRadius = size * 0.285
-    let innerCutoutRadius = size * 0.175
-    let ringPath = CGMutablePath()
-    ringPath.addPath(makeHexagonPath(center: center, radius: outerRadius))
-    ringPath.addPath(makeHexagonPath(center: center, radius: innerCutoutRadius))
+    // 2. Upper White Wing: (40, 34) -> (96, 34) -> (86.5, 58) -> (29, 58), gradient #FFFFFF -> #CBD5E1
+    let upperWingPoints = [
+        svgPoint(40.0, 34.0, scale: s),
+        svgPoint(96.0, 34.0, scale: s),
+        svgPoint(86.5, 58.0, scale: s),
+        svgPoint(29.0, 58.0, scale: s),
+    ]
+    let upperWingPath = makeRoundedPolygonPath(points: upperWingPoints, cornerRadius: wingCornerRadius)
 
     ctx.saveGState()
     if pixelSize >= 64 {
         ctx.setShadow(
-            offset: CGSize(width: 0, height: -size * 0.009),
-            blur: size * 0.022,
-            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.38)
+            offset: CGSize(width: 0, height: -1.4 * s),
+            blur: 3.2 * s,
+            color: CGColor(red: 0, green: 0, blue: 0, alpha: 0.34)
         )
     }
-    ctx.addPath(ringPath)
-    ctx.clip(using: .evenOdd)
-
-    let ringColors = [
-        CGColor(red: 0.992, green: 0.996, blue: 1.0, alpha: 1.0),   // crisp white top
-        CGColor(red: 0.845, green: 0.882, blue: 0.925, alpha: 1.0), // cool precision silver bottom
-    ] as CFArray
-    if let ringGradient = CGGradient(colorsSpace: colorSpace, colors: ringColors, locations: [0.0, 1.0]) {
-        ctx.drawLinearGradient(
-            ringGradient,
-            start: CGPoint(x: center.x, y: center.y + outerRadius),
-            end: CGPoint(x: center.x, y: center.y - outerRadius),
-            options: []
-        )
-    }
-    ctx.restoreGState()
-
-    // 5. Center emerald geometric core hexagon
-    let coreRadius = size * 0.118
-    let corePath = makeHexagonPath(center: center, radius: coreRadius)
-
-    ctx.saveGState()
-    if pixelSize >= 64 {
-        ctx.setShadow(
-            offset: .zero,
-            blur: size * 0.028,
-            color: CGColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 0.55)
-        )
-    }
-    ctx.addPath(corePath)
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    ctx.addPath(upperWingPath)
     ctx.clip()
 
-    let coreColors = [
-        CGColor(red: 0.255, green: 0.902, blue: 0.659, alpha: 1.0), // luminous mint-emerald top
-        CGColor(red: 0.063, green: 0.725, blue: 0.506, alpha: 1.0), // #10B981 mid
-        CGColor(red: 0.024, green: 0.553, blue: 0.396, alpha: 1.0), // #068D65 deep emerald bottom
+    let whiteWingColors = [
+        CGColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1.0),
+        CGColor(red: 0xCB / 255.0, green: 0xD5 / 255.0, blue: 0xE1 / 255.0, alpha: 1.0),
     ] as CFArray
-    if let coreGradient = CGGradient(colorsSpace: colorSpace, colors: coreColors, locations: [0.0, 0.5, 1.0]) {
+    if let whiteGradient = CGGradient(colorsSpace: colorSpace, colors: whiteWingColors, locations: [0.0, 1.0]) {
         ctx.drawLinearGradient(
-            coreGradient,
-            start: CGPoint(x: center.x, y: center.y + coreRadius),
-            end: CGPoint(x: center.x, y: center.y - coreRadius),
+            whiteGradient,
+            start: svgPoint(62.5, 34.0, scale: s),
+            end: svgPoint(62.5, 58.0, scale: s),
             options: []
         )
     }
+    ctx.endTransparencyLayer()
+    ctx.restoreGState()
+
+    // 3. Lower Emerald Wing: (43, 70) -> (99, 70) -> (89.5, 94) -> (32, 94), gradient #34D399 -> #059669
+    let lowerWingPoints = [
+        svgPoint(43.0, 70.0, scale: s),
+        svgPoint(99.0, 70.0, scale: s),
+        svgPoint(89.5, 94.0, scale: s),
+        svgPoint(32.0, 94.0, scale: s),
+    ]
+    let lowerWingPath = makeRoundedPolygonPath(points: lowerWingPoints, cornerRadius: wingCornerRadius)
+
+    ctx.saveGState()
+    if pixelSize >= 64 {
+        ctx.setShadow(
+            offset: CGSize(width: 0, height: -1.6 * s),
+            blur: 4.5 * s,
+            color: CGColor(red: 0x05 / 255.0, green: 0x96 / 255.0, blue: 0x69 / 255.0, alpha: 0.38)
+        )
+    }
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    ctx.addPath(lowerWingPath)
+    ctx.clip()
+
+    let emeraldWingColors = [
+        CGColor(red: 0x34 / 255.0, green: 0xD3 / 255.0, blue: 0x99 / 255.0, alpha: 1.0),
+        CGColor(red: 0x05 / 255.0, green: 0x96 / 255.0, blue: 0x69 / 255.0, alpha: 1.0),
+    ] as CFArray
+    if let emeraldGradient = CGGradient(colorsSpace: colorSpace, colors: emeraldWingColors, locations: [0.0, 1.0]) {
+        ctx.drawLinearGradient(
+            emeraldGradient,
+            start: svgPoint(65.5, 70.0, scale: s),
+            end: svgPoint(65.5, 94.0, scale: s),
+            options: []
+        )
+    }
+    ctx.endTransparencyLayer()
     ctx.restoreGState()
 
     ctx.restoreGState()

@@ -116,6 +116,43 @@ public struct ClashModeSnapshot: Equatable, Sendable {
     }
 }
 
+public enum ProxyGroupOrdering {
+    /// Orders proxy groups with matched `pinnedTags` first (preserving pinned order without duplicates),
+    /// followed by ALL remaining groups in original order so unmatched groups are never hidden.
+    public static func ordered(_ groups: [ProxyGroup], pinnedTags: [String]) -> [ProxyGroup] {
+        var seenPinned = Set<String>()
+        var pinned: [ProxyGroup] = []
+        for tag in pinnedTags where seenPinned.insert(tag).inserted {
+            if let match = groups.first(where: { $0.tag == tag }) {
+                pinned.append(match)
+            }
+        }
+        let placedTags = Set(pinned.map(\.tag))
+        let others = groups.filter { !placedTags.contains($0.tag) }
+        return pinned + others
+    }
+
+    /// Computes a deterministic non-zero height for the outbound groups scroll area so SwiftUI
+    /// inside a fixed-sizing `NSHostingView` never collapses the `ScrollView` to 0pt.
+    public static func estimatedListHeight(
+        groups: [ProxyGroup],
+        expandedTags: Set<String>,
+        maxHeight: Double = 240.0
+    ) -> Double {
+        guard !groups.isEmpty else { return 0.0 }
+        var total = 0.0
+        for group in groups {
+            // Group header row (~36pt) + hairline (0.5pt)
+            total += 36.5
+            if expandedTags.contains(group.tag) {
+                // Each node row (~27pt) + spacing (2pt) + bottom padding (8pt)
+                total += Double(group.items.count) * 29.0 + 8.0
+            }
+        }
+        return min(max(total, 38.0), maxHeight)
+    }
+}
+
 public enum ConnectionState: Equatable, Sendable {
     case connecting
     case connected

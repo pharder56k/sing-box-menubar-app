@@ -130,12 +130,7 @@ final class AppState {
     // MARK: - Derived Properties
 
     var orderedGroups: [ProxyGroup] {
-        let pinnedSet = Set(pinnedGroupTags)
-        let pinned = pinnedGroupTags.compactMap { tag in
-            groups.first(where: { $0.tag == tag })
-        }
-        let others = groups.filter { !pinnedSet.contains($0.tag) }
-        return pinned + others
+        ProxyGroupOrdering.ordered(groups, pinnedTags: pinnedGroupTags)
     }
 
     var shouldShowUpdateDot: Bool {
@@ -387,18 +382,37 @@ final class AppState {
 
         groupsStreamTask = Task { [weak self] in
             guard let self else { return }
-            do {
-                for try await groupList in activeClient.subscribeGroups() {
-                    if Task.isCancelled { break }
-                    self.groups = groupList
-                    if self.expandedGroupTags.isEmpty, let first = self.orderedGroups.first {
-                        self.expandedGroupTags.insert(first.tag)
+            while !Task.isCancelled && self.isPanelVisible && self.connectionState.isConnected && self.client === activeClient {
+                do {
+                    for try await groupList in activeClient.subscribeGroups() {
+                        if Task.isCancelled { return }
+                        self.groups = groupList
+                        if self.expandedGroupTags.isEmpty, let first = self.orderedGroups.first {
+                            self.expandedGroupTags.insert(first.tag)
+                        }
                     }
+                    // Clean EOF from server while still connected: briefly pause before re-subscribing.
+                    if Task.isCancelled || !self.isPanelVisible || !self.connectionState.isConnected || self.client !== activeClient {
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(800))
+                } catch is CancellationError {
+                    return
+                } catch {
+                    if Task.isCancelled || self.isSystemSleeping || self.isIntentionalDaemonMutation || self.client !== activeClient {
+                        return
+                    }
+                    // Probe core liveness before treating an auxiliary SubscribeGroups error as a full disconnect.
+                    try? await Task.sleep(for: .milliseconds(800))
+                    if Task.isCancelled || !self.isPanelVisible || self.client !== activeClient {
+                        return
+                    }
+                    if (try? await activeClient.getVersion()) != nil {
+                        continue
+                    }
+                    self.handleStreamError(error)
+                    return
                 }
-            } catch is CancellationError {
-                return
-            } catch {
-                self.handleStreamError(error)
             }
         }
 

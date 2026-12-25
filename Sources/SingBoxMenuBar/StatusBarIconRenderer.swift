@@ -58,26 +58,33 @@ enum StatusBarIconRenderer {
         return style
     }()
 
-    /// Renders the menu bar icon (plus optional static blue update dot and compact 2-line speed readout)
-    /// into a single `NSImage` for `NSStatusBarButton.image`, avoiding custom layer-backed subviews
-    /// that trigger macOS multi-display replicant redraw loops.
+    /// Renders the approved 18x18pt Concept 4 Twin Wing S (瑞士双翼) menu bar icon
+    /// (plus optional static blue update dot and compact 2-line speed readout) into a single `NSImage`
+    /// for `NSStatusBarButton.image`, avoiding custom layer-backed subviews that trigger replicant loops.
     static func makeStatusBarImage(for snapshot: StatusBarRenderSnapshot) -> NSImage {
         if !snapshot.displaysSpeed, let cached = iconOnlyCache[snapshot] {
             return cached
         }
 
-        let size = snapshot.displaysSpeed ? NSSize(width: 66, height: 22) : NSSize(width: 22, height: 22)
+        let size = snapshot.displaysSpeed ? NSSize(width: 68, height: 22) : NSSize(width: 22, height: 22)
         let usesTemplate = !snapshot.showUpdateDot
 
         let image = NSImage(size: size, flipped: false) { _ in
             let foregroundColor: NSColor = usesTemplate ? .black : .labelColor
-            let iconOriginX: CGFloat = snapshot.displaysSpeed ? 2.0 : 3.0
-            let iconRect = NSRect(x: iconOriginX, y: 3.0, width: 16.0, height: 16.0)
+            let iconRect = NSRect(x: 2.0, y: 2.0, width: 18.0, height: 18.0)
 
-            drawHexagonIcon(state: snapshot.visualState, in: iconRect, color: foregroundColor)
+            drawTwinWingIcon(state: snapshot.visualState, in: iconRect, color: foregroundColor)
 
             if snapshot.showUpdateDot {
-                let dotRect = NSRect(x: iconOriginX + 12.2, y: 14.5, width: 4.5, height: 4.5)
+                // Static systemBlue (#3B82F6) dot at SVG (15.0, 3.2), radius 2.1
+                let center = svgPoint(15.0, 3.2, in: iconRect)
+                let radius: CGFloat = 2.1
+                let dotRect = NSRect(
+                    x: center.x - radius,
+                    y: center.y - radius,
+                    width: radius * 2.0,
+                    height: radius * 2.0
+                )
                 NSColor.systemBlue.setFill()
                 NSBezierPath(ovalIn: dotRect).fill()
             }
@@ -88,8 +95,8 @@ enum StatusBarIconRenderer {
                     .foregroundColor: foregroundColor,
                     .paragraphStyle: speedParagraphStyle
                 ]
-                let upRect = NSRect(x: 20.0, y: 11.2, width: 44.0, height: 10.5)
-                let downRect = NSRect(x: 20.0, y: 1.2, width: 44.0, height: 10.5)
+                let upRect = NSRect(x: 22.0, y: 11.2, width: 44.0, height: 10.5)
+                let downRect = NSRect(x: 22.0, y: 1.2, width: 44.0, height: 10.5)
                 (upText as NSString).draw(in: upRect, withAttributes: attrs)
                 (downText as NSString).draw(in: downRect, withAttributes: attrs)
             }
@@ -104,64 +111,100 @@ enum StatusBarIconRenderer {
         return image
     }
 
-    private static func drawHexagonIcon(state: StatusBarIconVisualState, in rect: NSRect, color: NSColor) {
-        color.set()
-        let center = NSPoint(x: rect.midX, y: rect.midY)
+    /// Converts 18x18 top-left SVG coordinates to bottom-left AppKit drawing coordinates.
+    private static func svgPoint(_ x: CGFloat, _ y: CGFloat, in rect: NSRect) -> NSPoint {
+        NSPoint(x: rect.minX + x, y: rect.minY + (18.0 - y))
+    }
 
+    private static func drawTwinWingIcon(state: StatusBarIconVisualState, in rect: NSRect, color: NSColor) {
         switch state {
         case .running:
-            let outer = hexagonPath(center: center, radius: 6.6)
-            let inner = hexagonPath(center: center, radius: 2.7)
-            outer.append(inner.reversed)
-            outer.windingRule = .evenOdd
-            outer.fill()
+            color.setFill()
+            let upper = roundedPolygonPath([
+                svgPoint(4.8, 4.0, in: rect),
+                svgPoint(14.8, 4.0, in: rect),
+                svgPoint(12.8, 7.8, in: rect),
+                svgPoint(2.8, 7.8, in: rect),
+            ], radius: 0.8)
+            upper.fill()
+
+            let lower = roundedPolygonPath([
+                svgPoint(5.2, 10.2, in: rect),
+                svgPoint(15.2, 10.2, in: rect),
+                svgPoint(13.2, 14.0, in: rect),
+                svgPoint(3.2, 14.0, in: rect),
+            ], radius: 0.8)
+            lower.fill()
 
         case .stopped:
-            let outline = hexagonPath(center: center, radius: 6.2)
-            outline.lineWidth = 1.5
-            outline.lineJoinStyle = .round
-            outline.stroke()
+            // Hollow outlined Twin Wing S (1.35pt stroke, 0.48 alpha), inset ~0.3pt
+            color.withAlphaComponent(0.48).setStroke()
+            let upper = roundedPolygonPath([
+                svgPoint(5.05, 4.3, in: rect),
+                svgPoint(14.45, 4.3, in: rect),
+                svgPoint(12.55, 7.5, in: rect),
+                svgPoint(3.15, 7.5, in: rect),
+            ], radius: 0.65)
+            upper.lineWidth = 1.35
+            upper.lineJoinStyle = .round
+            upper.stroke()
 
-            let slash = NSBezierPath()
-            slash.move(to: NSPoint(x: rect.minX + 3.3, y: rect.minY + 3.3))
-            slash.line(to: NSPoint(x: rect.minX + 12.7, y: rect.minY + 12.7))
-            slash.lineWidth = 1.5
-            slash.lineCapStyle = .round
-            slash.stroke()
+            let lower = roundedPolygonPath([
+                svgPoint(5.45, 10.5, in: rect),
+                svgPoint(14.85, 10.5, in: rect),
+                svgPoint(12.95, 13.7, in: rect),
+                svgPoint(3.55, 13.7, in: rect),
+            ], radius: 0.65)
+            lower.lineWidth = 1.35
+            lower.lineJoinStyle = .round
+            lower.stroke()
 
         case .disconnected:
-            let outline = hexagonPath(center: center, radius: 6.2)
-            outline.lineWidth = 1.45
-            outline.lineJoinStyle = .round
-            outline.stroke()
+            // Dimmed Twin Wing S (0.55 alpha) with shortened lower wing + crisp bottom-right dot
+            color.withAlphaComponent(0.55).setFill()
+            let upper = roundedPolygonPath([
+                svgPoint(4.8, 4.0, in: rect),
+                svgPoint(14.8, 4.0, in: rect),
+                svgPoint(12.8, 7.8, in: rect),
+                svgPoint(2.8, 7.8, in: rect),
+            ], radius: 0.8)
+            upper.fill()
 
-            // Exclamation stem
-            let stem = NSBezierPath()
-            stem.move(to: NSPoint(x: center.x, y: rect.minY + 11.1))
-            stem.line(to: NSPoint(x: center.x, y: rect.minY + 7.4))
-            stem.lineWidth = 1.65
-            stem.lineCapStyle = .round
-            stem.stroke()
+            let shortenedLower = roundedPolygonPath([
+                svgPoint(5.2, 10.2, in: rect),
+                svgPoint(10.5, 10.2, in: rect),
+                svgPoint(9.2, 14.0, in: rect),
+                svgPoint(3.2, 14.0, in: rect),
+            ], radius: 0.8)
+            shortenedLower.fill()
 
-            // Exclamation dot
-            let dot = NSBezierPath(ovalIn: NSRect(x: center.x - 0.95, y: rect.minY + 4.5, width: 1.9, height: 1.9))
-            dot.fill()
+            // Crisp solid status dot at SVG (14.2, 12.2), radius 2.2
+            color.setFill()
+            let dotCenter = svgPoint(14.2, 12.2, in: rect)
+            let radius: CGFloat = 2.2
+            let dotRect = NSRect(
+                x: dotCenter.x - radius,
+                y: dotCenter.y - radius,
+                width: radius * 2.0,
+                height: radius * 2.0
+            )
+            NSBezierPath(ovalIn: dotRect).fill()
         }
     }
 
-    private static func hexagonPath(center: NSPoint, radius: CGFloat) -> NSBezierPath {
+    private static func roundedPolygonPath(_ points: [NSPoint], radius: CGFloat) -> NSBezierPath {
         let path = NSBezierPath()
-        for i in 0..<6 {
-            let angle = (CGFloat(i) * 60.0 - 90.0) * .pi / 180.0
-            let point = NSPoint(
-                x: center.x + radius * cos(angle),
-                y: center.y + radius * sin(angle)
-            )
-            if i == 0 {
-                path.move(to: point)
-            } else {
-                path.line(to: point)
-            }
+        guard points.count >= 3 else { return path }
+
+        let last = points[points.count - 1]
+        let first = points[0]
+        let startMid = NSPoint(x: (last.x + first.x) * 0.5, y: (last.y + first.y) * 0.5)
+        path.move(to: startMid)
+
+        for i in 0..<points.count {
+            let current = points[i]
+            let next = points[(i + 1) % points.count]
+            path.appendArc(from: current, to: next, radius: radius)
         }
         path.close()
         return path

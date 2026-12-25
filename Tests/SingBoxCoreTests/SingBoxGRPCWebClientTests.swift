@@ -195,6 +195,80 @@ struct SingBoxGRPCWebClientTests {
         #expect(received[1].uplink == 2048)
         #expect(threwCancellation)
     }
+
+    @Test("Session and streaming requests use 24h idle timeout while unary requests keep 10s timeout")
+    func streamingVsUnaryTimeoutConfiguration() throws {
+        let client = try SingBoxGRPCWebClient(
+            baseURLString: "http://127.0.0.1:20124",
+            secretProvider: { "timeout-test-secret" }
+        )
+        defer { client.invalidate() }
+
+        #expect(client.sessionTimeoutIntervalForRequest == SingBoxGRPCWebClient.streamTimeoutInterval)
+        #expect(client.sessionTimeoutIntervalForRequest >= 60 * 60 * 24)
+
+        let unaryReq = try client.buildRequest(
+            path: "/daemon.StartedService/GetVersion",
+            protobufPayload: Data(),
+            timeoutInterval: SingBoxGRPCWebClient.unaryTimeoutInterval
+        )
+        #expect(unaryReq.timeoutInterval == 10)
+
+        let streamReq = try client.buildRequest(
+            path: "/daemon.StartedService/SubscribeGroups",
+            protobufPayload: Data(),
+            timeoutInterval: SingBoxGRPCWebClient.streamTimeoutInterval
+        )
+        #expect(streamReq.timeoutInterval == 60 * 60 * 24)
+    }
+
+    @Test("ProxyGroupOrdering never hides unmatched groups and yields non-zero list height")
+    func proxyGroupVisibilityFallbackAndHeight() {
+        let groups: [ProxyGroup] = (1...11).map { idx in
+            ProxyGroup(
+                tag: "节点组-\(idx)",
+                type: idx == 1 ? "selector" : "urltest",
+                selectable: idx == 1,
+                selected: "HK-\(idx)",
+                isExpand: false,
+                items: [
+                    ProxyGroupItem(tag: "HK-\(idx)", type: "vless", urlTestDelay: 42),
+                    ProxyGroupItem(tag: "JP-\(idx)", type: "vless", urlTestDelay: 68),
+                ]
+            )
+        }
+
+        // Unmatched default pinned tags must NEVER filter out live groups.
+        let unmatchedPinned = ProxyGroupOrdering.ordered(groups, pinnedTags: ["Proxy", "Auto", "Fallback"])
+        #expect(unmatchedPinned.count == 11)
+        #expect(unmatchedPinned.map(\.tag) == groups.map(\.tag))
+
+        // Matched pinned tags appear first (deduplicated), followed by all remaining groups.
+        let mixedPinned = ProxyGroupOrdering.ordered(groups, pinnedTags: ["NonExistent", "节点组-5", "节点组-2", "节点组-5"])
+        #expect(mixedPinned.count == 11)
+        #expect(mixedPinned[0].tag == "节点组-5")
+        #expect(mixedPinned[1].tag == "节点组-2")
+        #expect(mixedPinned[2].tag == "节点组-1")
+
+        // Estimated scroll height must be strictly positive when groups exist and clamped to maxHeight.
+        let collapsedHeight = ProxyGroupOrdering.estimatedListHeight(groups: groups, expandedTags: [], maxHeight: 240)
+        #expect(collapsedHeight == 240)
+
+        let singleCollapsedHeight = ProxyGroupOrdering.estimatedListHeight(
+            groups: Array(groups.prefix(1)),
+            expandedTags: [],
+            maxHeight: 240
+        )
+        #expect(singleCollapsedHeight >= 38 && singleCollapsedHeight <= 240)
+
+        let singleExpandedHeight = ProxyGroupOrdering.estimatedListHeight(
+            groups: Array(groups.prefix(1)),
+            expandedTags: ["节点组-1"],
+            maxHeight: 240
+        )
+        #expect(singleExpandedHeight > singleCollapsedHeight)
+        #expect(ProxyGroupOrdering.estimatedListHeight(groups: [], expandedTags: [], maxHeight: 240) == 0)
+    }
 }
 
 // MARK: - Minimal Loopback HTTP Test Server (Zero Dependencies)
