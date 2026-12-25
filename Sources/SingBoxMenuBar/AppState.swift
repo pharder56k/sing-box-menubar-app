@@ -89,10 +89,10 @@ final class AppState {
     private var wakeObserver: NSObjectProtocol?
     private var wakeTask: Task<Void, Never>?
     private var client: SingBoxGRPCWebClient?
+    private var connectTask: Task<Void, Never>?
     private var statusStreamTask: Task<Void, Never>?
     private var groupsStreamTask: Task<Void, Never>?
     private var modeStreamTask: Task<Void, Never>?
-    private var reconnectTask: Task<Void, Never>?
 
     // Callback for AppKit status bar refresh
     var onStatusBarNeedsUpdate: (() -> Void)?
@@ -193,8 +193,8 @@ final class AppState {
             guard let self else { return }
             await self.refreshHelperStatus()
             self.inspectRuleSets()
-            if !self.connectionState.isConnected && !(self.helperInstalled && self.helperStatus?.running == false) {
-                self.reconnect()
+            if !(self.helperInstalled && self.helperStatus?.running == false) {
+                self.reconnect(force: false)
             }
         }
     }
@@ -228,11 +228,10 @@ final class AppState {
         isSystemSleeping = true
         wakeTask?.cancel()
         wakeTask = nil
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        cancelAllStreams()
-        client?.invalidate()
+        cancelActiveTasks()
+        let previousClient = client
         client = nil
+        previousClient?.invalidate()
     }
 
     private func handleSystemDidWake() {
@@ -249,10 +248,10 @@ final class AppState {
                     self.connectionState = .stopped
                     self.onStatusBarNeedsUpdate?()
                 } else {
-                    self.reconnect()
+                    self.reconnect(force: false)
                 }
-            } else if !self.connectionState.isConnected {
-                self.reconnect()
+            } else {
+                self.reconnect(force: false)
             }
         }
     }
@@ -262,10 +261,10 @@ final class AppState {
         isPanelVisible = visible
         if visible {
             Task { await refreshHelperStatus() }
-            if !connectionState.isConnected && connectionState != .stopped {
-                reconnect()
-            } else if connectionState.isConnected {
+            if connectionState.isConnected {
                 restartStreamsForCurrentVisibility()
+            } else if connectionState != .stopped {
+                reconnect(force: false)
             }
         } else {
             // Immediately pause heavy streams (groups, clash mode, 1s memory) when panel closes.
@@ -277,20 +276,30 @@ final class AppState {
         }
     }
 
-    func reconnect() {
+    func reconnect(force: Bool = true) {
         guard !isSystemSleeping else { return }
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        client?.invalidate()
+
+        let validatedEndpoint = try? LoopbackURLValidator.validate(apiBaseURLString).absoluteString
+        if !force,
+           let activeClient = client,
+           let validatedEndpoint,
+           activeClient.baseURL.absoluteString == validatedEndpoint,
+           (connectionState.isConnected || (connectionState == .connecting && connectTask != nil)) {
+            return
+        }
+
+        // Cancel connect & stream tasks BEFORE invalidating the old URLSession.
+        cancelActiveTasks()
+        let previousClient = client
         client = nil
+        previousClient?.invalidate()
 
         let urlString = apiBaseURLString
-        let keychainStore = keychain
+        let secretCache = CachedAPISecretProvider(keychain: keychain)
         do {
             client = try SingBoxGRPCWebClient(
                 baseURLString: urlString,
-                secretProvider: { try? keychainStore.read(for: .apiSecret) }
+                secretProvider: { secretCache.readSecret() }
             )
         } catch {
             connectionState = .disconnected(error.localizedDescription)
@@ -302,15 +311,21 @@ final class AppState {
         onStatusBarNeedsUpdate?()
 
         guard let activeClient = client else { return }
-        reconnectTask = Task { [weak self] in
+        connectTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if self.client === activeClient {
+                    self.connectTask = nil
+                }
+            }
             do {
                 let version = try await activeClient.getVersion()
-                if Task.isCancelled { return }
+                guard !Task.isCancelled, self.client === activeClient else { return }
                 self.coreVersion = version.version.isEmpty ? "1.14" : version.version
                 self.apiVersion = version.apiVersion
 
                 if let modeStatus = try? await activeClient.getClashModeStatus() {
+                    guard !Task.isCancelled, self.client === activeClient else { return }
                     if !modeStatus.modeList.isEmpty {
                         self.clashModes = modeStatus.modeList
                     }
@@ -319,6 +334,7 @@ final class AppState {
                     }
                 }
 
+                guard !Task.isCancelled, self.client === activeClient else { return }
                 self.connectionState = .connected
                 self.onStatusBarNeedsUpdate?()
                 self.restartStreamsForCurrentVisibility()
@@ -332,6 +348,7 @@ final class AppState {
             } catch is CancellationError {
                 return
             } catch {
+                guard !Task.isCancelled, self.client === activeClient else { return }
                 if self.helperInstalled, self.helperStatus?.running == false {
                     self.connectionState = .stopped
                 } else {
@@ -341,6 +358,12 @@ final class AppState {
                 self.onStatusBarNeedsUpdate?()
             }
         }
+    }
+
+    private func cancelActiveTasks() {
+        connectTask?.cancel()
+        connectTask = nil
+        cancelAllStreams()
     }
 
     private func cancelAllStreams() {
@@ -472,8 +495,8 @@ final class AppState {
             if !status.running && !connectionState.isConnected {
                 connectionState = .stopped
                 onStatusBarNeedsUpdate?()
-            } else if status.running && !previouslyRunning && !connectionState.isConnected && !isDaemonBusy && !isSystemSleeping {
-                reconnect()
+            } else if status.running && !previouslyRunning && !isDaemonBusy && !isSystemSleeping {
+                reconnect(force: false)
             }
         } catch let err as HelperClientError where err.isNotInstalled {
             helperInstalled = false
@@ -542,9 +565,10 @@ final class AppState {
             daemonOperationLabel = nil
         }
 
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        cancelActiveTasks()
+        let previousClient = client
+        client = nil
+        previousClient?.invalidate()
 
         do {
             let status = try await helperClient.stopCore()
@@ -581,9 +605,7 @@ final class AppState {
         daemonOperationLabel = "正在校验配置并重启核心…"
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        cancelActiveTasks()
         defer {
             isDaemonBusy = false
             isIntentionalDaemonMutation = false
@@ -632,9 +654,7 @@ final class AppState {
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        cancelActiveTasks()
         defer {
             isDaemonBusy = false
             isIntentionalDaemonMutation = false
@@ -683,9 +703,7 @@ final class AppState {
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        cancelActiveTasks()
         defer {
             isDaemonBusy = false
             isIntentionalDaemonMutation = false
@@ -731,9 +749,7 @@ final class AppState {
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
-        cancelAllStreams()
-        reconnectTask?.cancel()
-        reconnectTask = nil
+        cancelActiveTasks()
         defer {
             isDaemonBusy = false
             isIntentionalDaemonMutation = false
@@ -1112,5 +1128,38 @@ final class AppState {
             refreshLoginItemStatus()
             loginItemStatusMessage = "登录项设置失败（未打包 .app 环境下属正常）：\(error.localizedDescription)"
         }
+    }
+}
+
+/// Per-connection Keychain reader that loads `api-bearer-secret` once off the MainActor
+/// and reuses it across all RPCs/streams of that client to avoid repeated Keychain ACL prompts.
+private final class CachedAPISecretProvider: @unchecked Sendable {
+    private let lock = NSLock()
+    private let keychain: KeychainStore
+    private var hasLoaded = false
+    private var cachedSecret: String?
+
+    init(keychain: KeychainStore) {
+        self.keychain = keychain
+    }
+
+    func readSecret() -> String? {
+        lock.lock()
+        if hasLoaded {
+            let value = cachedSecret
+            lock.unlock()
+            return value
+        }
+        lock.unlock()
+
+        let loaded = try? keychain.read(for: .apiSecret)
+        lock.lock()
+        if !hasLoaded {
+            cachedSecret = loaded
+            hasLoaded = true
+        }
+        let result = cachedSecret
+        lock.unlock()
+        return result
     }
 }

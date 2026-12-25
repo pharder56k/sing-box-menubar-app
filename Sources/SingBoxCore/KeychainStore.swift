@@ -103,7 +103,17 @@ public final class KeychainStore: Sendable {
     }
 
     public func hasValue(for account: KeychainAccount) -> Bool {
-        guard let value = try? read(for: account) else { return false }
-        return !value.isEmpty
+        // Query attributes only so checking existence never triggers a macOS Keychain ACL prompt
+        // on ad-hoc signed binaries reading CLI-created items.
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account.rawValue,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return status == errSecSuccess
     }
 }

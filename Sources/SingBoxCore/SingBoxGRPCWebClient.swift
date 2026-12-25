@@ -36,6 +36,11 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
     private let session: URLSession
     private let ownsSession: Bool
 
+    private let stateLock = NSLock()
+    private var isInvalidated = false
+    private var activeTasks: [Int: URLSessionTask] = [:]
+    private let streamRouter: SessionStreamRouter?
+
     public init(
         baseURLString: String,
         secretProvider: @escaping @Sendable () -> String?,
@@ -46,6 +51,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         if let session {
             self.session = session
             self.ownsSession = false
+            self.streamRouter = nil
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 10
@@ -53,15 +59,45 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
             config.waitsForConnectivity = false
             // Never route loopback API calls through system proxies.
             config.connectionProxyDictionary = [:]
-            self.session = URLSession(configuration: config)
+            let router = SessionStreamRouter()
+            self.streamRouter = router
+            self.session = URLSession(configuration: config, delegate: router, delegateQueue: nil)
             self.ownsSession = true
         }
     }
 
     /// Cancels all in-flight tasks and invalidates the owned URLSession to prevent socket/memory leaks.
+    /// Serialized with task creation under `stateLock` so no task can ever be created on an invalidated session.
     public func invalidate() {
-        if ownsSession {
-            session.invalidateAndCancel()
+        let tasksToCancel: [URLSessionTask]
+        let sessionToInvalidate: URLSession?
+        let routerToInvalidate: SessionStreamRouter?
+
+        stateLock.lock()
+        if isInvalidated {
+            stateLock.unlock()
+            return
+        }
+        isInvalidated = true
+        tasksToCancel = Array(activeTasks.values)
+        activeTasks.removeAll()
+        sessionToInvalidate = ownsSession ? session : nil
+        routerToInvalidate = streamRouter
+        stateLock.unlock()
+
+        routerToInvalidate?.invalidateAll()
+        for task in tasksToCancel {
+            task.cancel()
+        }
+        sessionToInvalidate?.invalidateAndCancel()
+    }
+
+    private func checkNotInvalidated() throws {
+        stateLock.lock()
+        let invalidated = isInvalidated
+        stateLock.unlock()
+        if invalidated || Task.isCancelled {
+            throw CancellationError()
         }
     }
 
@@ -156,14 +192,9 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
     }
 
     private func performUnary(path: String, requestBody: Data) async throws -> Data {
+        try checkNotInvalidated()
         let request = try buildRequest(path: path, protobufPayload: requestBody)
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw ProxyBackendError.transport(error.localizedDescription)
-        }
+        let (data, response) = try await executeUnaryDataTask(for: request)
 
         guard let http = response as? HTTPURLResponse else {
             throw ProxyBackendError.transport("无效的 HTTP 响应")
@@ -194,56 +225,149 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         return messageData
     }
 
+    /// Creates and resumes a `URLSessionDataTask` strictly inside `stateLock` so `invalidate()`
+    /// can never call `session.invalidateAndCancel()` before task creation completes.
+    private func executeUnaryDataTask(for request: URLRequest) async throws -> (Data, URLResponse) {
+        try checkNotInvalidated()
+
+        let handle = UnaryTaskHandle()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let resumeGuard = UnaryResumeGuard(continuation: continuation)
+                let idBox = TaskIDBox()
+                var taskToCancelOutsideLock: URLSessionDataTask?
+
+                stateLock.lock()
+                if isInvalidated || Task.isCancelled || handle.wasCancelled {
+                    stateLock.unlock()
+                    resumeGuard.resume(throwing: CancellationError())
+                    return
+                }
+
+                let task = session.dataTask(with: request) { [weak self] data, response, error in
+                    let clientInvalidated: Bool
+                    if let self {
+                        self.stateLock.lock()
+                        if let taskID = idBox.get() {
+                            self.activeTasks.removeValue(forKey: taskID)
+                        }
+                        clientInvalidated = self.isInvalidated
+                        self.stateLock.unlock()
+                    } else {
+                        clientInvalidated = true
+                    }
+
+                    if let error {
+                        let nsError = error as NSError
+                        if clientInvalidated
+                            || handle.wasCancelled
+                            || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
+                            resumeGuard.resume(throwing: CancellationError())
+                        } else {
+                            resumeGuard.resume(throwing: ProxyBackendError.transport(error.localizedDescription))
+                        }
+                        return
+                    }
+
+                    if clientInvalidated || handle.wasCancelled {
+                        resumeGuard.resume(throwing: CancellationError())
+                        return
+                    }
+
+                    guard let data, let response else {
+                        resumeGuard.resume(throwing: ProxyBackendError.transport("空的 HTTP 响应"))
+                        return
+                    }
+                    resumeGuard.resume(returning: (data, response))
+                }
+
+                let taskID = task.taskIdentifier
+                idBox.set(taskID)
+                if handle.attach(task) {
+                    activeTasks[taskID] = task
+                    task.resume()
+                } else {
+                    taskToCancelOutsideLock = task
+                }
+                stateLock.unlock()
+
+                if let taskToCancelOutsideLock {
+                    taskToCancelOutsideLock.cancel()
+                    resumeGuard.resume(throwing: CancellationError())
+                }
+            }
+        } onCancel: {
+            handle.cancel()
+        }
+    }
+
     private func makeServerStream<T: Sendable>(
         path: String,
         requestBody: Data,
         decode: @escaping @Sendable (Data) throws -> T
     ) -> AsyncThrowingStream<T, Error> {
         AsyncThrowingStream { continuation in
-            let task = Task { [weak self] in
-                guard let self else {
-                    continuation.finish()
-                    return
-                }
-                do {
-                    let request = try self.buildRequest(path: path, protobufPayload: requestBody)
-                    let (bytes, response) = try await self.session.bytes(for: request)
-                    guard let http = response as? HTTPURLResponse else {
-                        throw ProxyBackendError.transport("无效的 HTTP 流响应")
-                    }
-                    try Self.validateHTTPResponse(http)
-
-                    var parser = GRPCWebStreamParser()
-                    for try await byte in bytes {
-                        if Task.isCancelled { break }
-                        parser.append(byte)
-                        let frames = try parser.drainFrames()
-                        for frame in frames {
-                            switch frame {
-                            case .message(let payload):
-                                let value = try decode(payload)
-                                continuation.yield(value)
-                            case .trailers(let trailers):
-                                try Self.validateGRPCTrailers(trailers)
-                            }
-                        }
-                    }
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch let error as ProxyBackendError {
-                    continuation.finish(throwing: error)
-                } catch {
-                    continuation.finish(throwing: ProxyBackendError.transport(error.localizedDescription))
-                }
+            stateLock.lock()
+            let alreadyInvalidated = isInvalidated
+            stateLock.unlock()
+            if alreadyInvalidated {
+                continuation.finish(throwing: CancellationError())
+                return
             }
-            continuation.onTermination = { _ in
-                task.cancel()
+
+            let request: URLRequest
+            do {
+                request = try buildRequest(path: path, protobufPayload: requestBody)
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
+
+            let delegate = GRPCWebStreamTaskDelegate<T>(
+                continuation: continuation,
+                decode: decode,
+                onComplete: { [weak self] taskID in
+                    guard let self else { return true }
+                    self.stateLock.lock()
+                    self.activeTasks.removeValue(forKey: taskID)
+                    let invalidated = self.isInvalidated
+                    self.stateLock.unlock()
+                    return invalidated
+                }
+            )
+
+            stateLock.lock()
+            if isInvalidated {
+                stateLock.unlock()
+                continuation.finish(throwing: CancellationError())
+                return
+            }
+
+            let task = session.dataTask(with: request)
+            let taskID = task.taskIdentifier
+            if let streamRouter {
+                streamRouter.register(delegate, forTaskID: taskID)
+            } else {
+                task.delegate = delegate
+            }
+            activeTasks[taskID] = task
+            task.resume()
+            stateLock.unlock()
+
+            continuation.onTermination = { [weak self, weak task] _ in
+                delegate.markCancelledByConsumer()
+                if let self {
+                    self.stateLock.lock()
+                    self.activeTasks.removeValue(forKey: taskID)
+                    self.stateLock.unlock()
+                    self.streamRouter?.unregister(taskID: taskID)
+                }
+                task?.cancel()
             }
         }
     }
 
-    private static func validateHTTPResponse(_ http: HTTPURLResponse) throws {
+    fileprivate static func validateHTTPResponse(_ http: HTTPURLResponse) throws {
         if http.statusCode == 401 || http.statusCode == 403 {
             throw ProxyBackendError.unauthorized("HTTP \(http.statusCode)")
         }
@@ -428,5 +552,301 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
             mode = field.stringValue ?? mode
         }
         return mode
+    }
+}
+
+// MARK: - Internal Thread-Safe Task & Stream Helpers
+
+private final class UnaryTaskHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: URLSessionDataTask?
+    private var cancelled = false
+
+    var wasCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func attach(_ task: URLSessionDataTask) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if cancelled {
+            return false
+        }
+        self.task = task
+        return true
+    }
+
+    func cancel() {
+        let taskToCancel: URLSessionDataTask?
+        lock.lock()
+        cancelled = true
+        taskToCancel = task
+        task = nil
+        lock.unlock()
+        taskToCancel?.cancel()
+    }
+}
+
+private final class UnaryResumeGuard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(Data, URLResponse), Error>?
+
+    init(continuation: CheckedContinuation<(Data, URLResponse), Error>) {
+        self.continuation = continuation
+    }
+
+    func resume(returning value: (Data, URLResponse)) {
+        let cont: CheckedContinuation<(Data, URLResponse), Error>?
+        lock.lock()
+        cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(returning: value)
+    }
+
+    func resume(throwing error: Error) {
+        let cont: CheckedContinuation<(Data, URLResponse), Error>?
+        lock.lock()
+        cont = continuation
+        continuation = nil
+        lock.unlock()
+        cont?.resume(throwing: error)
+    }
+}
+
+private final class TaskIDBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taskID: Int?
+
+    func set(_ id: Int) {
+        lock.lock()
+        taskID = id
+        lock.unlock()
+    }
+
+    func get() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return taskID
+    }
+}
+
+private protocol StreamTaskHandling: AnyObject, Sendable {
+    func handleResponse(_ response: URLResponse) -> URLSession.ResponseDisposition
+    func handleData(_ data: Data, task: URLSessionDataTask)
+    func handleCompletion(taskID: Int, error: Error?, routerInvalidated: Bool)
+    func finishAsInvalidated()
+    func markCancelledByConsumer()
+}
+
+private final class SessionStreamRouter: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var handlers: [Int: any StreamTaskHandling] = [:]
+    private var invalidated = false
+
+    func register(_ handler: any StreamTaskHandling, forTaskID taskID: Int) {
+        lock.lock()
+        if invalidated {
+            lock.unlock()
+            handler.finishAsInvalidated()
+            return
+        }
+        handlers[taskID] = handler
+        lock.unlock()
+    }
+
+    func unregister(taskID: Int) {
+        lock.lock()
+        handlers.removeValue(forKey: taskID)
+        lock.unlock()
+    }
+
+    func invalidateAll() {
+        lock.lock()
+        invalidated = true
+        let activeHandlers = Array(handlers.values)
+        handlers.removeAll()
+        lock.unlock()
+
+        for handler in activeHandlers {
+            handler.finishAsInvalidated()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let handler = handlers[dataTask.taskIdentifier]
+        lock.unlock()
+
+        guard let handler else {
+            completionHandler(.cancel)
+            return
+        }
+        completionHandler(handler.handleResponse(response))
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        let handler = handlers[dataTask.taskIdentifier]
+        lock.unlock()
+        handler?.handleData(data, task: dataTask)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let handler = handlers.removeValue(forKey: task.taskIdentifier)
+        let wasInvalidated = invalidated
+        lock.unlock()
+        handler?.handleCompletion(taskID: task.taskIdentifier, error: error, routerInvalidated: wasInvalidated)
+    }
+}
+
+private final class GRPCWebStreamTaskDelegate<T: Sendable>: NSObject, URLSessionDataDelegate, StreamTaskHandling, @unchecked Sendable {
+    private let lock = NSLock()
+    private let continuation: AsyncThrowingStream<T, Error>.Continuation
+    private let decode: @Sendable (Data) throws -> T
+    private let onComplete: @Sendable (Int) -> Bool
+    private var parser = GRPCWebStreamParser()
+    private var isFinished = false
+    private var isCancelledByConsumer = false
+
+    init(
+        continuation: AsyncThrowingStream<T, Error>.Continuation,
+        decode: @escaping @Sendable (Data) throws -> T,
+        onComplete: @escaping @Sendable (Int) -> Bool
+    ) {
+        self.continuation = continuation
+        self.decode = decode
+        self.onComplete = onComplete
+    }
+
+    func markCancelledByConsumer() {
+        lock.lock()
+        isCancelledByConsumer = true
+        lock.unlock()
+    }
+
+    func finishAsInvalidated() {
+        finish(throwing: CancellationError())
+    }
+
+    private func finish(throwing error: Error? = nil) {
+        lock.lock()
+        guard !isFinished else {
+            lock.unlock()
+            return
+        }
+        isFinished = true
+        lock.unlock()
+
+        // Invoke continuation.finish strictly outside `lock` because Swift synchronously runs
+        // `continuation.onTermination` (which calls `markCancelledByConsumer()`) on this thread.
+        if let error {
+            continuation.finish(throwing: error)
+        } else {
+            continuation.finish()
+        }
+    }
+
+    func handleResponse(_ response: URLResponse) -> URLSession.ResponseDisposition {
+        guard let http = response as? HTTPURLResponse else {
+            finish(throwing: ProxyBackendError.transport("无效的 HTTP 流响应"))
+            return .cancel
+        }
+
+        do {
+            try SingBoxGRPCWebClient.validateHTTPResponse(http)
+            return .allow
+        } catch {
+            finish(throwing: error)
+            return .cancel
+        }
+    }
+
+    func handleData(_ data: Data, task: URLSessionDataTask) {
+        var valuesToYield: [T] = []
+        var terminalError: Error?
+
+        lock.lock()
+        if !isFinished && !isCancelledByConsumer {
+            do {
+                parser.append(data)
+                let frames = try parser.drainFrames()
+                for frame in frames {
+                    switch frame {
+                    case .message(let payload):
+                        valuesToYield.append(try decode(payload))
+                    case .trailers(let trailers):
+                        try SingBoxGRPCWebClient.validateGRPCTrailers(trailers)
+                    }
+                }
+            } catch let error as ProxyBackendError {
+                terminalError = error
+            } catch {
+                terminalError = ProxyBackendError.decodeFailed("gRPC-Web 流解析错误：\(error)")
+            }
+        }
+        lock.unlock()
+
+        for value in valuesToYield {
+            continuation.yield(value)
+        }
+        if let terminalError {
+            finish(throwing: terminalError)
+            task.cancel()
+        }
+    }
+
+    func handleCompletion(taskID: Int, error: Error?, routerInvalidated: Bool) {
+        let clientInvalidated = onComplete(taskID) || routerInvalidated
+
+        lock.lock()
+        if isFinished {
+            lock.unlock()
+            return
+        }
+        let consumerCancelled = isCancelledByConsumer
+        isFinished = true
+        lock.unlock()
+
+        if let error {
+            let nsError = error as NSError
+            if clientInvalidated
+                || consumerCancelled
+                || (nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled) {
+                continuation.finish(throwing: CancellationError())
+            } else {
+                continuation.finish(throwing: ProxyBackendError.transport(error.localizedDescription))
+            }
+        } else if clientInvalidated || consumerCancelled {
+            continuation.finish(throwing: CancellationError())
+        } else {
+            continuation.finish()
+        }
+    }
+
+    // Fallback delegate methods when an external URLSession without SessionStreamRouter is injected.
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        completionHandler(handleResponse(response))
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        handleData(data, task: dataTask)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        handleCompletion(taskID: task.taskIdentifier, error: error, routerInvalidated: false)
     }
 }
