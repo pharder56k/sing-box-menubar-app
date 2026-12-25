@@ -34,6 +34,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
     public let baseURL: URL
     private let secretProvider: @Sendable () -> String?
     private let session: URLSession
+    private let ownsSession: Bool
 
     public init(
         baseURLString: String,
@@ -44,6 +45,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         self.secretProvider = secretProvider
         if let session {
             self.session = session
+            self.ownsSession = false
         } else {
             let config = URLSessionConfiguration.ephemeral
             config.timeoutIntervalForRequest = 10
@@ -52,6 +54,14 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
             // Never route loopback API calls through system proxies.
             config.connectionProxyDictionary = [:]
             self.session = URLSession(configuration: config)
+            self.ownsSession = true
+        }
+    }
+
+    /// Cancels all in-flight tasks and invalidates the owned URLSession to prevent socket/memory leaks.
+    public func invalidate() {
+        if ownsSession {
+            session.invalidateAndCancel()
         }
     }
 

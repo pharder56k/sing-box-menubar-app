@@ -4,9 +4,10 @@ set -euo pipefail
 # Installs the privileged SingBoxHelper LaunchDaemon for Phase 2 bare-metal sing-box control.
 # Security model:
 #   - No passwordless sudoers.
-#   - Root LaunchDaemon listens on /var/run/com.harder.sing-box-helper.sock (chmod 0600, owned by allowed UID)
-#     and enforces LOCAL_PEERCRED UID check on every connection.
+#   - Root LaunchDaemon listens on /var/run/com.harder.sing-box-helper.sock (umask 0177, chmod 0600,
+#     owned by allowed UID) and enforces LOCAL_PEERCRED UID check on every connection.
 #   - Explicit WorkingDirectory set to /Library/Application Support/sing-box-menubar/core.
+#   - backups/ directory restricted to 0700 (root:wheel), config.json remains root:wheel 0600.
 #   - Never kills GUI.for.SingBox or running sing-box silently; warns clearly during preflight.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -91,8 +92,8 @@ if [[ -z "${HELPER_BIN}" || ! -x "${HELPER_BIN}" ]]; then
 fi
 
 echo "==> Preflight conflict check (read-only, nothing will be killed)..."
-if pgrep -x "sing-box" >/dev/null 2>&1; then
-    CONFLICT_PIDS="$(pgrep -x "sing-box" | tr '\n' ' ')"
+CONFLICT_PIDS="$(ps -Ao pid=,comm= | awk '{ n=$2; sub(/^.*\//, "", n); if (n == "sing-box" || n ~ /^sing-box-/) print $1 }' | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
+if [[ -n "${CONFLICT_PIDS}" ]]; then
     echo "WARNING: An existing sing-box process is currently running (PID: ${CONFLICT_PIDS})."
     echo "         SingBoxHelper will NOT kill it and will refuse to start a second TUN core until you exit GUI.for.SingBox."
 fi
@@ -103,7 +104,8 @@ fi
 echo "==> Preparing directories under ${BASE_DIR}..."
 mkdir -p "${HELPER_INSTALL_DIR}" "${CORE_DIR}/bin" "${CORE_DIR}/backups" "${LOG_DIR}"
 chown root:wheel "${BASE_DIR}" "${HELPER_INSTALL_DIR}" "${CORE_DIR}" "${CORE_DIR}/bin" "${CORE_DIR}/backups" "${LOG_DIR}"
-chmod 0755 "${BASE_DIR}" "${HELPER_INSTALL_DIR}" "${CORE_DIR}" "${CORE_DIR}/bin" "${CORE_DIR}/backups" "${LOG_DIR}"
+chmod 0755 "${BASE_DIR}" "${HELPER_INSTALL_DIR}" "${CORE_DIR}" "${CORE_DIR}/bin" "${LOG_DIR}"
+chmod 0700 "${CORE_DIR}/backups"
 
 echo "==> Installing SingBoxHelper -> ${HELPER_DEST}..."
 install -o root -g wheel -m 0755 "${HELPER_BIN}" "${HELPER_DEST}"
@@ -116,7 +118,10 @@ if [[ -n "${CORE_BIN}" ]]; then
     DEST_CORE="${CORE_DIR}/bin/sing-box"
     if [[ -f "${DEST_CORE}" ]]; then
         TS="$(date +%Y%m%d-%H%M%S)"
-        cp -p "${DEST_CORE}" "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
+        # Use cp (not cp -p) so backup mtime reflects backup creation time.
+        cp "${DEST_CORE}" "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
+        chown root:wheel "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
+        chmod 0755 "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
         echo "    Backed up existing sing-box binary to ${CORE_DIR}/backups/sing-box-preinstall-${TS}"
     fi
     install -o root -g wheel -m 0755 "${CORE_BIN}" "${DEST_CORE}"
@@ -125,7 +130,9 @@ fi
 
 if [[ -f "${PLIST_PATH}" ]]; then
     TS="$(date +%Y%m%d-%H%M%S)"
-    cp -p "${PLIST_PATH}" "${CORE_DIR}/backups/${LABEL}.plist-${TS}"
+    cp "${PLIST_PATH}" "${CORE_DIR}/backups/${LABEL}.plist-${TS}"
+    chown root:wheel "${CORE_DIR}/backups/${LABEL}.plist-${TS}"
+    chmod 0600 "${CORE_DIR}/backups/${LABEL}.plist-${TS}"
     echo "==> Backed up existing LaunchDaemon plist to ${CORE_DIR}/backups/${LABEL}.plist-${TS}"
 fi
 
@@ -142,6 +149,8 @@ cat > "${PLIST_PATH}" <<EOF
         <string>${HELPER_DEST}</string>
         <string>--core-dir</string>
         <string>${CORE_DIR}</string>
+        <string>--core-log-path</string>
+        <string>${LOG_DIR}/sing-box.log</string>
         <string>--socket-path</string>
         <string>${SOCKET_PATH}</string>
         <string>--allowed-uid</string>
@@ -166,6 +175,7 @@ chmod 0644 "${PLIST_PATH}"
 
 echo "==> Bootstrapping LaunchDaemon ${LABEL}..."
 launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+sleep 0.5
 launchctl bootstrap system "${PLIST_PATH}"
 launchctl enable "system/${LABEL}" >/dev/null 2>&1 || true
 
@@ -179,6 +189,6 @@ fi
 
 echo ""
 echo "Next steps:"
-echo "  1. Ensure ${CORE_DIR}/bin/sing-box and ${CORE_DIR}/config.json (0600) are staged."
-echo "  2. Quit GUI.for.SingBox (verify no 'sing-box' PID remains)."
+echo "  1. Ensure ${CORE_DIR}/bin/sing-box and ${CORE_DIR}/config.json (root:wheel 0600) are staged."
+echo "  2. Quit GUI.for.SingBox (verify no 'sing-box' or 'sing-box-*' PID remains)."
 echo "  3. Start bare-metal sing-box from SingBoxMenuBar (power button or right-click menu)."

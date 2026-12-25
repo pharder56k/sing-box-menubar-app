@@ -4,22 +4,27 @@ import Foundation
 public enum HelperServerError: Error, LocalizedError, Sendable {
     case socketCreationFailed(String)
     case bindFailed(String)
+    case permissionSetupFailed(String)
     case listenFailed(String)
 
     public var errorDescription: String? {
         switch self {
         case .socketCreationFailed(let msg): return "创建 Unix Socket 失败：\(msg)"
         case .bindFailed(let msg): return "绑定 Unix Socket 失败：\(msg)"
+        case .permissionSetupFailed(let msg): return "设置 Unix Socket 权限或属主失败：\(msg)"
         case .listenFailed(let msg): return "监听 Unix Socket 失败：\(msg)"
         }
     }
 }
 
-/// Local Unix Domain Socket JSON-line RPC server with `0600` permissions and `getpeereid` (LOCAL_PEERCRED) UID enforcement.
+/// Local Unix Domain Socket JSON-line RPC server with atomic `umask(0o177)` + `0600` permissions,
+/// checked `chown`/`chmod`, bounded concurrent connection workers, wall-clock read deadline,
+/// and `getpeereid` (LOCAL_PEERCRED) UID enforcement.
 public final class HelperUnixSocketServer: @unchecked Sendable {
     public let socketPath: String
     public let allowedUID: uid_t
     private let handler: @Sendable (HelperRequest) async -> HelperResponse
+    private let requestReadDeadlineSeconds: TimeInterval
 
     private let lock = NSLock()
     private var listenFD: Int32 = -1
@@ -28,14 +33,22 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
         label: "com.harder.sing-box-helper.accept",
         qos: .userInitiated
     )
+    private let handlerQueue = DispatchQueue(
+        label: "com.harder.sing-box-helper.connections",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let connectionSlots = DispatchSemaphore(value: 16)
 
     public init(
         socketPath: String,
         allowedUID: uid_t,
+        requestReadDeadlineSeconds: TimeInterval = 5.0,
         handler: @escaping @Sendable (HelperRequest) async -> HelperResponse
     ) {
         self.socketPath = socketPath
         self.allowedUID = allowedUID
+        self.requestReadDeadlineSeconds = max(0.5, requestReadDeadlineSeconds)
         self.handler = handler
     }
 
@@ -62,23 +75,43 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
         }
 
         var (addr, addrLen) = try UnixSocketAddressHelper.makeAddress(path: socketPath)
-        let bindResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, addrLen)
+
+        // Restrict process umask around bind() so the socket node never appears world/group-accessible.
+        let previousUmask = Darwin.umask(0o177)
+        let bindResult: Int32
+        let bindErrno: Int32
+        do {
+            bindResult = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.bind(fd, sockPtr, addrLen)
+                }
             }
+            bindErrno = errno
+            _ = Darwin.umask(previousUmask)
         }
+
         guard bindResult == 0 else {
-            let errMsg = String(cString: strerror(errno))
+            let errMsg = String(cString: strerror(bindErrno))
             _ = Darwin.close(fd)
             throw HelperServerError.bindFailed(errMsg)
         }
 
-        // Enforce strict owner-only socket access (0600); when running as root, chown to allowedUID so
-        // only the authorized macOS user (and root) can connect.
+        // Enforce strict owner-only socket access (0600); when running as root, chown to allowedUID
+        // and verify both chown and chmod succeed before listening.
         if geteuid() == 0 {
-            _ = Darwin.chown(socketPath, allowedUID, 0)
+            if Darwin.chown(socketPath, allowedUID, 0) != 0 {
+                let errMsg = String(cString: strerror(errno))
+                _ = Darwin.close(fd)
+                _ = Darwin.unlink(socketPath)
+                throw HelperServerError.permissionSetupFailed("chown 失败：\(errMsg)")
+            }
         }
-        _ = Darwin.chmod(socketPath, 0o600)
+        if Darwin.chmod(socketPath, 0o600) != 0 {
+            let errMsg = String(cString: strerror(errno))
+            _ = Darwin.close(fd)
+            _ = Darwin.unlink(socketPath)
+            throw HelperServerError.permissionSetupFailed("chmod 0600 失败：\(errMsg)")
+        }
 
         guard Darwin.listen(fd, 16) == 0 else {
             let errMsg = String(cString: strerror(errno))
@@ -133,12 +166,40 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 continue
             }
 
-            handleConnection(clientFD: clientFD)
+            // Never block acceptLoop on slow clients: dispatch onto bounded concurrent worker queue.
+            if connectionSlots.wait(timeout: .now() + .milliseconds(200)) == .timedOut {
+                Self.writeResponseAndClose(
+                    fd: clientFD,
+                    response: .failure(code: .internalError, message: "守护进程并发连接已满，请稍后重试")
+                )
+                continue
+            }
+
+            let workHandler = self.handler
+            let allowed = self.allowedUID
+            let readDeadline = self.requestReadDeadlineSeconds
+            let slots = self.connectionSlots
+
+            handlerQueue.async {
+                Self.handleConnection(
+                    clientFD: clientFD,
+                    allowedUID: allowed,
+                    readDeadlineSeconds: readDeadline,
+                    handler: workHandler,
+                    releaseSlot: { slots.signal() }
+                )
+            }
         }
     }
 
-    private func handleConnection(clientFD: Int32) {
-        UnixSocketAddressHelper.configureTimeouts(fd: clientFD, seconds: 20)
+    private static func handleConnection(
+        clientFD: Int32,
+        allowedUID: uid_t,
+        readDeadlineSeconds: TimeInterval,
+        handler: @escaping @Sendable (HelperRequest) async -> HelperResponse,
+        releaseSlot: @escaping @Sendable () -> Void
+    ) {
+        UnixSocketAddressHelper.configureTimeouts(fd: clientFD, seconds: max(readDeadlineSeconds, 20))
 
         // Verify peer UID via getpeereid (LOCAL_PEERCRED on macOS).
         var peerUID: uid_t = 0
@@ -148,6 +209,7 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 fd: clientFD,
                 response: .failure(code: .unauthorized, message: "无法校验客户端身份（getpeereid 失败）")
             )
+            releaseSlot()
             return
         }
 
@@ -156,17 +218,23 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 fd: clientFD,
                 response: .failure(code: .unauthorized, message: "拒绝未授权 UID \(peerUID) 访问 SingBoxHelper")
             )
+            releaseSlot()
             return
         }
 
         let rawLine: Data
         do {
-            rawLine = try UnixSocketAddressHelper.readLine(fd: clientFD)
+            rawLine = try UnixSocketAddressHelper.readLine(
+                fd: clientFD,
+                maxBytes: HelperConstants.maxMessageBytes,
+                deadlineSeconds: readDeadlineSeconds
+            )
         } catch {
             writeResponseAndClose(
                 fd: clientFD,
                 response: .failure(code: .invalidArgument, message: error.localizedDescription)
             )
+            releaseSlot()
             return
         }
 
@@ -178,12 +246,14 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 fd: clientFD,
                 response: .failure(code: validationError.code, message: validationError.localizedDescription)
             )
+            releaseSlot()
             return
         } catch {
             writeResponseAndClose(
                 fd: clientFD,
                 response: .failure(code: .invalidArgument, message: error.localizedDescription)
             )
+            releaseSlot()
             return
         }
 
@@ -193,17 +263,21 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 fd: clientFD,
                 response: .failure(code: validationError.code, message: validationError.localizedDescription)
             )
+            releaseSlot()
             return
         }
 
-        let workHandler = self.handler
-        Task { [weak self] in
-            let response = await workHandler(request)
-            self?.writeResponseAndClose(fd: clientFD, response: response)
+        // Always close clientFD and release semaphore slot unconditionally in defer, independent of server lifetime.
+        Task {
+            defer {
+                releaseSlot()
+            }
+            let response = await handler(request)
+            writeResponseAndClose(fd: clientFD, response: response)
         }
     }
 
-    private func writeResponseAndClose(fd: Int32, response: HelperResponse) {
+    private static func writeResponseAndClose(fd: Int32, response: HelperResponse) {
         defer { _ = Darwin.close(fd) }
         if let encoded = try? HelperWireCodec.encodeLine(response) {
             try? UnixSocketAddressHelper.writeAll(fd: fd, data: encoded)

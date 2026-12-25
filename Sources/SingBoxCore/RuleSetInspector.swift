@@ -1,6 +1,6 @@
 import Foundation
 
-public struct RuleSetEntry: Identifiable, Equatable, Sendable {
+public struct RuleSetEntry: Identifiable, Equatable, Codable, Sendable {
     public var id: String { tag }
     public let tag: String
     public let type: String
@@ -30,7 +30,7 @@ public struct RuleSetEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-public struct CacheFileInspection: Equatable, Sendable {
+public struct CacheFileInspection: Equatable, Codable, Sendable {
     public let enabled: Bool
     public let resolvedPath: String
     public let exists: Bool
@@ -52,7 +52,7 @@ public struct CacheFileInspection: Equatable, Sendable {
     }
 }
 
-public struct RuleSetInspectionReport: Equatable, Sendable {
+public struct RuleSetInspectionReport: Equatable, Codable, Sendable {
     public let configPath: String
     public let entries: [RuleSetEntry]
     public let cacheFile: CacheFileInspection

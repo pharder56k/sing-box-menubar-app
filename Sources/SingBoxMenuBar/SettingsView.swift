@@ -467,7 +467,7 @@ struct SettingsView: View {
                             chooseConfigFile()
                         }
                         Button("刷新") {
-                            appState.inspectRuleSets()
+                            Task { await appState.refreshRuleSetInspection() }
                         }
                     }
 

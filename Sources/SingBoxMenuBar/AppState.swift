@@ -84,8 +84,10 @@ final class AppState {
     // Panel visibility, sleep/wake & streaming tasks
     private(set) var isPanelVisible: Bool = false
     private var isSystemSleeping: Bool = false
+    private var isIntentionalDaemonMutation: Bool = false
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var wakeTask: Task<Void, Never>?
     private var client: SingBoxGRPCWebClient?
     private var statusStreamTask: Task<Void, Never>?
     private var groupsStreamTask: Task<Void, Never>?
@@ -140,11 +142,17 @@ final class AppState {
         showUpdateBadge && hasCoreUpdate
     }
 
+    /// When the LaunchDaemon helper is installed, running state is strictly governed by `helperStatus?.running`
+    /// so an external GUI.for.SingBox process is never misrepresented as managed-running.
     var isCoreEffectivelyRunning: Bool {
-        if let helperStatus {
-            return helperStatus.running || connectionState.isConnected
+        if helperInstalled {
+            return helperStatus?.running ?? false
         }
         return connectionState.isConnected
+    }
+
+    var hasUnmanagedExternalConflict: Bool {
+        helperInstalled && !(helperStatus?.running ?? false) && !externalConflictPIDs.isEmpty
     }
 
     var endpointHostPortDisplay: String {
@@ -181,9 +189,14 @@ final class AppState {
 
     func start() {
         installSleepWakeObservers()
-        inspectRuleSets()
-        Task { await refreshHelperStatus() }
-        reconnect()
+        Task { [weak self] in
+            guard let self else { return }
+            await self.refreshHelperStatus()
+            self.inspectRuleSets()
+            if !self.connectionState.isConnected && !(self.helperInstalled && self.helperStatus?.running == false) {
+                self.reconnect()
+            }
+        }
     }
 
     private func installSleepWakeObservers() {
@@ -213,22 +226,32 @@ final class AppState {
 
     private func handleSystemWillSleep() {
         isSystemSleeping = true
+        wakeTask?.cancel()
+        wakeTask = nil
         reconnectTask?.cancel()
         reconnectTask = nil
         cancelAllStreams()
+        client?.invalidate()
+        client = nil
     }
 
     private func handleSystemDidWake() {
         isSystemSleeping = false
-        Task { [weak self] in
+        wakeTask?.cancel()
+        wakeTask = Task { [weak self] in
             // Allow network interfaces and LaunchDaemon socket a brief settle window after macOS wake.
             try? await Task.sleep(for: .milliseconds(1200))
-            guard let self, !self.isSystemSleeping else { return }
+            guard let self, !Task.isCancelled, !self.isSystemSleeping else { return }
             await self.refreshHelperStatus()
+            guard !Task.isCancelled, !self.isSystemSleeping else { return }
             if self.helperInstalled, self.helperStatus?.running == false {
-                self.connectionState = .stopped
-                self.onStatusBarNeedsUpdate?()
-            } else {
+                if self.externalConflictPIDs.isEmpty {
+                    self.connectionState = .stopped
+                    self.onStatusBarNeedsUpdate?()
+                } else {
+                    self.reconnect()
+                }
+            } else if !self.connectionState.isConnected {
                 self.reconnect()
             }
         }
@@ -259,6 +282,8 @@ final class AppState {
         cancelAllStreams()
         reconnectTask?.cancel()
         reconnectTask = nil
+        client?.invalidate()
+        client = nil
 
         let urlString = apiBaseURLString
         let keychainStore = keychain
@@ -409,7 +434,7 @@ final class AppState {
     }
 
     private func handleStreamError(_ error: Error) {
-        if isSystemSleeping { return }
+        if isSystemSleeping || isIntentionalDaemonMutation { return }
         cancelAllStreams()
         if helperInstalled, helperStatus?.running == false {
             connectionState = .stopped
@@ -431,6 +456,7 @@ final class AppState {
             return
         }
 
+        let previouslyRunning = helperStatus?.running ?? false
         do {
             let status = try await helperClient.getStatus()
             helperInstalled = true
@@ -439,9 +465,15 @@ final class AppState {
             if let helperCoreVer = status.coreVersion, !helperCoreVer.isEmpty, coreVersion == "—" {
                 coreVersion = helperCoreVer
             }
+            if let summary = status.ruleSetSummary, shouldUseHelperRuleSetSummary() {
+                ruleSetReport = summary
+                ruleSetError = nil
+            }
             if !status.running && !connectionState.isConnected {
                 connectionState = .stopped
                 onStatusBarNeedsUpdate?()
+            } else if status.running && !previouslyRunning && !connectionState.isConnected && !isDaemonBusy && !isSystemSleeping {
+                reconnect()
             }
         } catch let err as HelperClientError where err.isNotInstalled {
             helperInstalled = false
@@ -545,11 +577,16 @@ final class AppState {
         }
 
         isDaemonBusy = true
+        isIntentionalDaemonMutation = true
         daemonOperationLabel = "正在校验配置并重启核心…"
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
+        cancelAllStreams()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         defer {
             isDaemonBusy = false
+            isIntentionalDaemonMutation = false
             daemonOperationLabel = nil
         }
 
@@ -560,15 +597,21 @@ final class AppState {
             if let ver = status.coreVersion, !ver.isEmpty {
                 coreVersion = ver
             }
+            if let summary = status.ruleSetSummary, shouldUseHelperRuleSetSummary() {
+                ruleSetReport = summary
+                ruleSetError = nil
+            }
             daemonFeedbackMessage = "sing-box 核心已重启"
             showToast("sing-box 核心已重启")
             try? await Task.sleep(for: .milliseconds(600))
             reconnect()
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
+            if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
             showToast("重启失败：\(error.localizedDescription)")
+            if helperStatus?.running == true { reconnect() }
         }
     }
 
@@ -584,12 +627,17 @@ final class AppState {
         }
 
         isDaemonBusy = true
-        daemonOperationLabel = "安全更新中：1.下载与SHA256校验 → 2.备份旧核 → 3.配置检查 → 4.原子切换…"
+        isIntentionalDaemonMutation = true
+        daemonOperationLabel = "安全更新中：1.下载与SHA256校验 → 2.配置检查 → 3.备份旧核 → 4.原子切换…"
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
+        cancelAllStreams()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         defer {
             isDaemonBusy = false
+            isIntentionalDaemonMutation = false
             daemonOperationLabel = nil
         }
 
@@ -613,10 +661,12 @@ final class AppState {
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
             await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
             showToast("核心更新失败：\(error.localizedDescription)")
             await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
         }
     }
 
@@ -628,12 +678,17 @@ final class AppState {
         }
 
         isDaemonBusy = true
+        isIntentionalDaemonMutation = true
         daemonOperationLabel = "正在校验备份核心并执行回滚…"
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
+        cancelAllStreams()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         defer {
             isDaemonBusy = false
+            isIntentionalDaemonMutation = false
             daemonOperationLabel = nil
         }
 
@@ -655,9 +710,11 @@ final class AppState {
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
             await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
             showToast("回滚失败：\(error.localizedDescription)")
+            if helperStatus?.running == true { reconnect() }
         }
     }
 
@@ -669,12 +726,17 @@ final class AppState {
         }
 
         isDaemonBusy = true
-        daemonOperationLabel = "正在备份 cache.db、清理缓存并重启刷新规则集…"
+        isIntentionalDaemonMutation = true
+        daemonOperationLabel = "正在停核备份 cache.db、清理缓存并重启刷新规则集…"
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
+        cancelAllStreams()
+        reconnectTask?.cancel()
+        reconnectTask = nil
         defer {
             isDaemonBusy = false
+            isIntentionalDaemonMutation = false
             daemonOperationLabel = nil
         }
 
@@ -683,20 +745,26 @@ final class AppState {
             if let status = response.status {
                 helperStatus = status
                 externalConflictPIDs = status.externalConflictPIDs
+                if let summary = status.ruleSetSummary, shouldUseHelperRuleSetSummary() {
+                    ruleSetReport = summary
+                    ruleSetError = nil
+                }
             }
             coreUpdateSteps = response.steps ?? []
             let msg = response.message ?? "已刷新规则集并重启核心"
             daemonFeedbackMessage = msg
             showToast(msg)
             try? await Task.sleep(for: .milliseconds(700))
-            inspectRuleSets()
+            await refreshRuleSetInspection()
             reconnect()
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
             await refreshHelperStatus()
+            if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
             showToast("刷新规则集失败：\(error.localizedDescription)")
+            if helperStatus?.running == true { reconnect() }
         }
     }
 
@@ -792,6 +860,11 @@ final class AppState {
     func handlePowerToggle() {
         guard !isDaemonBusy else { return }
         if helperInstalled {
+            if hasUnmanagedExternalConflict {
+                let pids = externalConflictPIDs.map(String.init).joined(separator: ", ")
+                showToast("检测到外部 sing-box 进程（PID \(pids)），请先退出 GUI.for.SingBox 再由本机守护启动核心")
+                return
+            }
             if isCoreEffectivelyRunning {
                 Task { await stopCoreService() }
             } else {
@@ -921,6 +994,7 @@ final class AppState {
 
         do {
             let probe = try SingBoxGRPCWebClient(baseURLString: urlString, secretProvider: secretProvider)
+            defer { probe.invalidate() }
             let start = Date()
             let version = try await probe.getVersion()
             let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
@@ -957,24 +1031,50 @@ final class AppState {
 
     // MARK: - Rule-Set Read-Only Inspector
 
+    private func shouldUseHelperRuleSetSummary() -> Bool {
+        guard helperInstalled else { return false }
+        if configPath == AppSettings.defaultConfigPath {
+            return true
+        }
+        if let helperConfig = helperStatus?.configPath,
+           !helperConfig.isEmpty,
+           (configPath as NSString).expandingTildeInPath == helperConfig {
+            return true
+        }
+        return false
+    }
+
     func inspectRuleSets() {
-        let pathToInspect: String
-        if let helperConfigPath = helperStatus?.configPath,
-           !helperConfigPath.isEmpty,
-           configPath == AppSettings.defaultConfigPath,
-           FileManager.default.fileExists(atPath: helperConfigPath) {
-            pathToInspect = helperConfigPath
-        } else {
-            pathToInspect = configPath
+        if let summary = helperStatus?.ruleSetSummary, shouldUseHelperRuleSetSummary() {
+            ruleSetReport = summary
+            ruleSetError = nil
+            return
         }
 
         do {
-            ruleSetReport = try RuleSetInspector.inspect(path: pathToInspect)
+            ruleSetReport = try RuleSetInspector.inspect(path: configPath)
             ruleSetError = nil
         } catch {
-            ruleSetReport = nil
-            ruleSetError = error.localizedDescription
+            // Fall back to helper-computed read-only summary when direct read hits root:wheel 0600 EACCES.
+            if let summary = helperStatus?.ruleSetSummary {
+                ruleSetReport = summary
+                ruleSetError = nil
+            } else {
+                ruleSetReport = nil
+                ruleSetError = error.localizedDescription
+            }
         }
+    }
+
+    func refreshRuleSetInspection() async {
+        if helperInstalled, shouldUseHelperRuleSetSummary() {
+            if let summary = try? await helperClient.inspectRuleSets() {
+                ruleSetReport = summary
+                ruleSetError = nil
+                return
+            }
+        }
+        inspectRuleSets()
     }
 
     // MARK: - Login Item (SMAppService.mainApp)

@@ -18,6 +18,7 @@ public enum HelperCommand: String, Codable, CaseIterable, Sendable {
     case updateCore = "update-core"
     case rollbackCore = "rollback-core"
     case refreshRuleset = "refresh-ruleset"
+    case inspectRulesets = "inspect-rulesets"
 }
 
 public enum HelperErrorCode: String, Codable, Sendable {
@@ -118,6 +119,7 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
     public let configPath: String
     public let cacheDBModifiedAt: Date?
     public let helperVersion: String
+    public let ruleSetSummary: RuleSetInspectionReport?
 
     public init(
         running: Bool,
@@ -127,7 +129,8 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         externalConflictPIDs: [Int32],
         configPath: String,
         cacheDBModifiedAt: Date?,
-        helperVersion: String = HelperConstants.helperVersion
+        helperVersion: String = HelperConstants.helperVersion,
+        ruleSetSummary: RuleSetInspectionReport? = nil
     ) {
         self.running = running
         self.pid = pid
@@ -137,6 +140,7 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
         self.configPath = configPath
         self.cacheDBModifiedAt = cacheDBModifiedAt
         self.helperVersion = helperVersion
+        self.ruleSetSummary = ruleSetSummary
     }
 }
 

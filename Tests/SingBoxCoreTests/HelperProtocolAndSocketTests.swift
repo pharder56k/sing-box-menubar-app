@@ -144,6 +144,66 @@ struct HelperProtocolAndSocketTests {
             let denied = try await unauthClient.send(HelperRequest(command: .status), timeout: 5)
             #expect(denied.ok == false)
             #expect(denied.code == HelperErrorCode.unauthorized.rawValue)
+            // 4. Read-only rule-set summary over real UDS (`status` + `inspect-rulesets`)
+            let tmpDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("sb-uds-rs-\(shortID)", isDirectory: true)
+            try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpDir) }
+
+            let cfgJSON = """
+            {
+              "experimental": {
+                "cache_file": { "enabled": true, "path": "cache.db" }
+              },
+              "route": {
+                "rule_set": [
+                  {
+                    "tag": "geosite-cn",
+                    "type": "remote",
+                    "format": "binary",
+                    "url": "https://rules.example.com/geosite-cn.srs?token=secret123",
+                    "update_interval": "1d"
+                  },
+                  {
+                    "tag": "local-direct",
+                    "type": "local",
+                    "format": "source",
+                    "path": "direct.json"
+                  }
+                ]
+              }
+            }
+            """
+            let cfgURL = tmpDir.appendingPathComponent("config.json")
+            try Data(cfgJSON.utf8).write(to: cfgURL)
+            try Data("cache".utf8).write(to: tmpDir.appendingPathComponent("cache.db"))
+
+            let rsSock = "/tmp/sb-rs-\(shortID).sock"
+            defer { _ = Darwin.unlink(rsSock) }
+
+            let engineCfg = HelperDaemonConfig(
+                coreDir: tmpDir,
+                configPath: cfgURL,
+                socketPath: rsSock,
+                allowedUID: getuid(),
+                healthGraceSeconds: 0.1
+            )
+            let engine = HelperDaemonEngine(config: engineCfg)
+            let rsServer = HelperUnixSocketServer(engine: engine)
+            try rsServer.start()
+            defer { rsServer.stop() }
+
+            let rsClient = HelperSocketClient(socketPath: rsSock)
+            let statusWithSummary = try await rsClient.getStatus()
+            let summaryFromStatus = try #require(statusWithSummary.ruleSetSummary)
+            #expect(summaryFromStatus.remoteCount == 1)
+            #expect(summaryFromStatus.localCount == 1)
+            #expect(summaryFromStatus.entries.first(where: { $0.tag == "geosite-cn" })?.sourceDisplay == "rules.example.com/geosite-cn.srs")
+            #expect(summaryFromStatus.cacheFile.exists == true)
+
+            let summaryDirect = try #require(try await rsClient.inspectRuleSets())
+            #expect(summaryDirect.entries.count == 2)
+            #expect(summaryDirect.cacheFile.enabled == true)
         }
     }
 }

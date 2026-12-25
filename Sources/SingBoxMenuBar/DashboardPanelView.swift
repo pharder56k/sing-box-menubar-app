@@ -307,6 +307,9 @@ struct DashboardPanelView: View {
         if appState.isDaemonBusy {
             return appState.daemonOperationLabel ?? "守护操作执行中…"
         }
+        if appState.hasUnmanagedExternalConflict {
+            return "外部 sing-box 正在运行（需先退出 GUI.for.SingBox 才能由本机守护启动）"
+        }
         if appState.helperInstalled {
             return appState.isCoreEffectivelyRunning ? "停止 sing-box 核心服务" : "启动 sing-box 核心服务"
         }

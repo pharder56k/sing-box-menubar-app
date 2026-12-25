@@ -6,6 +6,7 @@ private struct CLIOptions {
     var coreDir: String = HelperConstants.defaultCoreDir
     var binaryPath: String?
     var configPath: String?
+    var coreLogPath: String?
     var socketPath: String = HelperConstants.defaultSocketPath
     var allowedUID: uid_t = getuid()
     var healthGraceSeconds: TimeInterval = 2.0
@@ -37,6 +38,8 @@ private func parseArguments(_ args: [String]) throws -> CLIOptions {
             opts.binaryPath = try nextValue(flag)
         case "--config-path":
             opts.configPath = try nextValue(flag)
+        case "--core-log-path":
+            opts.coreLogPath = try nextValue(flag)
         case "--socket-path":
             opts.socketPath = try nextValue(flag)
         case "--allowed-uid":
@@ -86,6 +89,7 @@ private func printUsage() {
       --core-dir <path>              Core WorkingDirectory (default: \(HelperConstants.defaultCoreDir))
       --binary-path <path>           Path to managed sing-box binary (default: <core-dir>/bin/sing-box)
       --config-path <path>           Path to config.json or config.d (default: <core-dir>/config.json)
+      --core-log-path <path>         Path to managed sing-box stdout/stderr log file
       --socket-path <path>           Unix Domain Socket path (default: \(HelperConstants.defaultSocketPath))
       --allowed-uid <uid>            Authorized client macOS UID verified via LOCAL_PEERCRED
       --health-grace-seconds <sec>   Startup verification grace window (default: 2.0)
@@ -116,6 +120,7 @@ do {
         coreDir: coreDirURL,
         binaryPath: options.binaryPath.map { URL(fileURLWithPath: $0) },
         configPath: options.configPath.map { URL(fileURLWithPath: $0) },
+        logFilePath: options.coreLogPath.map { URL(fileURLWithPath: $0) },
         socketPath: options.socketPath,
         allowedUID: options.allowedUID,
         healthGraceSeconds: options.healthGraceSeconds

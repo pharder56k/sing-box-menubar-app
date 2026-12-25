@@ -5,7 +5,11 @@ Safety guarantees:
 - NEVER modifies the --source file in place.
 - Enforces loopback-only API binding (default 127.0.0.1:20124).
 - Generates a cryptographically strong random Bearer secret via `secrets.token_urlsafe(32)`.
-- Writes target config.json atomically with mode 0600 (backing up any existing target first).
+- Writes target config.json atomically with mode 0600 (and root:wheel when run as root),
+  backing up any existing target first.
+- Stores secrets into macOS Keychain via `/usr/bin/security -i` over stdin (NEVER `-w secret`
+  in CLI argv), automatically targeting the desktop user's session via `launchctl asuser` when
+  invoked under `sudo`.
 - NEVER prints the generated secret to stdout unless `--print-secret` is explicitly passed.
 """
 
@@ -34,7 +38,6 @@ ALLOWED_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 def parse_loopback_listen(raw: str) -> Tuple[str, int]:
     cleaned = raw.strip()
     if cleaned.startswith("["):
-        # IPv6 bracket form: [::1]:20124
         end_bracket = cleaned.find("]")
         if end_bracket == -1 or end_bracket + 1 >= len(cleaned) or cleaned[end_bracket + 1] != ":":
             raise ValueError(f"Invalid IPv6 listen address: {raw}")
@@ -72,7 +75,6 @@ def transform_config(
 ) -> dict[str, Any]:
     cfg = copy.deepcopy(source_config)
 
-    # 1. Experimental section: drop legacy clash_api (default) and enforce cache_file.
     experimental = cfg.get("experimental")
     if not isinstance(experimental, dict):
         experimental = {}
@@ -88,7 +90,6 @@ def transform_config(
     cache_file["path"] = "cache.db"
     experimental["cache_file"] = cache_file
 
-    # 2. Services section: enforce sing-box 1.14 native `type: "api"` on loopback.
     services = cfg.get("services")
     if not isinstance(services, list):
         services = []
@@ -128,32 +129,77 @@ def write_secure_json(target_path: Path, data: dict[str, Any]) -> None:
     tmp_path = Path(tmp_name)
     try:
         os.chmod(tmp_path, 0o600)
+        if os.geteuid() == 0:
+            os.chown(tmp_path, 0, 0)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(serialized)
         os.chmod(tmp_path, 0o600)
+        if os.geteuid() == 0:
+            os.chown(tmp_path, 0, 0)
         os.replace(tmp_path, target_path)
         os.chmod(target_path, 0o600)
+        if os.geteuid() == 0:
+            os.chown(target_path, 0, 0)
     except Exception:
         if tmp_path.exists():
             tmp_path.unlink(missing_ok=True)
         raise
 
 
+def build_keychain_command_and_stdin(
+    secret: str,
+    service: str,
+    account: str,
+    euid: int | None = None,
+    sudo_uid: str | None = None,
+    sudo_user: str | None = None,
+) -> Tuple[list[str], str]:
+    """Builds the `/usr/bin/security -i` invocation and stdin script.
+
+    - Never passes the secret in CLI argv (prevents leakage via `ps`).
+    - When run as root via `sudo`, targets the desktop user's Aqua session via `launchctl asuser`.
+    """
+    if euid is None:
+        euid = os.geteuid()
+    if sudo_uid is None:
+        sudo_uid = os.environ.get("SUDO_UID")
+    if sudo_user is None:
+        sudo_user = os.environ.get("SUDO_USER")
+
+    if any(ch in secret for ch in ('"', "\n", "\r", "\\", "\0")):
+        raise ValueError("Secret contains disallowed characters for interactive security stdin.")
+    if any(ch in service + account for ch in ('"', "\n", "\r", "\\", "\0")):
+        raise ValueError("Keychain service/account contains disallowed characters.")
+
+    if euid == 0:
+        if not sudo_uid or not sudo_user or not sudo_uid.isdigit():
+            raise RuntimeError(
+                "Running --store-keychain as root requires SUDO_UID and SUDO_USER so the secret is stored "
+                "in the desktop user's login Keychain instead of root's System Keychain."
+            )
+        cmd = [
+            "/bin/launchctl",
+            "asuser",
+            sudo_uid,
+            "/usr/bin/sudo",
+            "-u",
+            sudo_user,
+            "/usr/bin/security",
+            "-i",
+        ]
+    else:
+        cmd = ["/usr/bin/security", "-i"]
+
+    stdin_script = f'add-generic-password -U -s "{service}" -a "{account}" -w "{secret}"\n'
+    return cmd, stdin_script
+
+
 def store_secret_in_keychain(secret: str, service: str, account: str) -> None:
-    cmd = [
-        "/usr/bin/security",
-        "add-generic-password",
-        "-U",
-        "-s",
-        service,
-        "-a",
-        account,
-        "-w",
-        secret,
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    cmd, stdin_script = build_keychain_command_and_stdin(secret=secret, service=service, account=account)
+    proc = subprocess.run(cmd, input=stdin_script, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
-        raise RuntimeError(f"Failed to store secret in macOS Keychain: {proc.stderr.strip()}")
+        stderr_clean = proc.stderr.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(f"Failed to store secret in macOS Keychain via security -i: {stderr_clean}")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -184,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--store-keychain",
         action="store_true",
-        help=f"Store the generated API secret directly into macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}).",
+        help=f"Store the generated API secret into the desktop user's macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}) via security -i stdin.",
     )
     parser.add_argument(
         "--print-secret",
@@ -246,22 +292,34 @@ def main(argv: list[str] | None = None) -> int:
     (output_dir / "bin").mkdir(parents=True, exist_ok=True)
     backups_dir = output_dir / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backups_dir, 0o700)
+    if os.geteuid() == 0:
+        os.chown(output_dir, 0, 0)
+        os.chown(output_dir / "bin", 0, 0)
+        os.chown(backups_dir, 0, 0)
 
     if target_path.exists():
         ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
         backup_path = backups_dir / f"config.json-{ts}"
-        shutil.copy2(target_path, backup_path)
+        shutil.copy(target_path, backup_path)
         os.chmod(backup_path, 0o600)
+        if os.geteuid() == 0:
+            os.chown(backup_path, 0, 0)
         print(f"Backed up existing target config to: {backup_path}")
 
     write_secure_json(target_path, transformed)
-    print(f"Wrote standalone config (0600): {target_path}")
+    owner_label = "root:wheel 0600" if os.geteuid() == 0 else "0600"
+    print(f"Wrote standalone config ({owner_label}): {target_path}")
     print(f"API endpoint configured:        http://{listen_host}:{listen_port} (dashboard enabled)")
     print("Source config untouched:        " + str(source_path))
 
     if args.store_keychain:
         store_secret_in_keychain(generated_secret, KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-        print(f"Stored API Bearer secret in macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}).")
+        print(f"Stored API Bearer secret in macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}) via security -i stdin.")
+        print(
+            "Note: Because SingBoxMenuBar.app is ad-hoc signed, macOS Keychain may prompt once when the app first reads "
+            "the CLI-created item (choose 'Always Allow', or save/update the secret anytime inside Settings -> 连接与密钥)."
+        )
 
     if args.print_secret:
         print(f"GENERATED_API_SECRET={generated_secret}")

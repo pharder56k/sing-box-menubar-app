@@ -82,6 +82,12 @@ public extension HelperManaging {
         return response
     }
 
+    func inspectRuleSets() async throws -> RuleSetInspectionReport? {
+        let response = try await send(HelperRequest(command: .inspectRulesets), timeout: 10)
+        let status = try unwrapStatus(from: response)
+        return status.ruleSetSummary
+    }
+
     private func validateResponseOK(_ response: HelperResponse) throws {
         guard response.ok else {
             if response.code == HelperErrorCode.externalConflict.rawValue {
@@ -161,11 +167,33 @@ enum UnixSocketAddressHelper {
         }
     }
 
-    static func readLine(fd: Int32, maxBytes: Int = HelperConstants.maxMessageBytes) throws -> Data {
+    static func readLine(
+        fd: Int32,
+        maxBytes: Int = HelperConstants.maxMessageBytes,
+        deadlineSeconds: TimeInterval? = nil
+    ) throws -> Data {
         var accumulated = Data()
         var buffer = [UInt8](repeating: 0, count: 4096)
+        let deadline: Date? = deadlineSeconds.map { Date().addingTimeInterval(max(0.1, $0)) }
 
         while true {
+            if let deadline {
+                let remaining = deadline.timeIntervalSinceNow
+                if remaining <= 0 {
+                    throw HelperClientError.timeout
+                }
+                let timeoutMs = Int32(min(Double(Int32.max), max(1.0, remaining * 1000.0)))
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let ready = Darwin.poll(&pfd, 1, timeoutMs)
+                if ready < 0 {
+                    if errno == EINTR { continue }
+                    throw HelperClientError.connectionFailed(String(cString: strerror(errno)))
+                }
+                if ready == 0 {
+                    throw HelperClientError.timeout
+                }
+            }
+
             let count = Darwin.read(fd, &buffer, buffer.count)
             if count < 0 {
                 if errno == EINTR { continue }
@@ -268,7 +296,7 @@ public final class HelperSocketClient: HelperManaging, @unchecked Sendable {
         }
 
         try UnixSocketAddressHelper.writeAll(fd: fd, data: payloadData)
-        let responseData = try UnixSocketAddressHelper.readLine(fd: fd)
+        let responseData = try UnixSocketAddressHelper.readLine(fd: fd, deadlineSeconds: timeout)
         guard !responseData.isEmpty else {
             throw HelperClientError.invalidResponse("守护进程关闭连接且未返回数据")
         }

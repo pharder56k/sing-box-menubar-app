@@ -6,6 +6,7 @@ public struct HelperDaemonConfig: Sendable {
     public let binaryPath: URL
     public let backupsDir: URL
     public let configPath: URL
+    public let logFilePath: URL
     public let socketPath: String
     public let allowedUID: uid_t
     public let healthGraceSeconds: TimeInterval
@@ -16,6 +17,7 @@ public struct HelperDaemonConfig: Sendable {
         binaryPath: URL? = nil,
         backupsDir: URL? = nil,
         configPath: URL? = nil,
+        logFilePath: URL? = nil,
         socketPath: String = HelperConstants.defaultSocketPath,
         allowedUID: uid_t = getuid(),
         healthGraceSeconds: TimeInterval = 2.0,
@@ -25,6 +27,13 @@ public struct HelperDaemonConfig: Sendable {
         self.binaryPath = binaryPath ?? coreDir.appendingPathComponent("bin/sing-box")
         self.backupsDir = backupsDir ?? coreDir.appendingPathComponent("backups", isDirectory: true)
         self.configPath = configPath ?? coreDir.appendingPathComponent("config.json")
+        if let logFilePath {
+            self.logFilePath = logFilePath
+        } else if geteuid() == 0 && FileManager.default.fileExists(atPath: "/var/log/sing-box-menubar") {
+            self.logFilePath = URL(fileURLWithPath: "/var/log/sing-box-menubar/sing-box.log")
+        } else {
+            self.logFilePath = coreDir.appendingPathComponent("sing-box.log")
+        }
         self.socketPath = socketPath
         self.allowedUID = allowedUID
         self.healthGraceSeconds = max(0.05, healthGraceSeconds)
@@ -32,22 +41,56 @@ public struct HelperDaemonConfig: Sendable {
     }
 }
 
+public enum ProcessDetectionError: Error, LocalizedError, Sendable {
+    case psFailed(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .psFailed(let detail):
+            return "无法执行进程冲突检测（/bin/ps 失败：\(detail)），为防止双 TUN 冲突已拒绝操作"
+        }
+    }
+}
+
 public protocol ExternalProcessDetecting: Sendable {
-    func findExternalSingBoxPIDs(excludingManagedPID: Int32?) -> [Int32]
+    /// Returns PIDs of any running external `sing-box` processes, excluding `excludingManagedPID`.
+    /// Must throw (fail closed) if process enumeration fails.
+    func findExternalSingBoxPIDs(excludingManagedPID: Int32?) throws -> [Int32]
 }
 
 public struct SystemSingBoxProcessDetector: ExternalProcessDetecting {
     public init() {}
 
-    public func findExternalSingBoxPIDs(excludingManagedPID: Int32?) -> [Int32] {
-        guard let result = try? ProcessRunner.run(executable: "/bin/ps", arguments: ["-Ao", "pid=,comm="]),
-              result.exitCode == 0 else {
-            return []
+    public func findExternalSingBoxPIDs(excludingManagedPID: Int32?) throws -> [Int32] {
+        let result: ProcessRunOutput
+        do {
+            result = try ProcessRunner.run(executable: "/bin/ps", arguments: ["-Ao", "pid=,comm="])
+        } catch {
+            throw ProcessDetectionError.psFailed(error.localizedDescription)
         }
+        guard result.exitCode == 0 else {
+            throw ProcessDetectionError.psFailed(
+                result.truncatedCombinedOutput(maxBytes: 1024).isEmpty
+                    ? "exit code \(result.exitCode)"
+                    : result.truncatedCombinedOutput(maxBytes: 1024)
+            )
+        }
+        return Self.parseSingBoxPIDs(
+            fromPsOutput: result.stdout,
+            selfPID: getpid(),
+            excludingManagedPID: excludingManagedPID
+        )
+    }
 
-        let selfPID = getpid()
+    /// Parses `/bin/ps -Ao pid=,comm=` output matching `sing-box` and `sing-box-*` binaries
+    /// while strictly excluding `SingBoxHelper` and `SingBoxMenuBar`.
+    public static func parseSingBoxPIDs(
+        fromPsOutput output: String,
+        selfPID: Int32,
+        excludingManagedPID: Int32?
+    ) -> [Int32] {
         var conflicts: [Int32] = []
-        for rawLine in result.stdout.split(whereSeparator: \.isNewline) {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty { continue }
             let parts = trimmed.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
@@ -56,11 +99,25 @@ public struct SystemSingBoxProcessDetector: ExternalProcessDetecting {
 
             let comm = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
             let baseName = URL(fileURLWithPath: comm).lastPathComponent
-            if baseName == "sing-box" {
+            if baseName == "sing-box" || baseName.hasPrefix("sing-box-") {
                 conflicts.append(pid)
             }
         }
         return conflicts.sorted()
+    }
+}
+
+public enum CacheDBPathError: Error, LocalizedError, Equatable, Sendable {
+    case unsafePath(String)
+    case notRegularFile(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsafePath(let detail):
+            return "cache.db 路径未通过安全边界校验（必须位于 coreDir 内）：\(detail)"
+        case .notRegularFile(let detail):
+            return "cache.db 目标不是普通文件（拒绝符号链接或目录）：\(detail)"
+        }
     }
 }
 
@@ -91,7 +148,7 @@ public actor HelperDaemonEngine {
         case .failure(let error):
             return .failure(code: error.code, message: error.localizedDescription)
         case .success(let command):
-            if command == .status {
+            if command == .status || command == .inspectRulesets {
                 return .success(status: currentStatus())
             }
             guard !isMutatingOperationInProgress else {
@@ -105,7 +162,7 @@ public actor HelperDaemonEngine {
             defer { isMutatingOperationInProgress = false }
 
             switch command {
-            case .status:
+            case .status, .inspectRulesets:
                 return .success(status: currentStatus())
             case .start:
                 return await startCore()
@@ -127,11 +184,12 @@ public actor HelperDaemonEngine {
 
     public func currentStatus() -> HelperStatusPayload {
         let activePID = runningManagedPID()
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)
+        let externalPIDs = (try? processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)) ?? []
         let resolvedConfig = resolveConfigArgument()
         let coreVer = readBinaryVersion(at: config.binaryPath)
         let backupVer = latestBackup()?.version
         let cacheMod = cacheDBModificationDate()
+        let ruleSetSummary = readOnlyRuleSetSummary(configPath: resolvedConfig.path)
 
         return HelperStatusPayload(
             running: activePID != nil,
@@ -141,8 +199,49 @@ public actor HelperDaemonEngine {
             externalConflictPIDs: externalPIDs,
             configPath: resolvedConfig.path,
             cacheDBModifiedAt: cacheMod,
-            helperVersion: HelperConstants.helperVersion
+            helperVersion: HelperConstants.helperVersion,
+            ruleSetSummary: ruleSetSummary
         )
+    }
+
+    private func readOnlyRuleSetSummary(configPath: String) -> RuleSetInspectionReport? {
+        guard let report = try? RuleSetInspector.inspect(path: configPath) else {
+            return nil
+        }
+        // Cap entries serialized over the 64KB UDS wire frame to keep status responses compact and safe.
+        if report.entries.count <= 120 {
+            return report
+        }
+        return RuleSetInspectionReport(
+            configPath: report.configPath,
+            entries: Array(report.entries.prefix(120)),
+            cacheFile: report.cacheFile,
+            inspectedAt: report.inspectedAt
+        )
+    }
+
+    // MARK: - Conflict Helper (Fail-Closed)
+
+    private func checkExternalConflicts(excludingManagedPID: Int32?) -> HelperResponse? {
+        let externalPIDs: [Int32]
+        do {
+            externalPIDs = try processDetector.findExternalSingBoxPIDs(excludingManagedPID: excludingManagedPID)
+        } catch {
+            return .failure(
+                code: .externalConflict,
+                message: error.localizedDescription,
+                status: currentStatus()
+            )
+        }
+        if !externalPIDs.isEmpty {
+            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
+            return .failure(
+                code: .externalConflict,
+                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），请先退出 GUI.for.SingBox 或停止旧核心后再操作。",
+                status: currentStatus()
+            )
+        }
+        return nil
     }
 
     // MARK: - Start / Stop / Restart
@@ -152,14 +251,8 @@ public actor HelperDaemonEngine {
             return .success(message: "sing-box 核心已在运行（PID \(existingPID)）", status: currentStatus())
         }
 
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: nil)
-        if !externalPIDs.isEmpty {
-            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
-            return .failure(
-                code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），请先退出 GUI.for.SingBox 或停止旧核心后再启动。",
-                status: currentStatus()
-            )
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            return conflictResp
         }
 
         guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
@@ -206,6 +299,11 @@ public actor HelperDaemonEngine {
             )
         }
 
+        // Check external conflicts (excluding our own managed child) BEFORE stopping current core.
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: runningManagedPID()) {
+            return conflictResp
+        }
+
         // Red Line 2: validate config BEFORE stopping currently running core!
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath) {
             return .failure(
@@ -217,14 +315,8 @@ public actor HelperDaemonEngine {
 
         await terminateManagedChild()
 
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: nil)
-        if !externalPIDs.isEmpty {
-            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
-            return .failure(
-                code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），已阻止启动以避免双 TUN 冲突。",
-                status: currentStatus()
-            )
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            return conflictResp
         }
 
         do {
@@ -246,19 +338,41 @@ public actor HelperDaemonEngine {
         var steps: [String] = []
         let fm = FileManager.default
 
-        let stagingDir = fm.temporaryDirectory
-            .appendingPathComponent("sing-box-update-\(UUID().uuidString)", isDirectory: true)
+        // P0-1: Create root-owned 0700 staging directory under coreDir (NEVER shared /tmp).
+        let stagingRoot = config.coreDir.appendingPathComponent(".staging", isDirectory: true)
+        let stagingDir = stagingRoot.appendingPathComponent("update-\(UUID().uuidString)", isDirectory: true)
         do {
             try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            if geteuid() == 0 {
+                if Darwin.chown(stagingRoot.path, 0, 0) != 0 || Darwin.chown(stagingDir.path, 0, 0) != 0 {
+                    throw NSError(
+                        domain: "SingBoxHelper",
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "无法将临时更新目录属主设为 root:wheel"]
+                    )
+                }
+            }
+            if Darwin.chmod(stagingRoot.path, 0o700) != 0 || Darwin.chmod(stagingDir.path, 0o700) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "无法将临时更新目录权限设为 0700"]
+                )
+            }
         } catch {
             return .failure(
                 code: .internalError,
-                message: "无法创建临时更新目录：\(error.localizedDescription)",
+                message: "无法创建受保护的临时更新目录：\(error.localizedDescription)",
                 status: currentStatus(),
                 steps: steps
             )
         }
         defer { try? fm.removeItem(at: stagingDir) }
+
+        // Check external conflicts BEFORE stopping or mutating anything.
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: runningManagedPID()) {
+            return conflictResp
+        }
 
         // Step 1: Download release & verify SHA256 strictly.
         let staged: StagedCoreRelease
@@ -296,7 +410,18 @@ public actor HelperDaemonEngine {
         }
         steps.append("step2_staged_verified:\(stagedVersion)")
 
-        // Step 3: Create timestamped backup of current binary.
+        // Step 3 (pre-check): Run `<staged-new-sing-box> check` BEFORE creating redundant backup or stopping core!
+        if let checkFailure = runConfigCheck(binaryURL: staged.stagedBinaryURL) {
+            return .failure(
+                code: .configCheckFailed,
+                message: "新核心配置校验失败，已中止更新且未影响当前运行进程：\(checkFailure)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        steps.append("step4a_config_check_passed")
+
+        // Create timestamped backup of current binary right before swap.
         var backupURL: URL?
         if fm.fileExists(atPath: config.binaryPath.path) {
             do {
@@ -316,32 +441,14 @@ public actor HelperDaemonEngine {
             steps.append("step3_backup_skipped:no_existing_binary")
         }
 
-        // Step 4a: Run `<staged-new-sing-box> check` BEFORE stopping current process or swapping binary!
-        if let checkFailure = runConfigCheck(binaryURL: staged.stagedBinaryURL) {
-            return .failure(
-                code: .configCheckFailed,
-                message: "新核心配置校验失败，已中止更新且未影响当前运行进程：\(checkFailure)",
-                status: currentStatus(),
-                steps: steps
-            )
-        }
-        steps.append("step4a_config_check_passed")
-
         // Step 4b: Stop old child, atomically swap binary, start new child, verify health grace window.
         let wasRunning = runningManagedPID() != nil
         if wasRunning {
             await terminateManagedChild()
         }
 
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: nil)
-        if !externalPIDs.isEmpty {
-            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
-            return .failure(
-                code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），已中止切换。",
-                status: currentStatus(),
-                steps: steps
-            )
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            return conflictResp
         }
 
         do {
@@ -419,6 +526,10 @@ public actor HelperDaemonEngine {
             )
         }
 
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: runningManagedPID()) {
+            return conflictResp
+        }
+
         // Validate backup binary against current config BEFORE stopping current core.
         if let checkFailure = runConfigCheck(binaryURL: backup.url) {
             return .failure(
@@ -432,15 +543,8 @@ public actor HelperDaemonEngine {
 
         await terminateManagedChild()
 
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: nil)
-        if !externalPIDs.isEmpty {
-            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
-            return .failure(
-                code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），已阻止回滚启动。",
-                status: currentStatus(),
-                steps: steps
-            )
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            return conflictResp
         }
 
         do {
@@ -464,19 +568,23 @@ public actor HelperDaemonEngine {
         }
     }
 
-    // MARK: - Refresh Rule-Set (cache.db backup + clean + restart + rollback)
+    // MARK: - Refresh Rule-Set (stop -> crash-consistent backup -> clear -> restart -> atomic rollback)
 
     public func refreshRuleSet() async -> HelperResponse {
         var steps: [String] = []
         let fm = FileManager.default
 
-        guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
+        guard fm.isExecutableFile(atPath: config.binaryPath.path) else {
             return .failure(
                 code: .binaryNotFound,
                 message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
                 status: currentStatus(),
                 steps: steps
             )
+        }
+
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: runningManagedPID()) {
+            return conflictResp
         }
 
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath) {
@@ -488,21 +596,53 @@ public actor HelperDaemonEngine {
             )
         }
 
-        let cacheURL = resolveCacheDBURL()
-        var backupCacheURL: URL?
+        // P0-2: Validate cache.db path is strictly inside coreDir and is a regular file (never symlink/dir).
+        let cacheURL: URL
+        do {
+            cacheURL = try resolveCacheDBURL()
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
 
+        // P1-3: Stop managed sing-box child FIRST so cache.db is cleanly closed (crash-consistent backup).
+        await terminateManagedChild()
+        steps.append("core_stopped_for_consistent_backup")
+
+        if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
+            return conflictResp
+        }
+
+        // Re-validate cache.db right before backup & deletion.
+        do {
+            try Self.verifyCacheTargetIsRegularFileIfExists(at: cacheURL)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        var backupCacheURL: URL?
         if fm.fileExists(atPath: cacheURL.path) {
             do {
                 try fm.createDirectory(at: config.backupsDir, withIntermediateDirectories: true)
                 let backupName = "cache.db-\(timestampString())"
                 let destination = config.backupsDir.appendingPathComponent(backupName)
                 try fm.copyItem(at: cacheURL, to: destination)
+                try fm.setAttributes([.posixPermissions: 0o600, .modificationDate: Date()], ofItemAtPath: destination.path)
                 backupCacheURL = destination
                 steps.append("cache_db_backed_up:\(backupName)")
             } catch {
                 return .failure(
                     code: .internalError,
-                    message: "备份 cache.db 失败，已中止刷新：\(error.localizedDescription)",
+                    message: "备份 cache.db 失败，已中止清理：\(error.localizedDescription)",
                     status: currentStatus(),
                     steps: steps
                 )
@@ -511,50 +651,55 @@ public actor HelperDaemonEngine {
             steps.append("cache_db_not_present_before_refresh")
         }
 
-        await terminateManagedChild()
-
-        let externalPIDs = processDetector.findExternalSingBoxPIDs(excludingManagedPID: nil)
-        if !externalPIDs.isEmpty {
-            let pidList = externalPIDs.map(String.init).joined(separator: ", ")
+        // Remove cache.db and any SQLite/bbolt companion files (regular files only, never follow symlinks).
+        do {
+            try Self.removeCacheAndCompanions(at: cacheURL)
+            steps.append("cache_db_cleared")
+        } catch {
             return .failure(
-                code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），已中止规则集刷新。",
+                code: .internalError,
+                message: "清理 cache.db 失败：\(error.localizedDescription)",
                 status: currentStatus(),
                 steps: steps
             )
         }
-
-        // Remove cache.db and any SQLite/bbolt companion files.
-        for suffix in ["", "-wal", "-shm", "-journal"] {
-            let candidate = URL(fileURLWithPath: cacheURL.path + suffix)
-            if fm.fileExists(atPath: candidate.path) {
-                try? fm.removeItem(at: candidate)
-            }
-        }
-        steps.append("cache_db_cleared")
 
         do {
             try await launchManagedChild(graceSeconds: config.healthGraceSeconds)
             intentionallyStopped = false
             steps.append("core_restarted_ruleset_refresh_triggered")
             return .success(
-                message: "已备份并清理 cache.db，核心已重启以拉取最新远程规则集",
+                message: "已停核备份并清理 cache.db，核心已重启以拉取最新远程规则集",
                 status: currentStatus(),
                 steps: steps
             )
         } catch let startError {
             steps.append("restart_failed_restoring_cache_db")
             await terminateManagedChild()
+
             if let backupCacheURL {
-                try? fm.copyItem(at: backupCacheURL, to: cacheURL)
-                steps.append("cache_db_restored:\(backupCacheURL.lastPathComponent)")
-                try? await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds))
-                return .failure(
-                    code: .startupFailedRolledBack,
-                    message: "清理缓存后重启失败（\(startError.localizedDescription)），已恢复备份的 cache.db 并尝试重启。",
-                    status: currentStatus(),
-                    steps: steps
-                )
+                do {
+                    // P1-3: Remove any partially recreated cache.db/companions and atomically rename restored backup.
+                    try Self.removeCacheAndCompanions(at: cacheURL)
+                    try atomicInstallDataFile(from: backupCacheURL, to: cacheURL, mode: 0o600)
+                    steps.append("cache_db_restored:\(backupCacheURL.lastPathComponent)")
+                    try await launchManagedChild(graceSeconds: min(0.5, config.healthGraceSeconds))
+                    intentionallyStopped = false
+                    steps.append("core_restarted_with_restored_cache_db")
+                    return .failure(
+                        code: .startupFailedRolledBack,
+                        message: "清理缓存后重启失败（\(startError.localizedDescription)），已原子恢复备份的 cache.db 并重启核心。",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                } catch let rollbackError {
+                    return .failure(
+                        code: .internalError,
+                        message: "清理缓存后重启失败（\(startError.localizedDescription)），且恢复 cache.db 或重启失败：\(rollbackError.localizedDescription)",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                }
             }
             return .failure(
                 code: .startupFailed,
@@ -570,6 +715,114 @@ public actor HelperDaemonEngine {
     public func shutdown() async {
         intentionallyStopped = true
         await terminateManagedChild()
+    }
+
+    // MARK: - Cache DB Path Boundary Validation (P0-2)
+
+    public static func resolveAndValidateCacheDBURL(configPath: URL, coreDir: URL) throws -> URL {
+        let canonicalCoreDir = coreDir.resolvingSymlinksInPath().standardizedFileURL
+        let corePrefix = canonicalCoreDir.path.hasSuffix("/")
+            ? canonicalCoreDir.path
+            : canonicalCoreDir.path + "/"
+
+        var configuredPath: String?
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        let configJSONURL: URL
+        if fm.fileExists(atPath: configPath.path, isDirectory: &isDir), isDir.boolValue {
+            configJSONURL = configPath.appendingPathComponent("config.json")
+        } else {
+            configJSONURL = configPath
+        }
+
+        if let data = try? Data(contentsOf: configJSONURL),
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let experimental = root["experimental"] as? [String: Any],
+           let cacheDict = experimental["cache_file"] as? [String: Any],
+           let raw = cacheDict["path"] as? String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                configuredPath = trimmed
+            }
+        }
+
+        let candidateURL: URL
+        if let configuredPath {
+            if configuredPath.contains("\0") || configuredPath.split(separator: "/").contains("..") {
+                throw CacheDBPathError.unsafePath(configuredPath)
+            }
+            if configuredPath.hasPrefix("/") {
+                candidateURL = URL(fileURLWithPath: configuredPath).standardizedFileURL
+            } else {
+                candidateURL = canonicalCoreDir.appendingPathComponent(configuredPath).standardizedFileURL
+            }
+        } else {
+            candidateURL = canonicalCoreDir.appendingPathComponent("cache.db").standardizedFileURL
+        }
+
+        // Verify target itself (via lstat without following symlink) is NOT a symlink or directory.
+        try verifyCacheTargetIsRegularFileIfExists(at: candidateURL)
+
+        // Verify parent directory realpath is inside (or equal to) coreDir.
+        let parentDir = candidateURL.deletingLastPathComponent()
+        let canonicalParent = parentDir.resolvingSymlinksInPath().standardizedFileURL
+        guard canonicalParent.path == canonicalCoreDir.path || canonicalParent.path.hasPrefix(corePrefix) else {
+            throw CacheDBPathError.unsafePath(candidateURL.path)
+        }
+
+        // Verify final symlink-resolved realpath is strictly inside coreDir and never equal to coreDir.
+        let canonicalTarget = candidateURL.resolvingSymlinksInPath().standardizedFileURL
+        guard canonicalTarget.path.hasPrefix(corePrefix), canonicalTarget.path != canonicalCoreDir.path else {
+            throw CacheDBPathError.unsafePath(candidateURL.path)
+        }
+
+        return canonicalTarget
+    }
+
+    public static func verifyCacheTargetIsRegularFileIfExists(at url: URL) throws {
+        var st = stat()
+        let res = Darwin.lstat(url.path, &st)
+        if res != 0 {
+            if errno == ENOENT { return }
+            throw CacheDBPathError.unsafePath("\(url.path): \(String(cString: strerror(errno)))")
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            throw CacheDBPathError.notRegularFile("符号链接 \(url.path)")
+        }
+        if fileType == S_IFDIR {
+            throw CacheDBPathError.notRegularFile("目录 \(url.path)")
+        }
+        if fileType != S_IFREG {
+            throw CacheDBPathError.notRegularFile("非常规文件 \(url.path)")
+        }
+    }
+
+    private static func removeCacheAndCompanions(at cacheURL: URL) throws {
+        let fm = FileManager.default
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let candidate = URL(fileURLWithPath: cacheURL.path + suffix)
+            try verifyCacheTargetIsRegularFileIfExists(at: candidate)
+            if fm.fileExists(atPath: candidate.path) {
+                try fm.removeItem(at: candidate)
+            }
+        }
+    }
+
+    private func resolveCacheDBURL() throws -> URL {
+        let resolvedConfig = resolveConfigArgument()
+        return try Self.resolveAndValidateCacheDBURL(
+            configPath: URL(fileURLWithPath: resolvedConfig.path),
+            coreDir: config.coreDir
+        )
+    }
+
+    private func cacheDBModificationDate() -> Date? {
+        guard let url = try? resolveCacheDBURL(),
+              let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
+            return nil
+        }
+        return attrs[.modificationDate] as? Date
     }
 
     // MARK: - Process & Filesystem Internals
@@ -597,42 +850,6 @@ public actor HelperDaemonEngine {
         return ("-c", config.configPath.path)
     }
 
-    private func resolveCacheDBURL() -> URL {
-        let defaultCache = config.coreDir.appendingPathComponent("cache.db")
-        let resolvedConfig = resolveConfigArgument()
-        let configJSONURL: URL
-        if resolvedConfig.flag == "-C" {
-            configJSONURL = URL(fileURLWithPath: resolvedConfig.path).appendingPathComponent("config.json")
-        } else {
-            configJSONURL = URL(fileURLWithPath: resolvedConfig.path)
-        }
-
-        guard let data = try? Data(contentsOf: configJSONURL),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let experimental = root["experimental"] as? [String: Any],
-              let cacheDict = experimental["cache_file"] as? [String: Any],
-              let configuredPath = cacheDict["path"] as? String else {
-            return defaultCache
-        }
-
-        let trimmed = configuredPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("..") else {
-            return defaultCache
-        }
-        if trimmed.hasPrefix("/") {
-            return URL(fileURLWithPath: trimmed).standardizedFileURL
-        }
-        return config.coreDir.appendingPathComponent(trimmed).standardizedFileURL
-    }
-
-    private func cacheDBModificationDate() -> Date? {
-        let url = resolveCacheDBURL()
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else {
-            return nil
-        }
-        return attrs[.modificationDate] as? Date
-    }
-
     private func runConfigCheck(binaryURL: URL) -> String? {
         let resolved = resolveConfigArgument()
         do {
@@ -644,7 +861,7 @@ public actor HelperDaemonEngine {
             if output.exitCode == 0 {
                 return nil
             }
-            let detail = output.combinedOutput
+            let detail = output.truncatedCombinedOutput()
             return detail.isEmpty ? "exit code \(output.exitCode)" : detail
         } catch {
             return error.localizedDescription
@@ -677,6 +894,20 @@ public actor HelperDaemonEngine {
         return nil
     }
 
+    private func openCoreLogFileHandle() -> FileHandle? {
+        let fm = FileManager.default
+        let logDir = config.logFilePath.deletingLastPathComponent()
+        try? fm.createDirectory(at: logDir, withIntermediateDirectories: true)
+        if !fm.fileExists(atPath: config.logFilePath.path) {
+            fm.createFile(atPath: config.logFilePath.path, contents: nil, attributes: [.posixPermissions: 0o640])
+        }
+        guard let handle = try? FileHandle(forWritingTo: config.logFilePath) else {
+            return nil
+        }
+        _ = try? handle.seekToEnd()
+        return handle
+    }
+
     private func launchManagedChild(graceSeconds: TimeInterval) async throws {
         try FileManager.default.createDirectory(at: config.coreDir, withIntermediateDirectories: true)
         let resolved = resolveConfigArgument()
@@ -686,12 +917,19 @@ public actor HelperDaemonEngine {
         process.arguments = ["run", "-D", config.coreDir.path, resolved.flag, resolved.path]
         process.currentDirectoryURL = config.coreDir
 
-        let nullOut = FileHandle.nullDevice
-        process.standardInput = nullOut
-        process.standardOutput = nullOut
-        process.standardError = nullOut
+        process.standardInput = FileHandle.nullDevice
+        let logHandle = openCoreLogFileHandle()
+        if let logHandle {
+            process.standardOutput = logHandle
+            process.standardError = logHandle
+        } else {
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+        }
 
         try process.run()
+        // Parent process can close its copy of the log descriptor immediately after spawn.
+        try? logHandle?.close()
         managedProcess = process
 
         // Verify the child stays alive across the health grace window.
@@ -703,7 +941,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(code),
-                    userInfo: [NSLocalizedDescriptionKey: "sing-box 进程在启动健康窗口内提前退出（exit code \(code)）"]
+                    userInfo: [NSLocalizedDescriptionKey: "sing-box 进程在启动健康窗口内提前退出（exit code \(code)，详情见 \(config.logFilePath.path)）"]
                 )
             }
             try? await Task.sleep(for: .milliseconds(50))
@@ -715,7 +953,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(code),
-                userInfo: [NSLocalizedDescriptionKey: "sing-box 进程退出（exit code \(code)）"]
+                userInfo: [NSLocalizedDescriptionKey: "sing-box 进程退出（exit code \(code)，详情见 \(config.logFilePath.path)）"]
             )
         }
     }
@@ -756,21 +994,52 @@ public actor HelperDaemonEngine {
             try fm.removeItem(at: dest)
         }
         try fm.copyItem(at: config.binaryPath, to: dest)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+        // P1-4: Set current modificationDate so filesystem mtime reflects backup creation time.
+        try fm.setAttributes(
+            [.posixPermissions: 0o755, .modificationDate: Date()],
+            ofItemAtPath: dest.path
+        )
         return dest
     }
 
     private func atomicInstallBinary(from sourceURL: URL, to destinationURL: URL) throws {
-        let fm = FileManager.default
-        let binDir = destinationURL.deletingLastPathComponent()
-        try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
+        try atomicInstallDataFile(from: sourceURL, to: destinationURL, mode: 0o755)
+    }
 
-        let tempDest = binDir.appendingPathComponent(".sing-box.swap.\(UUID().uuidString)")
+    /// Atomically installs a binary or data file into `destinationURL` using sibling temp copy + chown(0:0) + chmod + rename.
+    private func atomicInstallDataFile(from sourceURL: URL, to destinationURL: URL, mode: mode_t) throws {
+        let fm = FileManager.default
+        let parentDir = destinationURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parentDir, withIntermediateDirectories: true)
+
+        let tempDest = parentDir.appendingPathComponent(".\(destinationURL.lastPathComponent).swap.\(UUID().uuidString)")
         if fm.fileExists(atPath: tempDest.path) {
             try fm.removeItem(at: tempDest)
         }
         try fm.copyItem(at: sourceURL, to: tempDest)
-        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: tempDest.path)
+
+        // P0-1: When running as root, explicitly chown to root:wheel (0:0) and fail closed on error.
+        if geteuid() == 0 {
+            if Darwin.chown(tempDest.path, 0, 0) != 0 {
+                let errMsg = String(cString: strerror(errno))
+                try? fm.removeItem(at: tempDest)
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "chown root:wheel 失败：\(errMsg)"]
+                )
+            }
+        }
+
+        if Darwin.chmod(tempDest.path, mode) != 0 {
+            let errMsg = String(cString: strerror(errno))
+            try? fm.removeItem(at: tempDest)
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(errMsg)"]
+            )
+        }
 
         let renameResult = Darwin.rename(tempDest.path, destinationURL.path)
         if renameResult != 0 {
@@ -787,6 +1056,7 @@ public actor HelperDaemonEngine {
     private struct BackupBinaryEntry {
         let url: URL
         let version: String
+        let embeddedTimestamp: String?
         let modifiedAt: Date
     }
 
@@ -794,7 +1064,7 @@ public actor HelperDaemonEngine {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
             at: config.backupsDir,
-            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+            includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             return nil
@@ -804,37 +1074,70 @@ public actor HelperDaemonEngine {
         for url in items {
             let name = url.lastPathComponent
             guard name.hasPrefix("sing-box-") else { continue }
-            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
-            guard vals?.isRegularFile == true else { continue }
+            let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard vals?.isRegularFile == true, vals?.isSymbolicLink != true else { continue }
             let version = Self.extractVersionFromBackupFilename(name) ?? "unknown"
+            let embeddedTS = Self.extractTimestampFromBackupFilename(name)
             entries.append(BackupBinaryEntry(
                 url: url,
                 version: version,
+                embeddedTimestamp: embeddedTS,
                 modifiedAt: vals?.contentModificationDate ?? .distantPast
             ))
         }
 
+        // P1-4: Sort primarily by embedded yyyyMMdd-HHmmss(-SSS) filename timestamp (independent of filesystem mtime).
         return entries.sorted { lhs, rhs in
-            if lhs.modifiedAt != rhs.modifiedAt {
-                return lhs.modifiedAt > rhs.modifiedAt
+            switch (lhs.embeddedTimestamp, rhs.embeddedTimestamp) {
+            case let (lTS?, rTS?) where lTS != rTS:
+                return lTS > rTS
+            case (.some, nil):
+                return true
+            case (nil, .some):
+                return false
+            default:
+                if lhs.modifiedAt != rhs.modifiedAt {
+                    return lhs.modifiedAt > rhs.modifiedAt
+                }
+                return lhs.url.lastPathComponent > rhs.url.lastPathComponent
             }
-            return lhs.url.lastPathComponent > rhs.url.lastPathComponent
         }.first
     }
 
     public static func extractVersionFromBackupFilename(_ filename: String) -> String? {
         guard filename.hasPrefix("sing-box-") else { return nil }
         let remainder = String(filename.dropFirst("sing-box-".count))
-        // Expected pattern: <version>-yyyyMMdd-HHmmss (or <version>-yyyyMMdd-HHmmss-SSS)
         let parts = remainder.split(separator: "-")
         guard parts.count >= 3 else {
             return remainder.isEmpty ? nil : remainder
         }
-        // Drop trailing date + time segments (8-digit date, 6-digit time, optional suffix)
         if let dateIdx = parts.lastIndex(where: { $0.count == 8 && $0.allSatisfy(\.isNumber) }), dateIdx > 0 {
             return parts[0..<dateIdx].joined(separator: "-")
         }
         return String(parts[0])
+    }
+
+    /// Extracts normalized sortable timestamp (`yyyyMMdd-HHmmss-SSS` or `yyyyMMdd-HHmmss-000`) from backup filename.
+    public static func extractTimestampFromBackupFilename(_ filename: String) -> String? {
+        guard filename.hasPrefix("sing-box-") else { return nil }
+        let remainder = String(filename.dropFirst("sing-box-".count))
+        let parts = remainder.split(separator: "-")
+        guard let dateIdx = parts.lastIndex(where: { $0.count == 8 && $0.allSatisfy(\.isNumber) }),
+              dateIdx + 1 < parts.count else {
+            return nil
+        }
+        let datePart = String(parts[dateIdx])
+        let timePart = String(parts[dateIdx + 1])
+        guard timePart.count == 6, timePart.allSatisfy(\.isNumber) else {
+            return nil
+        }
+        let millisPart: String
+        if dateIdx + 2 < parts.count, parts[dateIdx + 2].count == 3, parts[dateIdx + 2].allSatisfy(\.isNumber) {
+            millisPart = String(parts[dateIdx + 2])
+        } else {
+            millisPart = "000"
+        }
+        return "\(datePart)-\(timePart)-\(millisPart)"
     }
 
     private func timestampString() -> String {

@@ -34,7 +34,7 @@ public enum CoreReleaseFetchError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .insecureURL(let raw):
-            return "拒绝非 HTTPS 下载地址：\(raw)"
+            return "拒绝非 HTTPS 下载或重定向地址：\(raw)"
         case .httpError(let code):
             return "下载 sing-box 发布包失败（HTTP \(code)）"
         case .releaseAssetNotFound(let desc):
@@ -44,7 +44,7 @@ public enum CoreReleaseFetchError: Error, LocalizedError, Equatable, Sendable {
         case .checksumMismatch(let expected, let actual):
             return "SHA256 校验失败（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已中止更新"
         case .unsafeArchiveEntry(let entry):
-            return "压缩包包含不安全路径条目（\(entry)），已拒绝解压"
+            return "压缩包包含不安全条目（\(entry)），已拒绝解压"
         case .extractionFailed(let reason):
             return "解压或定位 sing-box 二进制失败：\(reason)"
         }
@@ -57,13 +57,50 @@ public protocol CoreReleaseFetching: Sendable {
     func fetchAndStageRelease(targetVersion: String?, stagingDirectory: URL) async throws -> StagedCoreRelease
 }
 
+/// Rejects any HTTP redirect whose destination scheme is not strictly HTTPS.
+final class HTTPSOnlyRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        if request.url?.scheme?.lowercased() == "https" {
+            completionHandler(request)
+        } else {
+            completionHandler(nil)
+        }
+    }
+}
+
 public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sendable {
     private let session: URLSession
+    private let ownsSession: Bool
+    private let redirectDelegate: HTTPSOnlyRedirectDelegate?
     private let archSuffix: String
 
-    public init(session: URLSession = .shared, archSuffix: String = "darwin-arm64.tar.gz") {
-        self.session = session
+    public init(session: URLSession? = nil, archSuffix: String = "darwin-arm64.tar.gz") {
         self.archSuffix = archSuffix
+        if let session {
+            self.session = session
+            self.ownsSession = false
+            self.redirectDelegate = nil
+        } else {
+            let delegate = HTTPSOnlyRedirectDelegate()
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 60
+            config.timeoutIntervalForResource = 150
+            self.redirectDelegate = delegate
+            self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+            self.ownsSession = true
+        }
+    }
+
+    deinit {
+        if ownsSession {
+            session.invalidateAndCancel()
+        }
     }
 
     public static func sha256Hex(of data: Data) -> String {
@@ -81,7 +118,20 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
         return isValidSHA256Hex(cleaned) ? cleaned.lowercased() : nil
     }
 
-    public static func extractSHA256(forAssetName assetName: String, fromChecksumText text: String) -> String? {
+    public static func isExactChecksumAsset(_ checksumAssetName: String, forArchive archiveName: String) -> Bool {
+        let lowerCandidate = checksumAssetName.lowercased()
+        let lowerArchive = archiveName.lowercased()
+        return lowerCandidate == "\(lowerArchive).sha256" || lowerCandidate == "\(lowerArchive).sha256sum"
+    }
+
+    /// Extracts the SHA256 hex digest for `assetName`.
+    /// Single-token hash lines (`parts.count == 1`) are ONLY accepted when `allowSingleTokenHash == true`,
+    /// which must only be set when the checksum file name exactly matches `<assetName>.sha256` / `.sha256sum`.
+    public static func extractSHA256(
+        forAssetName assetName: String,
+        fromChecksumText text: String,
+        allowSingleTokenHash: Bool = false
+    ) -> String? {
         let lines = text.split(whereSeparator: \.isNewline)
         for rawLine in lines {
             let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,9 +141,11 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             let hash = String(first).lowercased()
             guard isValidSHA256Hex(hash) else { continue }
 
-            // Single-hash .sha256 file (just the hash) or "<hash>  <filename>"
             if parts.count == 1 {
-                return hash
+                if allowSingleTokenHash {
+                    return hash
+                }
+                continue
             }
             let filePart = String(parts.last!).trimmingCharacters(in: CharacterSet(charactersIn: "*"))
             let baseName = (filePart as NSString).lastPathComponent
@@ -102,6 +154,32 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             }
         }
         return nil
+    }
+
+    /// Prioritizes exact `<archive>.sha256`/`.sha256sum` matches before multi-file checksum manifests,
+    /// returning `(assetName, allowSingleTokenHash)` pairs in priority order.
+    public static func prioritizedChecksumAssetNames(
+        allAssetNames: [String],
+        forArchive archiveName: String
+    ) -> [(name: String, allowSingleTokenHash: Bool)] {
+        var exact: [(String, Bool)] = []
+        var manifests: [(String, Bool)] = []
+
+        for name in allAssetNames {
+            if isExactChecksumAsset(name, forArchive: archiveName) {
+                exact.append((name, true))
+                continue
+            }
+            let lower = name.lowercased()
+            // Multi-file manifest names (checksums.txt, SHA256SUMS, etc.) — never single-asset .sha256 of another arch
+            if lower.contains("checksum") || lower.contains("sha256sums") || lower == "sha256.txt" {
+                manifests.append((name, false))
+            } else if lower.contains("sha256") && !lower.hasSuffix(".sha256") && !lower.hasSuffix(".sha256sum") {
+                manifests.append((name, false))
+            }
+        }
+
+        return exact + manifests
     }
 
     public static func isValidSHA256Hex(_ candidate: String) -> Bool {
@@ -131,22 +209,26 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             throw CoreReleaseFetchError.releaseAssetNotFound(archSuffix)
         }
 
-        // Resolve expected SHA256 from (1) GitHub API asset digest, (2) dedicated .sha256 asset, or (3) checksums file.
+        // Resolve expected SHA256 from (1) GitHub API asset digest, (2) exact <archive>.sha256/.sha256sum,
+        // or (3) multi-file checksums manifest requiring explicit filename match.
         var expectedSHA256 = Self.extractSHA256(forAssetName: archiveAsset.name, fromDigestField: archiveAsset.digest)
 
         if expectedSHA256 == nil {
-            let checksumCandidates = release.assets.filter { asset in
-                let lower = asset.name.lowercased()
-                return lower == "\(archiveAsset.name.lowercased()).sha256"
-                    || lower == "\(archiveAsset.name.lowercased()).sha256sum"
-                    || lower.contains("checksum")
-                    || lower.contains("sha256")
-            }
-            for candidate in checksumCandidates {
-                guard let url = URL(string: candidate.browserDownloadURL) else { continue }
+            let assetByName = Dictionary(uniqueKeysWithValues: release.assets.map { ($0.name, $0) })
+            let prioritized = Self.prioritizedChecksumAssetNames(
+                allAssetNames: release.assets.map(\.name),
+                forArchive: archiveAsset.name
+            )
+            for (candidateName, allowSingle) in prioritized {
+                guard let candidate = assetByName[candidateName],
+                      let url = URL(string: candidate.browserDownloadURL) else { continue }
                 if let textData = try? await downloadHTTPS(url: url, accept: nil),
                    let text = String(data: textData, encoding: .utf8),
-                   let parsed = Self.extractSHA256(forAssetName: archiveAsset.name, fromChecksumText: text) {
+                   let parsed = Self.extractSHA256(
+                       forAssetName: archiveAsset.name,
+                       fromChecksumText: text,
+                       allowSingleTokenHash: allowSingle
+                   ) {
                     expectedSHA256 = parsed
                     break
                 }
@@ -178,43 +260,86 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
         )
     }
 
+    /// Validates `tar -tvzf` verbose entries: only regular files (`-`) and directories (`d`) are allowed;
+    /// symlinks (`l`), hardlinks (`h`), device nodes (`b`/`c`), FIFOs (`p`), etc. are strictly rejected.
+    public static func validateTarVerboseListing(_ output: String) throws {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            guard let firstChar = line.first else { continue }
+            guard firstChar == "-" || firstChar == "d" else {
+                throw CoreReleaseFetchError.unsafeArchiveEntry("禁止的归档条目类型 '\(firstChar)': \(line)")
+            }
+            if line.contains(" -> ") || line.contains(" link to ") {
+                throw CoreReleaseFetchError.unsafeArchiveEntry("禁止的链接条目：\(line)")
+            }
+        }
+    }
+
     public static func verifyAndExtractTarGz(archiveURL: URL, into stagingDirectory: URL) throws -> URL {
-        // 1. Inspect archive entries first to block ZipSlip / path traversal.
+        // 1a. Verbose inspection via `tar -tvzf` to reject symlinks, hardlinks, device nodes, and FIFOs.
+        let verboseResult = try ProcessRunner.run(
+            executable: "/usr/bin/tar",
+            arguments: ["-tvzf", archiveURL.path],
+            workingDirectory: stagingDirectory
+        )
+        guard verboseResult.exitCode == 0 else {
+            throw CoreReleaseFetchError.extractionFailed("无法校验归档类型：\(verboseResult.truncatedCombinedOutput())")
+        }
+        try validateTarVerboseListing(verboseResult.combinedOutput)
+
+        // 1b. Path listing via `tar -tzf` to block ZipSlip / absolute paths / `..` traversal.
         let listResult = try ProcessRunner.run(
             executable: "/usr/bin/tar",
             arguments: ["-tzf", archiveURL.path],
             workingDirectory: stagingDirectory
         )
         guard listResult.exitCode == 0 else {
-            throw CoreReleaseFetchError.extractionFailed("无法校验归档目录：\(listResult.combinedOutput)")
+            throw CoreReleaseFetchError.extractionFailed("无法校验归档路径：\(listResult.truncatedCombinedOutput())")
         }
 
         for rawLine in listResult.stdout.split(whereSeparator: \.isNewline) {
             let entry = String(rawLine).trimmingCharacters(in: .whitespacesAndNewlines)
             if entry.isEmpty { continue }
-            if entry.hasPrefix("/") || entry.split(separator: "/").contains("..") {
+            if entry.hasPrefix("/") || entry.contains("\0") || entry.split(separator: "/").contains("..") {
                 throw CoreReleaseFetchError.unsafeArchiveEntry(entry)
             }
         }
 
-        // 2. Extract into isolated subdirectory.
+        // 2. Extract into isolated 0700 subdirectory stripping ownership, permissions, xattrs, ACLs, and flags.
         let extractDir = stagingDirectory.appendingPathComponent("extracted", isDirectory: true)
-        try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: extractDir.path)
 
         let extractResult = try ProcessRunner.run(
             executable: "/usr/bin/tar",
-            arguments: ["-xzf", archiveURL.path, "-C", extractDir.path],
+            arguments: [
+                "--no-same-owner",
+                "--no-same-permissions",
+                "--no-xattrs",
+                "--no-acls",
+                "--no-fflags",
+                "-xzf",
+                archiveURL.path,
+                "-C",
+                extractDir.path
+            ],
             workingDirectory: stagingDirectory
         )
         guard extractResult.exitCode == 0 else {
-            throw CoreReleaseFetchError.extractionFailed(extractResult.combinedOutput)
+            throw CoreReleaseFetchError.extractionFailed(extractResult.truncatedCombinedOutput())
         }
 
-        // 3. Locate the `sing-box` binary inside extracted folder.
-        let fm = FileManager.default
+        // 3. Locate the `sing-box` regular file inside `extractDir`, verifying no symlinks & canonical containment.
+        let canonicalExtractDir = extractDir.resolvingSymlinksInPath().standardizedFileURL
+        let extractPrefix = canonicalExtractDir.path.hasSuffix("/")
+            ? canonicalExtractDir.path
+            : canonicalExtractDir.path + "/"
+
         guard let enumerator = fm.enumerator(
             at: extractDir,
-            includingPropertiesForKeys: [.isRegularFileKey],
+            includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
             throw CoreReleaseFetchError.extractionFailed("无法遍历解压目录")
@@ -222,16 +347,22 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
 
         for case let fileURL as URL in enumerator {
             guard fileURL.lastPathComponent == "sing-box" else { continue }
-            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey])
-            if values?.isRegularFile == true {
-                let dest = stagingDirectory.appendingPathComponent("sing-box-staged")
-                if fm.fileExists(atPath: dest.path) {
-                    try fm.removeItem(at: dest)
-                }
-                try fm.copyItem(at: fileURL, to: dest)
-                try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
-                return dest
+            let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
+                throw CoreReleaseFetchError.unsafeArchiveEntry("解压出的 sing-box 不是普通文件或为符号链接")
             }
+            let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
+            guard canonicalFile.path.hasPrefix(extractPrefix) else {
+                throw CoreReleaseFetchError.unsafeArchiveEntry("解压路径逃逸出临时目录：\(canonicalFile.path)")
+            }
+
+            let dest = stagingDirectory.appendingPathComponent("sing-box-staged")
+            if fm.fileExists(atPath: dest.path) {
+                try fm.removeItem(at: dest)
+            }
+            try fm.copyItem(at: canonicalFile, to: dest)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dest.path)
+            return dest
         }
 
         throw CoreReleaseFetchError.extractionFailed("压缩包中未找到 sing-box 可执行文件")
@@ -252,6 +383,14 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw CoreReleaseFetchError.httpError(-1)
+        }
+        if (300...399).contains(http.statusCode),
+           let location = http.value(forHTTPHeaderField: "Location"),
+           !location.lowercased().hasPrefix("https://") {
+            throw CoreReleaseFetchError.insecureURL(location)
+        }
+        if let finalURL = http.url, finalURL.scheme?.lowercased() != "https" {
+            throw CoreReleaseFetchError.insecureURL(finalURL.absoluteString)
         }
         guard (200...299).contains(http.statusCode) else {
             throw CoreReleaseFetchError.httpError(http.statusCode)
@@ -288,15 +427,49 @@ struct ProcessRunOutput: Sendable {
     let stderr: String
 
     var combinedOutput: String {
-        let joined = [stdout, stderr]
+        [stdout, stderr]
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n")
-        return joined
+    }
+
+    /// Truncates combined output to `maxBytes` UTF-8 bytes so oversized subprocess logs never exceed the 64KB wire cap.
+    func truncatedCombinedOutput(maxBytes: Int = 6_144) -> String {
+        let full = combinedOutput
+        let utf8 = full.utf8
+        guard utf8.count > maxBytes else { return full }
+        var endIndex = full.startIndex
+        var count = 0
+        for idx in full.indices {
+            let charLen = String(full[idx]).utf8.count
+            if count + charLen > maxBytes { break }
+            count += charLen
+            endIndex = full.index(after: idx)
+        }
+        return String(full[..<endIndex]) + "…[truncated]"
+    }
+}
+
+/// Thread-safe data accumulator for concurrent pipe draining.
+private final class PipeBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = Data()
+
+    func set(_ data: Data) {
+        lock.lock()
+        storage = data
+        lock.unlock()
+    }
+
+    func get() -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
     }
 }
 
 enum ProcessRunner {
+    /// Runs a child process while draining stdout and stderr concurrently to avoid 64KB pipe deadlocks.
     static func run(
         executable: String,
         arguments: [String],
@@ -314,14 +487,31 @@ enum ProcessRunner {
         process.standardError = stderrPipe
 
         try process.run()
-        let stdoutData = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-        let stderrData = stderrPipe.fileHandleForReading.readDataToEndOfFile()
+
+        let stdoutBuf = PipeBuffer()
+        let stderrBuf = PipeBuffer()
+        let group = DispatchGroup()
+        let ioQueue = DispatchQueue.global(qos: .userInitiated)
+
+        group.enter()
+        ioQueue.async {
+            stdoutBuf.set(stdoutPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.enter()
+        ioQueue.async {
+            stderrBuf.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+            group.leave()
+        }
+
+        group.wait()
         process.waitUntilExit()
 
         return ProcessRunOutput(
             exitCode: process.terminationStatus,
-            stdout: String(data: stdoutData, encoding: .utf8) ?? "",
-            stderr: String(data: stderrData, encoding: .utf8) ?? ""
+            stdout: String(data: stdoutBuf.get(), encoding: .utf8) ?? "",
+            stderr: String(data: stderrBuf.get(), encoding: .utf8) ?? ""
         )
     }
 }
