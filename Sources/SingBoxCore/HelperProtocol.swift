@@ -4,9 +4,9 @@ public enum HelperConstants {
     /// Version of the privileged LaunchDaemon shipped inside this App build.
     /// Bump this whenever the helper binary / protocol changes (e.g. 0.4.0 added
     /// the `install-app-update` command; 0.4.2 added TUN-mode system-DNS
-    /// adoption/restore); the App compares the installed daemon's
+    /// adoption/restore; 0.4.3 fixed repeated self-update staging); the App compares the installed daemon's
     /// reported version against it to offer a one-click daemon upgrade.
-    public static let helperVersion = "0.4.2"
+    public static let helperVersion = "0.4.3"
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)

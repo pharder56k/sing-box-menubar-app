@@ -480,11 +480,11 @@ struct TunDNSManagerTests {
         let fresh = HelperStatusPayload(
             running: true, pid: 7, coreVersion: "1.14.8", backupVersion: nil,
             externalConflictPIDs: [], configPath: "/tmp/config.json", cacheDBModifiedAt: nil,
-            helperVersion: "0.4.2", takeoverMode: .tun, mixedInboundPort: 20122, tunDNSManaged: true
+            helperVersion: "0.4.3", takeoverMode: .tun, mixedInboundPort: 20122, tunDNSManaged: true
         )
         let encoded = try HelperWireCodec.encodeLine(fresh)
         let roundTripped = try HelperWireCodec.decodeLine(HelperStatusPayload.self, from: encoded)
         #expect(roundTripped.tunDNSManaged == true)
-        #expect(roundTripped.helperVersion == "0.4.2")
+        #expect(roundTripped.helperVersion == "0.4.3")
     }
 }
