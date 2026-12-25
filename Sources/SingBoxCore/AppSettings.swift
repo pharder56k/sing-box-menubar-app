@@ -85,6 +85,8 @@ public final class AppSettings: @unchecked Sendable {
         static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
         static let configSyncRepoPath = "configSyncRepoPath"
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
+        static let showQuotaBars = "showQuotaBars"
+        static let showSessionTraffic = "showSessionTraffic"
     }
 
     private let defaults: UserDefaults
@@ -260,5 +262,17 @@ public final class AppSettings: @unchecked Sendable {
     public var phase2DaemonAutostart: Bool {
         get { defaults.bool(forKey: Keys.phase2DaemonAutostart) }
         set { defaults.set(newValue, forKey: Keys.phase2DaemonAutostart) }
+    }
+
+    /// 主面板是否显示订阅流量配额进度条（缺省开启）。
+    public var showQuotaBars: Bool {
+        get { defaults.object(forKey: Keys.showQuotaBars) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showQuotaBars) }
+    }
+
+    /// 主面板是否显示本次会话流量条（缺省开启）。
+    public var showSessionTraffic: Bool {
+        get { defaults.object(forKey: Keys.showSessionTraffic) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.showSessionTraffic) }
     }
 }

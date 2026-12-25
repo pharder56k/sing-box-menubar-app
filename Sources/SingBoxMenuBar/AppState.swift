@@ -66,6 +66,8 @@ final class AppState {
     var proxyEnvTemplate: String
     var subscriptionURLString: String
     var subscriptionSources: [SubscriptionSourceConfig]
+    var showQuotaBars: Bool
+    var showSessionTraffic: Bool
     var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
     var configSyncRepoPath: String
     var phase2DaemonAutostart: Bool
@@ -169,6 +171,8 @@ final class AppState {
         self.proxyEnvTemplate = settings.proxyEnvTemplate
         self.subscriptionURLString = settings.subscriptionURLString
         self.subscriptionSources = settings.subscriptionSources
+        self.showQuotaBars = settings.showQuotaBars
+        self.showSessionTraffic = settings.showSessionTraffic
         self.subscriptionRefreshFrequency = settings.subscriptionRefreshFrequency
         self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
         self.configSyncRepoPath = settings.configSyncRepoPath
@@ -1433,6 +1437,16 @@ final class AppState {
         showUpdateBadge = enabled
         settings.showUpdateBadge = enabled
         onStatusBarNeedsUpdate?()
+    }
+
+    func updateShowQuotaBars(_ enabled: Bool) {
+        showQuotaBars = enabled
+        settings.showQuotaBars = enabled
+    }
+
+    func updateShowSessionTraffic(_ enabled: Bool) {
+        showSessionTraffic = enabled
+        settings.showSessionTraffic = enabled
     }
 
     func updateCheckFrequency(_ freq: UpdateCheckFrequency) {

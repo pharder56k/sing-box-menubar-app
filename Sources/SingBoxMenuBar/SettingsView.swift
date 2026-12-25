@@ -1257,6 +1257,35 @@ struct SettingsView: View {
                 }
             }
 
+            // 主面板显示开关:配额进度条 / 本次会话流量条(即时生效并持久化)
+            groupedSection(title: "主面板流量条显示") {
+                VStack(spacing: 0) {
+                    settingsToggleRow(
+                        title: "显示订阅流量配额进度条",
+                        subtitle: "在主面板显示已启用流量源的配额进度条",
+                        isOn: Binding(
+                            get: { appState.showQuotaBars },
+                            set: { appState.updateShowQuotaBars($0) }
+                        )
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    rowDivider
+
+                    settingsToggleRow(
+                        title: "显示本次会话流量条",
+                        subtitle: "在主面板显示本次会话的下载 / 上传流量，缺省回退展示",
+                        isOn: Binding(
+                            get: { appState.showSessionTraffic },
+                            set: { appState.updateShowSessionTraffic($0) }
+                        )
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                }
+            }
+
             // Card 2: Live Stacked Multi-Quota / Fallback Preview Card
             groupedSection(title: "主面板流量余量预览") {
                 subscriptionQuotaPreviewCard
@@ -1390,8 +1419,11 @@ struct SettingsView: View {
     @ViewBuilder
     private var subscriptionQuotaPreviewCard: some View {
         let validSnapshots = appState.availableQuotaSnapshots
+        // 预览必须与主面板一致:跟随「配额进度条 / 本次会话流量条」两个显示开关
+        let showsQuota = appState.showQuotaBars && !validSnapshots.isEmpty
+        let showsSession = appState.showSessionTraffic
 
-        if !validSnapshots.isEmpty {
+        if showsQuota {
             VStack(alignment: .leading, spacing: 10) {
                 ForEach(validSnapshots) { snapshot in
                     if let info = snapshot.quota {
@@ -1428,7 +1460,16 @@ struct SettingsView: View {
                         }
                     }
                 }
+                // 配额成功时同样追加会话流量展示,与主面板一致;不带回退文案,不再二选一
+                if showsSession {
+                    sessionTrafficPreviewBlock
+                }
             }
+        } else if !showsQuota && !showsSession && !appState.isFetchingSubscriptionQuota {
+            // 两个开关全关:主面板不显示任何流量条,预览给出明确空状态
+            Text("配额与本次会话流量条均已关闭，主面板不显示流量条。")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
         } else if appState.isFetchingSubscriptionQuota {
             HStack(spacing: 8) {
                 ProgressView()
@@ -1440,11 +1481,17 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         } else if !appState.hasEnabledSubscriptionSources {
-            fallbackSessionPreview(
-                statusIcon: "info.circle.fill",
-                statusColor: .secondary,
-                statusMessage: "当前未启用任何流量源，主面板诚实回退展示本次会话流量："
-            )
+            if showsSession {
+                fallbackSessionPreview(
+                    statusIcon: "info.circle.fill",
+                    statusColor: .secondary,
+                    statusMessage: "当前未启用任何流量源，主面板诚实回退展示本次会话流量："
+                )
+            } else {
+                Text("当前未启用任何流量源（本次会话流量条已关闭）。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
         } else {
             let reasonText: String = {
                 if case .failed(let msg) = appState.subscriptionQuotaState {
@@ -1455,12 +1502,60 @@ struct SettingsView: View {
                 }
                 return "尚未获取有效配额，点击上方「立即全部查询」刷新（当前回退展示本次会话流量）："
             }()
-            fallbackSessionPreview(
-                statusIcon: "exclamationmark.triangle.fill",
-                statusColor: .orange,
-                statusMessage: reasonText
-            )
+            if showsSession {
+                fallbackSessionPreview(
+                    statusIcon: "exclamationmark.triangle.fill",
+                    statusColor: .orange,
+                    statusMessage: reasonText
+                )
+            } else {
+                // 会话条已关闭时不再回退展示会话流量,仅说明原因
+                Text(reasonText.replacingOccurrences(of: "（主面板已回退展示本次会话流量）", with: "（本次会话流量条已关闭，主面板不显示流量条）").replacingOccurrences(of: "（当前回退展示本次会话流量）", with: "（本次会话流量条已关闭，主面板不显示流量条）"))
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
         }
+    }
+
+    private var sessionTrafficPreviewBlock: some View {
+        let downBytes = max(0, appState.downlinkTotalBytes)
+        let upBytes = max(0, appState.uplinkTotalBytes)
+        let total = Double(downBytes + upBytes)
+        let downRatio = total > 0 ? Double(downBytes) / total : 0.0
+
+        return VStack(spacing: 5) {
+            HStack {
+                Text("本次会话")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.08))
+                    if downBytes > 0 && upBytes > 0 {
+                        let available = max(0, geo.size.width - 1)
+                        let downWidth = min(max(4, available * downRatio), max(4, available - 4))
+                        let upWidth = max(4, available - downWidth)
+                        HStack(spacing: 1) {
+                            Capsule().fill(downloadAccent.opacity(0.85)).frame(width: downWidth)
+                            Capsule().fill(uploadAccent.opacity(0.85)).frame(width: upWidth)
+                        }
+                    } else if downBytes > 0 {
+                        Capsule().fill(downloadAccent.opacity(0.85)).frame(width: geo.size.width)
+                    } else if upBytes > 0 {
+                        Capsule().fill(uploadAccent.opacity(0.85)).frame(width: geo.size.width)
+                    }
+                }
+            }
+            .frame(height: 4.5)
+        }
+        .padding(10)
+        .background(Color.primary.opacity(isDark ? 0.035 : 0.03), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
     }
 
     private func fallbackSessionPreview(statusIcon: String, statusColor: Color, statusMessage: String) -> some View {
