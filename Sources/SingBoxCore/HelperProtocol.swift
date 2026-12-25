@@ -1,7 +1,27 @@
 import Foundation
 
 public enum HelperConstants {
-    public static let helperVersion = "0.3.0"
+    /// Version of the privileged LaunchDaemon shipped inside this App build.
+    /// Bump this whenever the helper binary / protocol changes (e.g. 0.4.0 added
+    /// the `install-app-update` command); the App compares the installed daemon's
+    /// reported version against it to offer a one-click daemon upgrade.
+    public static let helperVersion = "0.4.0"
+
+    /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
+    /// relative to the helper bundled in this App. An uninstalled helper (nil)
+    /// is not an upgrade candidate — it needs a fresh one-click install instead.
+    /// Comparison is semantic when both sides parse, with a plain inequality
+    /// fallback so an unparseable legacy version string still counts as outdated
+    /// rather than silently matching.
+    public static func helperNeedsUpgrade(installedVersion: String?) -> Bool {
+        guard let installedVersion else { return false }
+        let trimmed = installedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let installed = SemanticVersion(parsing: trimmed),
+           let current = SemanticVersion(parsing: helperVersion) {
+            return installed < current
+        }
+        return trimmed != helperVersion
+    }
     public static let defaultCoreDir = "/Library/Application Support/sing-box-menubar/core"
     public static let defaultSocketPath = "/var/run/com.harder.sing-box-helper.sock"
     public static let launchDaemonLabel = "com.harder.sing-box-daemon"
@@ -41,6 +61,7 @@ public enum HelperCommand: String, Codable, CaseIterable, Sendable {
     case refreshRuleset = "refresh-ruleset"
     case inspectRulesets = "inspect-rulesets"
     case setTakeoverMode = "set-takeover-mode"
+    case installAppUpdate = "install-app-update"
 }
 
 public enum HelperErrorCode: String, Codable, Sendable {
@@ -57,6 +78,8 @@ public enum HelperErrorCode: String, Codable, Sendable {
     case startupFailedRolledBack = "startup_failed_rolled_back"
     case noLoopbackProxyInbound = "no_loopback_proxy_inbound"
     case systemProxyFailed = "system_proxy_failed"
+    case stagedAppRejected = "staged_app_rejected"
+    case appUpdateFailed = "app_update_failed"
     case internalError = "internal_error"
 }
 
@@ -96,17 +119,35 @@ public struct HelperRequest: Codable, Equatable, Sendable {
     public let command: String
     public let targetVersion: String?
     public let mode: TakeoverMode?
+    public let stagedAppPath: String?
+    public let expectedVersion: String?
 
-    public init(command: HelperCommand, targetVersion: String? = nil, mode: TakeoverMode? = nil) {
+    public init(
+        command: HelperCommand,
+        targetVersion: String? = nil,
+        mode: TakeoverMode? = nil,
+        stagedAppPath: String? = nil,
+        expectedVersion: String? = nil
+    ) {
         self.command = command.rawValue
         self.targetVersion = targetVersion
         self.mode = mode
+        self.stagedAppPath = stagedAppPath
+        self.expectedVersion = expectedVersion
     }
 
-    public init(rawCommand: String, targetVersion: String? = nil, mode: TakeoverMode? = nil) {
+    public init(
+        rawCommand: String,
+        targetVersion: String? = nil,
+        mode: TakeoverMode? = nil,
+        stagedAppPath: String? = nil,
+        expectedVersion: String? = nil
+    ) {
         self.command = rawCommand
         self.targetVersion = targetVersion
         self.mode = mode
+        self.stagedAppPath = stagedAppPath
+        self.expectedVersion = expectedVersion
     }
 
     /// Strict semver-like version tag validator that rejects any path traversal or shell metacharacters.
@@ -138,6 +179,13 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         }
         if parsed == .setTakeoverMode && mode == nil {
             return .failure(.missingTakeoverMode)
+        }
+        if parsed == .installAppUpdate {
+            let trimmedPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedVersion = (expectedVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedPath.isEmpty || trimmedVersion.isEmpty || !Self.isValidVersionTag(trimmedVersion) {
+                return .failure(.invalidTargetVersion(trimmedVersion))
+            }
         }
         return .success(parsed)
     }
@@ -189,36 +237,64 @@ public struct HelperResponse: Codable, Equatable, Sendable {
     public let message: String?
     public let status: HelperStatusPayload?
     public let steps: [String]?
+    /// True when the update installed a new SingBoxHelper and scheduled a daemon restart.
+    public let helperRestarted: Bool?
+    /// True when the managed sing-box core was running before the update began (so the App can resume it).
+    public let wasCoreRunning: Bool?
 
     public init(
         ok: Bool,
         code: String? = nil,
         message: String? = nil,
         status: HelperStatusPayload? = nil,
-        steps: [String]? = nil
+        steps: [String]? = nil,
+        helperRestarted: Bool? = nil,
+        wasCoreRunning: Bool? = nil
     ) {
         self.ok = ok
         self.code = code
         self.message = message
         self.status = status
         self.steps = steps
+        self.helperRestarted = helperRestarted
+        self.wasCoreRunning = wasCoreRunning
     }
 
     public static func success(
         message: String? = nil,
         status: HelperStatusPayload? = nil,
-        steps: [String]? = nil
+        steps: [String]? = nil,
+        helperRestarted: Bool? = nil,
+        wasCoreRunning: Bool? = nil
     ) -> HelperResponse {
-        HelperResponse(ok: true, code: nil, message: message, status: status, steps: steps)
+        HelperResponse(
+            ok: true,
+            code: nil,
+            message: message,
+            status: status,
+            steps: steps,
+            helperRestarted: helperRestarted,
+            wasCoreRunning: wasCoreRunning
+        )
     }
 
     public static func failure(
         code: HelperErrorCode,
         message: String,
         status: HelperStatusPayload? = nil,
-        steps: [String]? = nil
+        steps: [String]? = nil,
+        helperRestarted: Bool? = nil,
+        wasCoreRunning: Bool? = nil
     ) -> HelperResponse {
-        HelperResponse(ok: false, code: code.rawValue, message: message, status: status, steps: steps)
+        HelperResponse(
+            ok: false,
+            code: code.rawValue,
+            message: message,
+            status: status,
+            steps: steps,
+            helperRestarted: helperRestarted,
+            wasCoreRunning: wasCoreRunning
+        )
     }
 }
 

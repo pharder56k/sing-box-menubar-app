@@ -145,4 +145,40 @@ public enum SetupCommandBuilder {
         let quotedScript = try appleScriptStringLiteral(shellCmd)
         return "do shell script \(quotedScript) with administrator privileges"
     }
+
+    // MARK: - In-place LaunchDaemon upgrade (no core/config changes)
+
+    /// Builds the shell command that reinstalls ONLY the bundled SingBoxHelper
+    /// via `install-daemon.sh --helper-bin ... --allowed-uid ...`.
+    /// Deliberately omits `--core-bin` (and any config preparation) so an
+    /// upgrade of an already-installed daemon never touches the managed
+    /// sing-box core binary or `config.json`.
+    public static func buildDaemonUpgradeShellCommand(
+        installScriptPath: String,
+        helperBinaryPath: String,
+        allowedUID: uid_t
+    ) throws -> String {
+        let installPath = try validateAbsolutePath(installScriptPath, label: "installScriptPath")
+        let helperBin = try validateAbsolutePath(helperBinaryPath, label: "helperBinaryPath")
+        let qInstall = try shellSingleQuote(installPath)
+        let qHelper = try shellSingleQuote(helperBin)
+        let qUID = try shellSingleQuote(String(allowedUID))
+        return "/bin/bash \(qInstall) --helper-bin \(qHelper) --allowed-uid \(qUID)"
+    }
+
+    /// AppleScript source for the daemon-upgrade shell command, wrapped in a
+    /// single `do shell script ... with administrator privileges` prompt.
+    public static func buildDaemonUpgradeAppleScriptSource(
+        installScriptPath: String,
+        helperBinaryPath: String,
+        allowedUID: uid_t
+    ) throws -> String {
+        let shellCmd = try buildDaemonUpgradeShellCommand(
+            installScriptPath: installScriptPath,
+            helperBinaryPath: helperBinaryPath,
+            allowedUID: allowedUID
+        )
+        let quotedScript = try appleScriptStringLiteral(shellCmd)
+        return "do shell script \(quotedScript) with administrator privileges"
+    }
 }

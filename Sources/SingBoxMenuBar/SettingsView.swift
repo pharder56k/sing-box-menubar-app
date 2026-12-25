@@ -24,6 +24,13 @@ struct SettingsView: View {
         appState.resolvedColorScheme == .dark
     }
 
+    private var appUpdateButtonTitle: String {
+        if appState.isAppUpdating {
+            return appState.appUpdateProgressText ?? "更新中…"
+        }
+        return "立即更新"
+    }
+
     private var windowSurfaceColor: Color {
         isDark
             ? Color(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 40.0 / 255.0) // #111928 Midnight Slate Navy
@@ -205,6 +212,38 @@ struct SettingsView: View {
 
                                 Spacer(minLength: 0)
                             }
+                        }
+
+                        if appState.helperNeedsUpgrade, let outdated = appState.outdatedHelperVersionLabel {
+                            HStack(alignment: .center, spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.orange)
+                                Text("守护服务 v\(outdated) 过旧，升级后才能自动安装应用更新。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(2)
+                                Spacer(minLength: 8)
+                                Button {
+                                    Task { await appState.upgradeHelperIfNeeded() }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if appState.isUpgradingHelper {
+                                            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                        }
+                                        Text(appState.isUpgradingHelper ? "正在升级守护服务…" : "升级守护服务（需一次管理员授权）")
+                                    }
+                                }
+                                .controlSize(.small)
+                                .disabled(appState.isUpgradingHelper || appState.isDaemonBusy || appState.isRunningSetupWizard)
+                            }
+                            .padding(9)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        } else if let helperFeedback = appState.helperUpgradeFeedback {
+                            inlineFeedbackRow(success: true, text: helperFeedback)
+                        } else if let helperErr = appState.helperUpgradeError {
+                            inlineFeedbackRow(success: false, text: helperErr)
                         }
 
                         if !appState.externalConflictPIDs.isEmpty {
@@ -847,6 +886,126 @@ struct SettingsView: View {
                             Text("安装本地守护服务后将启用 4 步安全更新（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+
+            // Card 1.5: App Self-Update
+            groupedSection(title: "应用更新") {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("当前版本：v\(appState.currentAppVersion)")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                if let latest = appState.latestAppUpdate {
+                                    Text("最新版本：\(latest.tagName)" + (appState.hasAppUpdate ? "（可更新）" : "（已是最新）"))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(appState.hasAppUpdate ? Color.accentColor : Color.secondary)
+                                    if let published = latest.publishedAt {
+                                        Text("发布时间：\(published.formatted(date: .abbreviated, time: .shortened))")
+                                            .font(.system(size: 10.5))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                } else {
+                                    Text(appState.appUpdateCheckState == .checking ? "最新版本：检查中…" : "最新版本：尚未检查")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            Button {
+                                Task { await appState.checkAppUpdate(force: true) }
+                            } label: {
+                                Text(appState.appUpdateCheckState == .checking ? "检查中…" : "检查更新")
+                            }
+                            .controlSize(.small)
+                            .disabled(appState.appUpdateCheckState == .checking)
+                        }
+
+                        if let latest = appState.latestAppUpdate, !latest.notes.isEmpty {
+                            let preview = draft.showAllAppNotes
+                                ? latest.notes
+                                : String(latest.notes.prefix(400))
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("更新说明")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                Text(preview)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if latest.notes.count > 400 {
+                                    Button(draft.showAllAppNotes ? "收起" : "展开全部更新说明") {
+                                        draft.showAllAppNotes.toggle()
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.system(size: 10.5))
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                    }
+                    .padding(14)
+
+                    rowDivider
+
+                    settingsToggleRow(
+                        title: "自动检查应用更新",
+                        subtitle: "启动后延迟约 5 秒静默检查一次，此后按核心更新频率节流（手动时仅手动）",
+                        isOn: Binding(
+                            get: { appState.appAutoCheckEnabled },
+                            set: { appState.updateAppAutoCheckEnabled($0) }
+                        )
+                    )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+
+                    rowDivider
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 8) {
+                            if appState.hasAppUpdate {
+                                Button {
+                                    Task { await appState.performAppUpdate() }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if appState.isAppUpdating {
+                                            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                        }
+                                        Text(appUpdateButtonTitle)
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(appState.isAppUpdating)
+                            }
+
+                            if let htmlURL = appState.latestAppUpdate?.htmlURL {
+                                Button("Release Notes ↗") {
+                                    NSWorkspace.shared.open(htmlURL)
+                                }
+                                .controlSize(.small)
+                            }
+                            Spacer(minLength: 0)
+                        }
+
+                        if appState.isAppUpdating, let progress = appState.appUpdateProgressText {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                Text(progress)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if let feedback = appState.appUpdateFeedback {
+                            inlineFeedbackRow(success: true, text: feedback)
+                        } else if let err = appState.appUpdateError {
+                            inlineFeedbackRow(success: false, text: err)
                         }
                     }
                     .padding(14)

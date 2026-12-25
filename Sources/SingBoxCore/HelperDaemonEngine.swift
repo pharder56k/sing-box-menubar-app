@@ -121,6 +121,32 @@ public enum CacheDBPathError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
+public enum StagedAppPathError: Error, LocalizedError, Equatable, Sendable {
+    case unsafePath(String)
+    case notDirectory(String)
+    case bundleInfoMissing(String)
+    case bundleIdentifierMismatch(String)
+    case bundleVersionMismatch(expected: String, actual: String)
+    case versionNotNewer(current: String, target: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsafePath(let detail):
+            return "暂存应用路径未通过安全边界校验（必须位于用户主目录下 Updates/Staged/ 内）：\(detail)"
+        case .notDirectory(let detail):
+            return "暂存应用路径不是目录或不存在：\(detail)"
+        case .bundleInfoMissing(let detail):
+            return "暂存应用 Info.plist 缺失或无效（\(detail)）"
+        case .bundleIdentifierMismatch(let actual):
+            return "暂存应用 Bundle ID 不符（期望 \(AppUpdateService.bundleIdentifier)，实际 \(actual)），已拒绝"
+        case .bundleVersionMismatch(let expected, let actual):
+            return "暂存应用版本不符（期望 \(expected)，实际 \(actual)），已拒绝"
+        case .versionNotNewer(let current, let target):
+            return "新版本未严格高于当前已安装版本（当前 \(current)，目标 \(target)），已拒绝"
+        }
+    }
+}
+
 /// Serialized lifecycle, update, rollback, and rule-set refresh coordinator for `SingBoxHelper`.
 public actor HelperDaemonEngine {
     public let config: HelperDaemonConfig
@@ -190,6 +216,11 @@ public actor HelperDaemonEngine {
                     )
                 }
                 return await setTakeoverMode(mode)
+            case .installAppUpdate:
+                return await installAppUpdate(
+                    stagedAppPath: request.stagedAppPath,
+                    expectedVersion: request.expectedVersion
+                )
             }
         }
     }
@@ -1014,6 +1045,457 @@ public actor HelperDaemonEngine {
                 steps: steps
             )
         }
+    }
+
+    // MARK: - App Self-Update (install-app-update)
+
+    public func installAppUpdate(stagedAppPath: String?, expectedVersion: String?) async -> HelperResponse {
+        let fm = FileManager.default
+        var steps: [String] = []
+
+        let trimmedPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedVersion = (expectedVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty, !trimmedVersion.isEmpty else {
+            return .failure(
+                code: .invalidArgument,
+                message: "install-app-update 缺少 stagedAppPath 或 expectedVersion",
+                status: currentStatus()
+            )
+        }
+
+        // 1. Resolve the allowed UID's home directory and validate the staged app location strictly.
+        let homeDir = Self.homeDirectory(forUID: config.allowedUID)
+        let stagedAppURL: URL
+        do {
+            stagedAppURL = try Self.validateStagedAppLocation(stagedAppPath: trimmedPath, homeDirectory: homeDir)
+        } catch {
+            return .failure(
+                code: .stagedAppRejected,
+                message: error.localizedDescription,
+                status: currentStatus()
+            )
+        }
+
+        // 2. Validate bundle identity + version equality + strictly-newer-than-installed (pure, testable).
+        let currentAppURL = URL(fileURLWithPath: "/Applications/SingBoxMenuBar.app", isDirectory: true)
+        do {
+            _ = try Self.validateStagedAppBundle(
+                stagedAppURL: stagedAppURL,
+                expectedVersion: trimmedVersion,
+                currentAppURL: currentAppURL
+            )
+        } catch {
+            return .failure(code: .stagedAppRejected, message: error.localizedDescription, status: currentStatus())
+        }
+
+        // 2b. Verify code signature.
+        let codesignCheck = try? ProcessRunner.run(
+            executable: "/usr/bin/codesign",
+            arguments: ["--verify", "--deep", "--strict", stagedAppURL.path]
+        )
+        guard codesignCheck?.exitCode == 0 else {
+            return .failure(
+                code: .stagedAppRejected,
+                message: "暂存应用代码签名校验失败：\(codesignCheck?.truncatedCombinedOutput() ?? "无法执行 codesign")",
+                status: currentStatus()
+            )
+        }
+
+        // 4. Determine whether the bundled helper differs from the installed one.
+        let newHelperURL = stagedAppURL.appendingPathComponent("Contents/MacOS/SingBoxHelper")
+        guard fm.isExecutableFile(atPath: newHelperURL.path) else {
+            return .failure(
+                code: .stagedAppRejected,
+                message: "暂存应用缺少可执行 SingBoxHelper",
+                status: currentStatus()
+            )
+        }
+        let installedHelperURL = URL(fileURLWithPath: HelperConstants.installedHelperPath)
+        let helperChanged: Bool
+        if let newHelperHash = sha256OfFile(at: newHelperURL) {
+            helperChanged = sha256OfFile(at: installedHelperURL) != newHelperHash
+        } else {
+            helperChanged = true
+        }
+
+        // 5. Stop the managed core before replacing the app: the new app relaunches and
+        //    the helper may restart (orphaning the child), and the App may be replaced
+        //    underneath a running core. wasCoreRunning lets the new App resume it.
+        let wasCoreRunning = runningManagedPID() != nil
+        if wasCoreRunning {
+            await terminateManagedChild()
+            try? systemProxyManager.disableAll()
+            guard runningManagedPID() == nil else {
+                return .failure(
+                    code: .appUpdateFailed,
+                    message: "停止核心失败，已中止应用更新",
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: wasCoreRunning
+                )
+            }
+            steps.append("core_stopped_for_app_update")
+        }
+
+        // 6. Backup current app (keep exactly 1 previous copy).
+        let appBackupsDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)
+        let backupAppURL = appBackupsDir.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        var didBackupApp = false
+        do {
+            try fm.createDirectory(at: appBackupsDir, withIntermediateDirectories: true)
+            if geteuid() == 0 {
+                _ = Darwin.chown(appBackupsDir.path, 0, 0)
+            }
+            _ = Darwin.chmod(appBackupsDir.path, 0o700)
+            if fm.fileExists(atPath: currentAppURL.path) {
+                if fm.fileExists(atPath: backupAppURL.path) {
+                    try fm.removeItem(at: backupAppURL)
+                }
+                try dittoCopyRootOwned(from: currentAppURL, to: backupAppURL)
+                didBackupApp = true
+                steps.append("app_backed_up")
+            }
+        } catch {
+            return .failure(
+                code: .appUpdateFailed,
+                message: "备份当前应用失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: wasCoreRunning
+            )
+        }
+
+        // 7. Stage new app into /Applications/.SingBoxMenuBar.app.staging (root:wheel 0755, xattr cleared).
+        let stagingAppURL = URL(fileURLWithPath: "/Applications/.SingBoxMenuBar.app.staging", isDirectory: true)
+        do {
+            if fm.fileExists(atPath: stagingAppURL.path) {
+                try fm.removeItem(at: stagingAppURL)
+            }
+            try dittoCopyRootOwned(from: stagedAppURL, to: stagingAppURL)
+        } catch {
+            if didBackupApp {
+                _ = try? restoreAppFromBackup(backupAppURL, to: currentAppURL)
+            }
+            return .failure(
+                code: .appUpdateFailed,
+                message: "暂存新应用到 /Applications 失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: wasCoreRunning
+            )
+        }
+
+        // 8. Atomically swap the new app into place; rollback from backup on failure.
+        do {
+            try atomicSwapApp(newAppURL: stagingAppURL, currentAppURL: currentAppURL)
+            steps.append("app_swapped")
+        } catch {
+            if didBackupApp {
+                _ = try? restoreAppFromBackup(backupAppURL, to: currentAppURL)
+            }
+            return .failure(
+                code: .appUpdateFailed,
+                message: "原子替换应用失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: wasCoreRunning
+            )
+        }
+
+        // 9. Replace the helper binary only when it changed; back up the old helper first.
+        var helperBackupURL: URL?
+        if helperChanged {
+            do {
+                let backupHelperURL = installedHelperURL.deletingLastPathComponent()
+                    .appendingPathComponent("SingBoxHelper.previous")
+                if fm.fileExists(atPath: installedHelperURL.path) {
+                    if fm.fileExists(atPath: backupHelperURL.path) {
+                        try fm.removeItem(at: backupHelperURL)
+                    }
+                    try dittoCopyRootOwned(from: installedHelperURL, to: backupHelperURL)
+                    helperBackupURL = backupHelperURL
+                }
+                try installHelperBinary(from: newHelperURL)
+                steps.append("helper_installed")
+            } catch {
+                if didBackupApp {
+                    _ = try? restoreAppFromBackup(backupAppURL, to: currentAppURL)
+                }
+                if let helperBackupURL, fm.fileExists(atPath: helperBackupURL.path) {
+                    _ = try? installHelperBinary(from: helperBackupURL)
+                }
+                return .failure(
+                    code: .appUpdateFailed,
+                    message: "安装新守护服务失败：\(error.localizedDescription)",
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: wasCoreRunning
+                )
+            }
+        }
+
+        // 10. Schedule a delayed daemon restart AFTER the response is written (never block the reply).
+        if helperChanged {
+            scheduleDelayedDaemonRestart()
+            steps.append("daemon_restart_scheduled")
+        }
+
+        return .success(
+            message: helperChanged
+                ? "应用已更新，守护服务将自动重启"
+                : "应用已更新（守护服务无变化）",
+            status: currentStatus(),
+            steps: steps,
+            helperRestarted: helperChanged,
+            wasCoreRunning: wasCoreRunning
+        )
+    }
+
+    // MARK: - App Update Pure Validation Helpers (unit-testable)
+
+    public static func homeDirectory(forUID uid: uid_t) -> String {
+        var pwd = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        let bufSize = 4096
+        let buf = UnsafeMutablePointer<Int8>.allocate(capacity: bufSize)
+        defer { buf.deallocate() }
+        if Darwin.getpwuid_r(uid, &pwd, buf, bufSize, &result) == 0, let result {
+            return String(cString: result.pointee.pw_dir)
+        }
+        return NSHomeDirectory()
+    }
+
+    public static func validateStagedAppLocation(stagedAppPath: String, homeDirectory: String) throws -> URL {
+        let fm = FileManager.default
+        let trimmed = stagedAppPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw StagedAppPathError.unsafePath("空路径")
+        }
+        if trimmed.contains("\0") || trimmed.split(separator: "/").contains("..") {
+            throw StagedAppPathError.unsafePath(trimmed)
+        }
+
+        let stagedRoot = URL(fileURLWithPath: homeDirectory, isDirectory: true)
+            .appendingPathComponent("Library/Application Support/SingBoxMenuBar/Updates/Staged", isDirectory: true)
+        let canonicalRoot = stagedRoot.resolvingSymlinksInPath().standardizedFileURL
+        let rootPrefix = canonicalRoot.path.hasSuffix("/") ? canonicalRoot.path : canonicalRoot.path + "/"
+
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: trimmed, isDirectory: &isDir), isDir.boolValue else {
+            throw StagedAppPathError.notDirectory(trimmed)
+        }
+        let canonicalTarget = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL
+        guard canonicalTarget.path.hasPrefix(rootPrefix), canonicalTarget.path != canonicalRoot.path else {
+            throw StagedAppPathError.unsafePath(trimmed)
+        }
+        guard canonicalTarget.lastPathComponent == "SingBoxMenuBar.app" else {
+            throw StagedAppPathError.unsafePath("非 SingBoxMenuBar.app：\(canonicalTarget.lastPathComponent)")
+        }
+        return canonicalTarget
+    }
+
+    public static func bundleInfo(atAppURL appURL: URL) throws -> (identifier: String, shortVersion: String, buildVersion: String) {
+        guard let bundle = Bundle(path: appURL.path) else {
+            throw StagedAppPathError.bundleInfoMissing(appURL.path)
+        }
+        let dict = bundle.infoDictionary ?? [:]
+        guard let identifier = dict["CFBundleIdentifier"] as? String, !identifier.isEmpty else {
+            throw StagedAppPathError.bundleInfoMissing("CFBundleIdentifier")
+        }
+        let shortVersion = dict["CFBundleShortVersionString"] as? String ?? ""
+        let buildVersion = dict["CFBundleVersion"] as? String ?? ""
+        return (identifier, shortVersion, buildVersion)
+    }
+
+    /// Pure validation of a staged app bundle: bundle id must match the app, short version must equal
+    /// `expectedVersion`, and it must be strictly newer than `currentAppURL` when one is installed.
+    public static func validateStagedAppBundle(
+        stagedAppURL: URL,
+        expectedVersion: String,
+        currentAppURL: URL?
+    ) throws -> (identifier: String, shortVersion: String, buildVersion: String) {
+        let info = try bundleInfo(atAppURL: stagedAppURL)
+        guard info.identifier == AppUpdateService.bundleIdentifier else {
+            throw StagedAppPathError.bundleIdentifierMismatch(info.identifier)
+        }
+        guard info.shortVersion == expectedVersion else {
+            throw StagedAppPathError.bundleVersionMismatch(expected: expectedVersion, actual: info.shortVersion)
+        }
+        if let currentAppURL,
+           FileManager.default.fileExists(atPath: currentAppURL.path),
+           let currentInfo = try? bundleInfo(atAppURL: currentAppURL) {
+            guard isStrictlyNewerVersion(
+                info.shortVersion,
+                newBuildVersion: info.buildVersion,
+                than: currentInfo.shortVersion,
+                currentBuildVersion: currentInfo.buildVersion
+            ) else {
+                throw StagedAppPathError.versionNotNewer(current: currentInfo.shortVersion, target: info.shortVersion)
+            }
+        }
+        return info
+    }
+
+    public static func isStrictlyNewerVersion(
+        _ newShortVersion: String,
+        newBuildVersion: String,
+        than currentShortVersion: String,
+        currentBuildVersion: String
+    ) -> Bool {
+        if let newSem = SemanticVersion(parsing: newShortVersion),
+           let currentSem = SemanticVersion(parsing: currentShortVersion) {
+            return newSem > currentSem
+        }
+        let newBuild = Int(newBuildVersion) ?? 0
+        let currentBuild = Int(currentBuildVersion) ?? 0
+        return newBuild > currentBuild
+    }
+
+    // MARK: - App Update Filesystem Internals
+
+    private func sha256OfFile(at url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return GitHubCoreReleaseFetcher.sha256Hex(of: data)
+    }
+
+    private func dittoCopyRootOwned(from source: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        let ditto = try ProcessRunner.run(executable: "/usr/bin/ditto", arguments: [source.path, destination.path])
+        guard ditto.exitCode == 0 else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(ditto.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "ditto 失败：\(ditto.truncatedCombinedOutput())"]
+            )
+        }
+        if geteuid() == 0 {
+            let chown = try ProcessRunner.run(executable: "/usr/sbin/chown", arguments: ["-R", "root:wheel", destination.path])
+            guard chown.exitCode == 0 else {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(chown.exitCode),
+                    userInfo: [NSLocalizedDescriptionKey: "chown 失败：\(chown.truncatedCombinedOutput())"]
+                )
+            }
+        }
+        _ = try? ProcessRunner.run(executable: "/usr/bin/xattr", arguments: ["-cr", destination.path])
+        if Darwin.chmod(destination.path, 0o755) != 0 {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+        let binariesDir = destination.appendingPathComponent("Contents/MacOS", isDirectory: true)
+        if let items = try? fm.contentsOfDirectory(at: binariesDir, includingPropertiesForKeys: nil) {
+            for item in items {
+                _ = Darwin.chmod(item.path, 0o755)
+            }
+        }
+    }
+
+    private func installHelperBinary(from source: URL) throws {
+        let fm = FileManager.default
+        let destURL = URL(fileURLWithPath: HelperConstants.installedHelperPath)
+        let parent = destURL.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let tempURL = parent.appendingPathComponent(".SingBoxHelper.new.\(UUID().uuidString)")
+        if fm.fileExists(atPath: tempURL.path) { try fm.removeItem(at: tempURL) }
+
+        let ditto = try ProcessRunner.run(executable: "/usr/bin/ditto", arguments: [source.path, tempURL.path])
+        guard ditto.exitCode == 0 else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(ditto.exitCode),
+                userInfo: [NSLocalizedDescriptionKey: "ditto 失败：\(ditto.truncatedCombinedOutput())"]
+            )
+        }
+        if geteuid() == 0 {
+            let chown = try ProcessRunner.run(executable: "/usr/sbin/chown", arguments: ["root:wheel", tempURL.path])
+            guard chown.exitCode == 0 else {
+                try? fm.removeItem(at: tempURL)
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(chown.exitCode),
+                    userInfo: [NSLocalizedDescriptionKey: "chown 失败：\(chown.truncatedCombinedOutput())"]
+                )
+            }
+        }
+        _ = try? ProcessRunner.run(executable: "/usr/bin/xattr", arguments: ["-cr", tempURL.path])
+        if Darwin.chmod(tempURL.path, 0o755) != 0 {
+            try? fm.removeItem(at: tempURL)
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+        let renameResult = Darwin.rename(tempURL.path, destURL.path)
+        if renameResult != 0 {
+            try? fm.removeItem(at: tempURL)
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "原子替换守护失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+    }
+
+    private func restoreAppFromBackup(_ backup: URL, to destination: URL) throws {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        try dittoCopyRootOwned(from: backup, to: destination)
+    }
+
+    private func atomicSwapApp(newAppURL: URL, currentAppURL: URL) throws {
+        let fm = FileManager.default
+        let parentDir = currentAppURL.deletingLastPathComponent()
+        let newPath = newAppURL.path
+        let currentPath = currentAppURL.path
+
+        if fm.fileExists(atPath: currentPath) {
+            let oldPath = parentDir.appendingPathComponent(".SingBoxMenuBar.app.old.\(UUID().uuidString)").path
+            guard Darwin.rename(currentPath, oldPath) == 0 else {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "移出当前应用失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+            guard Darwin.rename(newPath, currentPath) == 0 else {
+                _ = Darwin.rename(oldPath, currentPath)
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "替换应用失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+            try? fm.removeItem(atPath: oldPath)
+        } else {
+            guard Darwin.rename(newPath, currentPath) == 0 else {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "安装应用失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+        }
+    }
+
+    private func scheduleDelayedDaemonRestart() {
+        let script = "sleep 0.5; /bin/launchctl kickstart -k system/\(HelperConstants.launchDaemonLabel)"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        try? process.run()
     }
 
     // MARK: - Shutdown Hook

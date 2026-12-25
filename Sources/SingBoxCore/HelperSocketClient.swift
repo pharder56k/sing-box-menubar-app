@@ -93,6 +93,19 @@ public extension HelperManaging {
         return try unwrapStatus(from: response)
     }
 
+    func installAppUpdate(stagedAppPath: String, expectedVersion: String) async throws -> HelperResponse {
+        let response = try await send(
+            HelperRequest(
+                command: .installAppUpdate,
+                stagedAppPath: stagedAppPath,
+                expectedVersion: expectedVersion
+            ),
+            timeout: 120
+        )
+        try validateResponseOK(response)
+        return response
+    }
+
     private func validateResponseOK(_ response: HelperResponse) throws {
         guard response.ok else {
             if response.code == HelperErrorCode.externalConflict.rawValue {

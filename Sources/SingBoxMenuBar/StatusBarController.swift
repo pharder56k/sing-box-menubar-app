@@ -177,6 +177,22 @@ final class StatusBarController: NSObject {
             menu.addItem(checkItem)
         }
 
+        // 3b. App self-update entry
+        if appState.hasAppUpdate, let appLatest = appState.latestAppUpdate {
+            menu.addItem(.separator())
+            let appHeader = NSMenuItem(title: "应用更新", action: nil, keyEquivalent: "")
+            appHeader.isEnabled = false
+            menu.addItem(appHeader)
+
+            let appItem = NSMenuItem(
+                title: "发现新版本 \(appLatest.tagName) · 更新应用…",
+                action: #selector(menuOpenAppUpdate),
+                keyEquivalent: ""
+            )
+            appItem.target = self
+            menu.addItem(appItem)
+        }
+
         // 4. Routing Mode submenu
         let modeParent = NSMenuItem(title: "路由模式（\(localizedModeName(appState.currentClashMode))）", action: nil, keyEquivalent: "")
         let modeSubmenu = NSMenu()
@@ -269,6 +285,11 @@ final class StatusBarController: NSObject {
 
     @objc private func menuOpenReleaseNotes() {
         appState.openLatestReleaseNotes()
+    }
+
+    @objc private func menuOpenAppUpdate() {
+        panelController.close()
+        settingsController.showCoreAndUpdates()
     }
 
     @objc private func menuSelectMode(_ sender: NSMenuItem) {

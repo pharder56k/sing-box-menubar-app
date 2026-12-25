@@ -87,6 +87,9 @@ public final class AppSettings: @unchecked Sendable {
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
+        static let appAutoCheckEnabled = "appAutoCheckEnabled"
+        static let lastAppUpdateCheckTimestamp = "lastAppUpdateCheckTimestamp"
+        static let pendingResumeCoreAfterUpdate = "pendingResumeCoreAfterUpdate"
     }
 
     private let defaults: UserDefaults
@@ -274,5 +277,41 @@ public final class AppSettings: @unchecked Sendable {
     public var showSessionTraffic: Bool {
         get { defaults.object(forKey: Keys.showSessionTraffic) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.showSessionTraffic) }
+    }
+
+    /// 是否自动检查应用自身新版本（缺省开启）。
+    public var appAutoCheckEnabled: Bool {
+        get { defaults.object(forKey: Keys.appAutoCheckEnabled) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.appAutoCheckEnabled) }
+    }
+
+    /// 最近一次应用更新检查时间戳。
+    public var lastAppUpdateCheckDate: Date? {
+        get {
+            let ts = defaults.double(forKey: Keys.lastAppUpdateCheckTimestamp)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue.timeIntervalSince1970, forKey: Keys.lastAppUpdateCheckTimestamp)
+            } else {
+                defaults.removeObject(forKey: Keys.lastAppUpdateCheckTimestamp)
+            }
+        }
+    }
+
+    /// 应用更新完成后是否需要在重启后自动恢复核心（非敏感标记，仅布尔值）。
+    public var pendingResumeCoreAfterUpdate: Bool? {
+        get {
+            guard defaults.object(forKey: Keys.pendingResumeCoreAfterUpdate) != nil else { return nil }
+            return defaults.bool(forKey: Keys.pendingResumeCoreAfterUpdate)
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: Keys.pendingResumeCoreAfterUpdate)
+            } else {
+                defaults.removeObject(forKey: Keys.pendingResumeCoreAfterUpdate)
+            }
+        }
     }
 }

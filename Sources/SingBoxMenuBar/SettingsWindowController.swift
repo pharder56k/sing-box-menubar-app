@@ -68,6 +68,7 @@ final class SettingsDraftModel {
     var draftConfigPath: String = ""
     var draftSyncRepoPath: String = ""
     var showAllRuleSets: Bool = false
+    var showAllAppNotes: Bool = false
 
     // Subscription tab drafts & feedback
     var draftNewSourceName: String = ""
@@ -94,6 +95,7 @@ final class SettingsDraftModel {
         draftNewSourceURL = ""
         subTokenFeedback = nil
         quotaFeedback = nil
+        showAllAppNotes = false
     }
 }
 
@@ -131,6 +133,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+    }
+
+    func showCoreAndUpdates() {
+        draft.selectedTab = .core
+        show()
     }
 
     func applyAppearance(_ mode: AppearanceMode) {

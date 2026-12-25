@@ -1,0 +1,321 @@
+import Foundation
+import Testing
+@testable import SingBoxCore
+
+@Suite("AppUpdateService Pure Logic")
+struct AppUpdateTests {
+
+    // MARK: - SemVer comparison boundaries
+
+    @Test("SemVer: strict 3-component comparison with v prefix")
+    func semverStrictComparison() throws {
+        #expect(try AppUpdateService.isNewer(latestVersion: "v1.2.4", than: "1.2.3"))
+        #expect(try AppUpdateService.isNewer(latestVersion: "1.3.0", than: "v1.2.9"))
+        #expect(try AppUpdateService.isNewer(latestVersion: "2.0.0", than: "1.99.99"))
+        #expect(!(try AppUpdateService.isNewer(latestVersion: "1.2.3", than: "1.2.3")))
+        #expect(!(try AppUpdateService.isNewer(latestVersion: "v1.2.3", than: "1.2.3")))
+        #expect(!(try AppUpdateService.isNewer(latestVersion: "1.2.2", than: "1.2.3")))
+        // Prerelease sorts below stable, as in SemanticVersion ordering.
+        #expect(!(try AppUpdateService.isNewer(latestVersion: "1.3.0-beta.1", than: "1.3.0")))
+        #expect(try AppUpdateService.isNewer(latestVersion: "1.3.0", than: "1.3.0-beta.1"))
+    }
+
+    @Test("SemVer: invalid versions are rejected with invalidVersion")
+    func semverInvalidRejected() {
+        for raw in ["1.2", "1.2.3.4", "a.b.c", "", "v", "1..3", "-1.2.3", "latest"] {
+            #expect(throws: AppUpdateError.self) {
+                _ = try AppUpdateService.parseVersion(raw)
+            }
+        }
+        // Negative component is rejected because Int("-1") splits on '-' as prerelease.
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.isNewer(latestVersion: "bogus-tag", than: "1.0.0")
+        }
+    }
+
+    // MARK: - GitHub release JSON parsing
+
+    private func releaseJSON(draft: Bool = false, prerelease: Bool = false, tag: String = "v0.5.0") -> Data {
+        let json = """
+        {
+          "tag_name": "\(tag)",
+          "name": "SingBoxMenuBar \(tag)",
+          "body": "- 新功能 A\\n- 修复 B",
+          "html_url": "https://github.com/pharder56k/sing-box-menubar-app/releases/tag/\(tag)",
+          "published_at": "2026-07-01T12:00:00Z",
+          "draft": \(draft),
+          "prerelease": \(prerelease),
+          "assets": [
+            { "name": "SingBoxMenuBar-0.5.0.dmg", "browser_download_url": "https://github.com/pharder56k/sing-box-menubar-app/releases/download/\(tag)/SingBoxMenuBar-0.5.0.dmg", "size": 1234567, "digest": "sha256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" },
+            { "name": "SingBoxMenuBar-0.5.0.dmg.sha256", "browser_download_url": "https://github.com/pharder56k/sing-box-menubar-app/releases/download/\(tag)/SingBoxMenuBar-0.5.0.dmg.sha256", "size": 90 }
+          ]
+        }
+        """
+        return Data(json.utf8)
+    }
+
+    @Test("Release JSON: parses stable release, selects dmg + sha256 assets, normalizes digest")
+    func releaseJSONParsing() throws {
+        let payload = try AppUpdateService.decodeReleasePayload(from: releaseJSON())
+        #expect(payload.tagName == "v0.5.0")
+        #expect(payload.dmgAssetName == "SingBoxMenuBar-0.5.0.dmg")
+        #expect(payload.dmgSizeBytes == 1234567)
+        #expect(payload.dmgDigestSHA256 == String(repeating: "a", count: 64))
+        #expect(payload.sha256AssetURL?.absoluteString.hasSuffix(".dmg.sha256") == true)
+        #expect(payload.publishedAt != nil)
+
+        let info = try AppUpdateService.makeAppUpdateInfo(from: payload)
+        #expect(info.version == "0.5.0")
+        #expect(info.tagName == "v0.5.0")
+        #expect(info.title == "SingBoxMenuBar v0.5.0")
+    }
+
+    @Test("Release JSON: draft and prerelease are ignored")
+    func releaseJSONDraftPrereleaseIgnored() {
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.decodeReleasePayload(from: releaseJSON(draft: true))
+        }
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.decodeReleasePayload(from: releaseJSON(prerelease: true))
+        }
+    }
+
+    @Test("Release JSON: invalid tag_name and missing dmg asset are rejected")
+    func releaseJSONInvalidTagAndMissingAsset() {
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.decodeReleasePayload(from: releaseJSON(tag: "not-a-version"))
+        }
+        let noDMG = Data("""
+        {"tag_name":"v0.5.0","name":"x","body":"","html_url":"https://example.com","published_at":null,"draft":false,"prerelease":false,"assets":[]}
+        """.utf8)
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.decodeReleasePayload(from: noDMG)
+        }
+    }
+
+    // MARK: - SHA256 text parsing & computation
+
+    @Test("SHA256 text: '<hex>  filename' and bare hex both parse; wrong filename rejected")
+    func sha256TextParsing() throws {
+        let hex = String(repeating: "ab", count: 32) // 64 hex chars
+        #expect(try AppUpdateService.extractSHA256(
+            fromChecksumText: "\(hex)  SingBoxMenuBar-0.5.0.dmg\n",
+            dmgAssetName: "SingBoxMenuBar-0.5.0.dmg"
+        ) == hex)
+        #expect(try AppUpdateService.extractSHA256(
+            fromChecksumText: "\(hex)\n",
+            dmgAssetName: "SingBoxMenuBar-0.5.0.dmg"
+        ) == hex)
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.extractSHA256(
+                fromChecksumText: "\(hex)  Other.dmg\n",
+                dmgAssetName: "SingBoxMenuBar-0.5.0.dmg"
+            )
+        }
+        #expect(throws: AppUpdateError.self) {
+            _ = try AppUpdateService.extractSHA256(
+                fromChecksumText: "not-a-hash  SingBoxMenuBar-0.5.0.dmg\n",
+                dmgAssetName: "SingBoxMenuBar-0.5.0.dmg"
+            )
+        }
+    }
+
+    @Test("SHA256 computation matches known vector and detects mismatch")
+    func sha256Computation() {
+        // SHA256("") known vector.
+        #expect(AppUpdateService.sha256Hex(of: Data())
+            == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        let data = Data("hello".utf8)
+        let hex = AppUpdateService.sha256Hex(of: data)
+        #expect(hex.count == 64)
+        #expect(hex != AppUpdateService.sha256Hex(of: Data("hellp".utf8)))
+        #expect(hex.caseInsensitiveCompare(hex.uppercased()) == .orderedSame)
+    }
+
+    // MARK: - Helper staged-app validation (pure / temp-dir DI)
+
+    private func makeAppBundle(
+        in tempRoot: URL,
+        bundleID: String,
+        shortVersion: String,
+        buildVersion: String = "10",
+        name: String = "SingBoxMenuBar.app"
+    ) throws -> URL {
+        let appURL = tempRoot.appendingPathComponent("Staged/\(name)", isDirectory: true)
+        let contentsDir = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundleShortVersionString": shortVersion,
+            "CFBundleVersion": buildVersion,
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: contentsDir.appendingPathComponent("Info.plist"))
+        return appURL
+    }
+
+    @Test("Helper validation: accepts new bundle id/version, rejects id mismatch, wrong version, not-newer")
+    func helperStagedBundleValidation() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-appupdate-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+
+        let good = try makeAppBundle(
+            in: tempRoot,
+            bundleID: "com.harder.sing-box-menubar",
+            shortVersion: "0.5.0"
+        )
+        let current = try makeAppBundle(
+            in: tempRoot,
+            bundleID: "com.harder.sing-box-menubar",
+            shortVersion: "0.4.0",
+            name: "Current.app"
+        )
+
+        // Happy path: newer than installed current.
+        let info = try HelperDaemonEngine.validateStagedAppBundle(
+            stagedAppURL: good, expectedVersion: "0.5.0", currentAppURL: current
+        )
+        #expect(info.shortVersion == "0.5.0")
+        #expect(info.identifier == "com.harder.sing-box-menubar")
+
+        // Bundle ID mismatch.
+        let wrongID = try makeAppBundle(
+            in: tempRoot, bundleID: "com.evil.app", shortVersion: "0.5.0", name: "WrongID.app"
+        )
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: wrongID, expectedVersion: "0.5.0", currentAppURL: current
+            )
+        }
+
+        // Expected-version mismatch (payload not what staging claimed).
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: good, expectedVersion: "9.9.9", currentAppURL: current
+            )
+        }
+
+        // Not strictly newer than installed (downgrade / same version installs rejected).
+        let same = try makeAppBundle(
+            in: tempRoot, bundleID: "com.harder.sing-box-menubar", shortVersion: "0.4.0", name: "Same.app"
+        )
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: same, expectedVersion: "0.4.0", currentAppURL: current
+            )
+        }
+        let older = try makeAppBundle(
+            in: tempRoot, bundleID: "com.harder.sing-box-menubar", shortVersion: "0.3.0", name: "Older.app"
+        )
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: older, expectedVersion: "0.3.0", currentAppURL: current
+            )
+        }
+    }
+
+    @Test("Helper validation: path escape outside Updates/Staged is rejected")
+    func helperStagedPathEscapeRejected() throws {
+        let home = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sb-appupdate-home-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+
+        // Legit staged app inside ~/Library/Application Support/SingBoxMenuBar/Updates/Staged/
+        let legit = try makeAppBundle(
+            in: home.appendingPathComponent("Library/Application Support/SingBoxMenuBar/Updates", isDirectory: true),
+            bundleID: "com.harder.sing-box-menubar",
+            shortVersion: "0.5.0"
+        )
+        let resolved = try HelperDaemonEngine.validateStagedAppLocation(
+            stagedAppPath: legit.path, homeDirectory: home.path
+        )
+        #expect(resolved.lastPathComponent == "SingBoxMenuBar.app")
+
+        // Outside the Staged root entirely.
+        let outside = home.appendingPathComponent("Downloads/SingBoxMenuBar.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppLocation(
+                stagedAppPath: outside.path, homeDirectory: home.path
+            )
+        }
+
+        // '..' traversal segment.
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppLocation(
+                stagedAppPath: legit.path + "/../../Downloads/SingBoxMenuBar.app",
+                homeDirectory: home.path
+            )
+        }
+
+        // Wrong bundle name inside Staged root.
+        let wrongName = legit.deletingLastPathComponent().appendingPathComponent("Other.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: wrongName, withIntermediateDirectories: true)
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppLocation(
+                stagedAppPath: wrongName.path, homeDirectory: home.path
+            )
+        }
+
+        // Nonexistent path.
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedAppLocation(
+                stagedAppPath: home.path + "/Library/Application Support/SingBoxMenuBar/Updates/Staged/Nope.app",
+                homeDirectory: home.path
+            )
+        }
+    }
+
+    // MARK: - Helper version gating (outdated-daemon upgrade)
+
+    @Test("Helper version: 0.3.0 daemon needs upgrade to bundled 0.4.0; current/newer do not")
+    func helperVersionNeedsUpgrade() {
+        #expect(HelperConstants.helperVersion == "0.4.0")
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.3.0"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.3.0"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.0"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.4.0"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.1"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.5.0"))
+        // Uninstalled daemon is not an "upgrade" candidate.
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: nil))
+        // Unparseable legacy strings fall back to inequality (still outdated).
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "legacy"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: ""))
+    }
+
+    @Test("Helper protocol: install-app-update request validates and round-trips")
+    func helperProtocolInstallAppUpdate() throws {
+        let request = HelperRequest(
+            command: .installAppUpdate,
+            stagedAppPath: "/Users/test/Library/Application Support/SingBoxMenuBar/Updates/Staged/SingBoxMenuBar.app",
+            expectedVersion: "0.5.0"
+        )
+        #expect(request.validate() == .success(.installAppUpdate))
+
+        let missingPath = HelperRequest(command: .installAppUpdate, expectedVersion: "0.5.0")
+        if case .success = missingPath.validate() {
+            Issue.record("install-app-update without stagedAppPath must be rejected")
+        }
+
+        let data = try HelperWireCodec.encodeLine(request)
+        let decoded = try HelperWireCodec.decodeLine(HelperRequest.self, from: data)
+        #expect(decoded.stagedAppPath == request.stagedAppPath)
+        #expect(decoded.expectedVersion == "0.5.0")
+
+        // Response carries the optional resume/restart flags and stays Codable-compatible
+        // when they are absent (old clients / old daemon).
+        let response = HelperResponse.success(helperRestarted: true, wasCoreRunning: true)
+        let respData = try HelperWireCodec.encodeLine(response)
+        let respDecoded = try HelperWireCodec.decodeLine(HelperResponse.self, from: respData)
+        #expect(respDecoded.helperRestarted == true)
+        #expect(respDecoded.wasCoreRunning == true)
+
+        let legacyJSON = Data(#"{"ok":true}"#.utf8)
+        let legacy = try HelperWireCodec.decodeLine(HelperResponse.self, from: legacyJSON)
+        #expect(legacy.helperRestarted == nil)
+        #expect(legacy.wasCoreRunning == nil)
+    }
+}

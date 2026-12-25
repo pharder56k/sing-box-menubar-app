@@ -5,8 +5,28 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="SingBoxMenuBar"
 HELPER_NAME="SingBoxHelper"
 BUNDLE_ID="com.harder.sing-box-menubar"
-VERSION="0.3.0"
-BUILD_NUMBER="3"
+
+# Marketing version: override with $VERSION, otherwise read the canonical VERSION file.
+APP_VERSION="${VERSION:-}"
+if [[ -z "${APP_VERSION}" ]]; then
+    if [[ -f "${ROOT_DIR}/VERSION" ]]; then
+        APP_VERSION="$(tr -d '[:space:]' < "${ROOT_DIR}/VERSION")"
+    else
+        echo "ERROR: VERSION file missing at ${ROOT_DIR}/VERSION (set \$VERSION to override)." >&2
+        exit 1
+    fi
+fi
+if [[ ! "${APP_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "ERROR: Invalid version '${APP_VERSION}' (expected semver like 0.4.0)." >&2
+    exit 1
+fi
+
+# Build number: override with $BUILD_NUMBER, otherwise derive from git commit count.
+APP_BUILD_NUMBER="${BUILD_NUMBER:-}"
+if [[ -z "${APP_BUILD_NUMBER}" ]]; then
+    APP_BUILD_NUMBER="$(git -C "${ROOT_DIR}" rev-list --count HEAD 2>/dev/null || echo 0)"
+fi
+
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 DMG_PATH="${DIST_DIR}/${APP_NAME}.dmg"
@@ -140,9 +160,9 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${VERSION}</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>${BUILD_NUMBER}</string>
+    <string>${APP_BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

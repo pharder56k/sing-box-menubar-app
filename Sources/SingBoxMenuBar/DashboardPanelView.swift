@@ -207,6 +207,12 @@ struct DashboardPanelView: View {
                     hairline
                 }
 
+                // 3b. App Self-Update Strip
+                if appState.hasAppUpdate, let appLatest = appState.latestAppUpdate {
+                    appUpdateStrip(latest: appLatest)
+                    hairline
+                }
+
                 // 4. Header: SING-BOX CORE + Status + Native Power Switch + Routing & Takeover Segmented Bars
                 headerSection
                 hairline
@@ -451,6 +457,54 @@ struct DashboardPanelView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 6.5)
         .background(Color.accentColor.opacity(0.10))
+    }
+
+    private func appUpdateStrip(latest: AppUpdateInfo) -> some View {
+        HStack(spacing: 6) {
+            Circle()
+                .fill(Color.orange)
+                .frame(width: 6, height: 6)
+            Text("应用可更新")
+                .font(.system(size: 11, weight: .medium))
+            Text("v\(appState.currentAppVersion) → \(latest.tagName)")
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if appState.isAppUpdating {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.7)
+                    .frame(width: 12, height: 12)
+            } else {
+                Button {
+                    Task { await appState.performAppUpdate() }
+                } label: {
+                    Text("更新应用")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .foregroundStyle(.orange)
+            }
+            Button {
+                NSWorkspace.shared.open(latest.htmlURL)
+            } label: {
+                Text("说明 ↗")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+            .foregroundStyle(Color.secondary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 6.5)
+        .background(Color.orange.opacity(0.10))
     }
 
     // MARK: - Header, Routing & Takeover

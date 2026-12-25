@@ -63,7 +63,58 @@ struct SetupCommandBuilderTests {
         #expect(throws: SetupCommandBuilderError.containsNullByte) {
             _ = try SetupCommandBuilder.shellSingleQuote("/tmp/a\0b")
         }
+    }
 
+    @Test("Daemon-upgrade command installs only the helper (no --core-bin) with strict quoting")
+    func daemonUpgradeCommandOmitsCoreBin() throws {
+        let shellCmd = try SetupCommandBuilder.buildDaemonUpgradeShellCommand(
+            installScriptPath: "/Applications/SingBoxMenuBar.app/Contents/Resources/scripts/install-daemon.sh",
+            helperBinaryPath: "/Applications/SingBoxMenuBar.app/Contents/MacOS/SingBoxHelper",
+            allowedUID: 501
+        )
+        #expect(shellCmd == "/bin/bash '/Applications/SingBoxMenuBar.app/Contents/Resources/scripts/install-daemon.sh' --helper-bin '/Applications/SingBoxMenuBar.app/Contents/MacOS/SingBoxHelper' --allowed-uid '501'")
+        // An in-place daemon upgrade must never touch the managed core/config.
+        #expect(!shellCmd.contains("--core-bin"))
+        #expect(!shellCmd.contains("prepare-standalone-config"))
+
+        // Hostile paths with spaces/quotes are still single-quote neutralized.
+        let hostile = try SetupCommandBuilder.buildDaemonUpgradeShellCommand(
+            installScriptPath: "/tmp/Bob's install.sh",
+            helperBinaryPath: "/tmp/helper $(id)",
+            allowedUID: 501
+        )
+        #expect(hostile.contains("'/tmp/Bob'\\''s install.sh'"))
+        #expect(hostile.contains("'/tmp/helper $(id)'"))
+
+        // AppleScript wrapper: single admin prompt, literal escaped.
+        let appleScript = try SetupCommandBuilder.buildDaemonUpgradeAppleScriptSource(
+            installScriptPath: "/tmp/install.sh",
+            helperBinaryPath: "/tmp/SingBoxHelper",
+            allowedUID: 501
+        )
+        #expect(appleScript.hasPrefix("do shell script \""))
+        #expect(appleScript.hasSuffix("\" with administrator privileges"))
+        #expect(appleScript.contains("--allowed-uid '501'"))
+
+        // Relative paths are rejected rather than executed.
+        #expect(throws: SetupCommandBuilderError.self) {
+            _ = try SetupCommandBuilder.buildDaemonUpgradeShellCommand(
+                installScriptPath: "scripts/install-daemon.sh",
+                helperBinaryPath: "/tmp/SingBoxHelper",
+                allowedUID: 501
+            )
+        }
+        #expect(throws: SetupCommandBuilderError.self) {
+            _ = try SetupCommandBuilder.buildDaemonUpgradeShellCommand(
+                installScriptPath: "/tmp/install.sh",
+                helperBinaryPath: "relative/helper",
+                allowedUID: 501
+            )
+        }
+    }
+
+    @Test("Rejects shell metacharacters in username")
+    func rejectsShellMetacharsInUsername() throws {
         // Reject shell metacharacters in username.
         let badUserPlan = OneClickSetupPlan(
             prepareScriptPath: "/tmp/prepare.py",

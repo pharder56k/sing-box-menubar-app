@@ -29,6 +29,7 @@ final class AppState {
     let subscriptionQuotaService: SubscriptionQuotaService
     let configSyncService: ConfigSyncService
     let setupWizard: SetupWizardCoordinator
+    let appUpdateService: AppUpdateService
 
     // Connection & Core Telemetry
     var connectionState: ConnectionState = .connecting
@@ -71,6 +72,7 @@ final class AppState {
     var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
     var configSyncRepoPath: String
     var phase2DaemonAutostart: Bool
+    var appAutoCheckEnabled: Bool
 
     // Keychain status flags (never store secret values in observable UI properties)
     var hasStoredAPISecret: Bool
@@ -87,6 +89,11 @@ final class AppState {
     var daemonOperationLabel: String?
     var daemonFeedbackMessage: String?
     var daemonErrorMessage: String?
+    /// One-click upgrade of an outdated installed LaunchDaemon helper
+    /// (e.g. 0.3.0 daemons that do not understand `install-app-update`).
+    var isUpgradingHelper: Bool = false
+    var helperUpgradeFeedback: String?
+    var helperUpgradeError: String?
     var externalConflictPIDs: [Int32] = []
     var coreUpdateSteps: [String] = []
 
@@ -96,6 +103,16 @@ final class AppState {
     var isCheckingUpdates: Bool = false
     var updateCheckError: String?
     var lastUpdateCheckDate: Date?
+
+    // App Self-Update
+    var latestAppUpdate: AppUpdateInfo?
+    var hasAppUpdate: Bool = false
+    var appUpdateCheckState: AppUpdateCheckState = .idle
+    var lastAppUpdateCheckDate: Date?
+    var isAppUpdating: Bool = false
+    var appUpdateProgressText: String?
+    var appUpdateFeedback: String?
+    var appUpdateError: String?
 
     // Rule-Set Inspection (Read-Only)
     var ruleSetReport: RuleSetInspectionReport?
@@ -147,7 +164,8 @@ final class AppState {
         helperClient: any HelperManaging = HelperSocketClient(),
         subscriptionQuotaService: SubscriptionQuotaService = SubscriptionQuotaService(),
         configSyncService: ConfigSyncService = ConfigSyncService(),
-        setupWizard: SetupWizardCoordinator = SetupWizardCoordinator()
+        setupWizard: SetupWizardCoordinator = SetupWizardCoordinator(),
+        appUpdateService: AppUpdateService = AppUpdateService()
     ) {
         self.settings = settings
         self.keychain = keychain
@@ -156,6 +174,7 @@ final class AppState {
         self.subscriptionQuotaService = subscriptionQuotaService
         self.configSyncService = configSyncService
         self.setupWizard = setupWizard
+        self.appUpdateService = appUpdateService
 
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
@@ -177,6 +196,7 @@ final class AppState {
         self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
         self.configSyncRepoPath = settings.configSyncRepoPath
         self.phase2DaemonAutostart = settings.phase2DaemonAutostart
+        self.appAutoCheckEnabled = settings.appAutoCheckEnabled
 
         self.hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
         self.hasStoredSubscriptionToken = keychain.hasValue(for: .subscriptionToken)
@@ -238,7 +258,20 @@ final class AppState {
     }
 
     var shouldShowUpdateDot: Bool {
-        showUpdateBadge && hasCoreUpdate
+        showUpdateBadge && (hasCoreUpdate || hasAppUpdate)
+    }
+
+    /// True when an installed helper reports a version older than the one bundled
+    /// in this App (uninstalled daemons and unknown versions are not "upgrades").
+    var helperNeedsUpgrade: Bool {
+        guard helperInstalled, let reported = helperStatus?.helperVersion else { return false }
+        return HelperConstants.helperNeedsUpgrade(installedVersion: reported)
+    }
+
+    /// Human-readable installed helper version for the upgrade prompt, if any.
+    var outdatedHelperVersionLabel: String? {
+        guard helperNeedsUpgrade, let reported = helperStatus?.helperVersion else { return nil }
+        return reported
     }
 
     /// When the LaunchDaemon helper is installed, running state is strictly governed by `helperStatus?.running`
@@ -301,6 +334,8 @@ final class AppState {
     func start() {
         installSleepWakeObservers()
         installSystemAppearanceObserver()
+        resumeCoreAfterAppUpdateIfNeeded()
+        scheduleInitialAppUpdateCheck()
         Task { [weak self] in
             guard let self else { return }
             await self.refreshHelperStatus()
@@ -1005,6 +1040,148 @@ final class AppState {
         }
     }
 
+    // MARK: - Outdated-helper one-click daemon upgrade
+
+    /// Upgrades an outdated installed LaunchDaemon helper (e.g. 0.3.0) to the
+    /// version bundled in this App, without touching the core binary or config.
+    /// Flow: gracefully stop a running core → one administrator-privileged
+    /// `install-daemon.sh --helper-bin ... --allowed-uid ...` run → poll the
+    /// socket until it reports the bundled helper version → resume the core
+    /// if it was running before the upgrade. Any failure (user cancels the
+    /// admin prompt, script failure, poll timeout) surfaces a Chinese error
+    /// and never pretends success.
+    func upgradeHelperIfNeeded() async {
+        guard !isUpgradingHelper, !isDaemonBusy, !isRunningSetupWizard else { return }
+        guard helperInstalled else {
+            let message = "尚未安装本机守护服务，请先使用「一键安装并开启 TUN」完成初始化，暂无需要升级的守护服务。"
+            daemonErrorMessage = message
+            showToast(message)
+            return
+        }
+        // Refresh first so the stop/resume decisions use fresh daemon state.
+        await refreshHelperStatus()
+        guard helperInstalled, helperNeedsUpgrade else {
+            helperUpgradeFeedback = "守护服务已是最新版本（v\(HelperConstants.helperVersion)）。"
+            helperUpgradeError = nil
+            return
+        }
+
+        isUpgradingHelper = true
+        helperUpgradeFeedback = nil
+        helperUpgradeError = nil
+        isDaemonBusy = true
+        daemonOperationLabel = "正在升级守护服务（需管理员授权）…"
+        daemonErrorMessage = nil
+        daemonFeedbackMessage = nil
+        defer {
+            isUpgradingHelper = false
+            isDaemonBusy = false
+            daemonOperationLabel = nil
+        }
+
+        let wasRunning = helperStatus?.running ?? false
+        if wasRunning {
+            do {
+                let stopped = try await helperClient.stopCore()
+                helperStatus = stopped
+                externalConflictPIDs = stopped.externalConflictPIDs
+                if stopped.running {
+                    throw HelperClientError.connectionFailed("守护服务报告核心仍在运行")
+                }
+            } catch {
+                let message = "升级守护服务已中止：停止正在运行的 sing-box 核心失败（\(error.localizedDescription)），请先手动停止核心后重试。"
+                helperUpgradeError = message
+                daemonErrorMessage = message
+                showToast(message)
+                return
+            }
+            cancelActiveTasks()
+            let previousClient = client
+            client = nil
+            previousClient?.invalidate()
+            connectionState = .stopped
+            memoryBytes = 0
+            smoothedSpeed = .zero
+            speedSmoother.reset()
+            speedHistory = []
+            onStatusBarNeedsUpdate?()
+        }
+
+        let result = await setupWizard.runPrivilegedDaemonUpgrade()
+        switch result {
+        case .cancelled:
+            let message = "已取消管理员授权，守护服务未升级。"
+            helperUpgradeError = message
+            daemonErrorMessage = message
+            showToast(message)
+            return
+        case .failed(let detail):
+            let message = "守护服务升级失败：\(detail)"
+            helperUpgradeError = message
+            daemonErrorMessage = message
+            showToast(message)
+            return
+        case .succeeded:
+            break
+        }
+
+        // install-daemon.sh bootstraps a fresh daemon in-process, but the socket
+        // can briefly disappear/reappear; poll until it reports the bundled version.
+        let upgraded = await pollForUpgradedHelper(timeout: 10)
+        guard upgraded else {
+            let message = "守护服务升级脚本已执行，但 10 秒内守护服务仍未报告 v\(HelperConstants.helperVersion)（当前：\(helperStatus?.helperVersion ?? "无响应")），请稍后点击「刷新状态」确认，或重试升级。"
+            helperUpgradeError = message
+            daemonErrorMessage = message
+            showToast(message)
+            return
+        }
+
+        helperUpgradeFeedback = "守护服务已升级到 v\(HelperConstants.helperVersion)"
+        daemonFeedbackMessage = helperUpgradeFeedback
+        showToast("守护服务已升级到 v\(HelperConstants.helperVersion)")
+
+        if wasRunning {
+            if externalConflictPIDs.isEmpty {
+                await startCoreService()
+                if helperStatus?.running != true {
+                    let message = "守护服务已升级，但恢复 sing-box 核心失败，请点击电源开关手动启动。"
+                    helperUpgradeError = message
+                    daemonErrorMessage = message
+                    showToast(message)
+                }
+            } else {
+                let message = "守护服务已升级，但检测到外部 sing-box 冲突进程（PID: \(externalConflictPIDs.map(String.init).joined(separator: ", "))），未自动恢复核心，请先退出冲突进程后手动启动。"
+                helperUpgradeError = message
+                daemonErrorMessage = message
+                showToast(message)
+            }
+        }
+    }
+
+    /// Polls `helperClient.getStatus()` every 0.5s until the installed helper
+    /// reports the bundled version (and the socket is usable), up to `timeout`.
+    private func pollForUpgradedHelper(timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if helperClient.isHelperInstalled() {
+                do {
+                    let status = try await helperClient.getStatus()
+                    helperInstalled = true
+                    helperStatus = status
+                    externalConflictPIDs = status.externalConflictPIDs
+                    if !HelperConstants.helperNeedsUpgrade(installedVersion: status.helperVersion) {
+                        return true
+                    }
+                } catch {
+                    // Socket still down / old daemon mid-restart: keep polling.
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        await refreshHelperStatus()
+        return helperInstalled && !helperNeedsUpgrade && helperStatus != nil
+    }
+
     // MARK: - Phase 3 One-Click Setup Wizard
 
     func runOneClickSetupWizard() async {
@@ -1571,6 +1748,180 @@ final class AppState {
         } catch {
             updateCheckError = error.localizedDescription
         }
+    }
+
+    // MARK: - App Self-Update
+
+    /// Current application marketing version, read from the main bundle (injectable for tests via service).
+    var currentAppVersion: String {
+        let dict = Bundle.main.infoDictionary
+        return (dict?["CFBundleShortVersionString"] as? String)
+            ?? (dict?["CFBundleVersion"] as? String)
+            ?? "0.0.0"
+    }
+
+    private func scheduleInitialAppUpdateCheck() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled else { return }
+            guard self.appAutoCheckEnabled else { return }
+            if self.appUpdateCheckState == .checking { return }
+            await self.performAppUpdateCheck()
+        }
+    }
+
+    func checkAppUpdate(force: Bool) async {
+        guard appAutoCheckEnabled || force else { return }
+        if appUpdateCheckState == .checking { return }
+        if !force {
+            // Manual frequency means only explicit user-triggered checks; otherwise throttle by cadence.
+            guard updateCheckFrequency != .manual else { return }
+            guard CoreUpdateChecker.shouldCheck(
+                frequency: updateCheckFrequency,
+                lastChecked: lastAppUpdateCheckDate
+            ) else { return }
+        }
+        await performAppUpdateCheck()
+    }
+
+    private func performAppUpdateCheck() async {
+        appUpdateCheckState = .checking
+        appUpdateError = nil
+        defer {
+            if appUpdateCheckState == .checking {
+                appUpdateCheckState = .idle
+            }
+        }
+
+        do {
+            let result = try await appUpdateService.checkLatestRelease(currentVersion: currentAppVersion)
+            latestAppUpdate = result.latest
+            hasAppUpdate = result.hasUpdate
+            let now = Date()
+            lastAppUpdateCheckDate = now
+            settings.lastAppUpdateCheckDate = now
+            onStatusBarNeedsUpdate?()
+        } catch {
+            appUpdateCheckState = .failed
+            appUpdateError = error.localizedDescription
+        }
+    }
+
+    func updateAppAutoCheckEnabled(_ enabled: Bool) {
+        appAutoCheckEnabled = enabled
+        settings.appAutoCheckEnabled = enabled
+        if enabled {
+            Task { await checkAppUpdate(force: false) }
+        }
+    }
+
+    func performAppUpdate() async {
+        guard let info = latestAppUpdate else {
+            appUpdateError = "尚无可用更新信息，请先「检查更新」"
+            return
+        }
+        guard !isAppUpdating else { return }
+
+        isAppUpdating = true
+        appUpdateError = nil
+        appUpdateFeedback = nil
+        appUpdateProgressText = "正在下载…"
+        defer { isAppUpdating = false }
+
+        do {
+            let stagedAppURL = try await appUpdateService.downloadAndStage(info: info) { [weak self] phase in
+                Task { @MainActor [weak self] in
+                    self?.appUpdateProgressText = phase.displayText
+                }
+            }
+
+            // Install via the LaunchDaemon helper. Fall back to manual drag-install when the
+            // installed helper is missing or too old to understand `install-app-update`.
+            do {
+                let response = try await helperClient.installAppUpdate(
+                    stagedAppPath: stagedAppURL.path,
+                    expectedVersion: info.version
+                )
+                let wasCoreRunning = response.wasCoreRunning ?? false
+                if wasCoreRunning {
+                    settings.pendingResumeCoreAfterUpdate = true
+                }
+                appUpdateFeedback = "应用已更新，正在重启…"
+                appUpdateProgressText = "正在重启…"
+                relaunchApp()
+            } catch let err as HelperClientError {
+                if case .daemonError(let code, _) = err, code == HelperErrorCode.unknownCommand.rawValue {
+                    fallbackToManualAppInstall()
+                } else if err.isNotInstalled {
+                    fallbackToManualAppInstall()
+                } else {
+                    throw err
+                }
+            }
+        } catch {
+            appUpdateError = error.localizedDescription
+            appUpdateProgressText = nil
+        }
+    }
+
+    private func fallbackToManualAppInstall() {
+        appUpdateError = nil
+        if helperNeedsUpgrade, let outdated = outdatedHelperVersionLabel {
+            // Prefer the one-click daemon upgrade so future app updates are self-installed;
+            // keep the staged app in Finder as the manual fallback.
+            appUpdateFeedback = "当前守护服务 v\(outdated) 过旧，无法自动安装应用更新。请先在「核心与更新」点击「升级守护服务（需一次管理员授权）」，升级完成后再点「立即更新」即可全自动完成；安装镜像目录已打开，也可手动拖入「应用程序」替换。"
+        } else {
+            appUpdateFeedback = "当前守护服务未安装或不支持自动安装应用更新，已打开安装镜像目录，请手动将 SingBoxMenuBar.app 拖入「应用程序」替换；如需启用自动更新，请先在「核心与更新」完成一键安装守护服务。"
+        }
+        appUpdateProgressText = nil
+        let stagedDir = AppUpdateService.stagingDirectory()
+        let stagedApp = stagedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        if FileManager.default.fileExists(atPath: stagedApp.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([stagedApp])
+        } else {
+            NSWorkspace.shared.open(stagedDir)
+        }
+    }
+
+    private func relaunchApp() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = ["-n", "/Applications/SingBoxMenuBar.app"]
+        try? process.run()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+            NSApp.terminate(nil)
+        }
+    }
+
+    private func resumeCoreAfterAppUpdateIfNeeded() {
+        guard settings.pendingResumeCoreAfterUpdate == true else { return }
+        settings.pendingResumeCoreAfterUpdate = nil
+        Task { [weak self] in
+            await self?.resumeCoreAfterAppUpdate()
+        }
+    }
+
+    func resumeCoreAfterAppUpdate() async {
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if helperClient.isHelperInstalled() {
+                do {
+                    _ = try await helperClient.getStatus()
+                    await refreshHelperStatus()
+                    if helperInstalled && helperStatus?.running == false && externalConflictPIDs.isEmpty {
+                        await startCoreService()
+                    } else if helperStatus?.running == true {
+                        reconnect(force: false)
+                    }
+                    return
+                } catch {
+                    try? await Task.sleep(for: .milliseconds(500))
+                    continue
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        showToast("应用更新完成，但未能自动恢复核心服务，请点击电源开关手动启动")
     }
 
     // MARK: - Rule-Set Read-Only Inspector

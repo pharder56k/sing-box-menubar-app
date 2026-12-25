@@ -128,6 +128,33 @@ final class SetupWizardCoordinator {
         }.value
     }
 
+    /// Upgrades only the installed LaunchDaemon helper binary to the version
+    /// bundled in this App (no core binary, no config changes, no Keychain writes).
+    /// Runs the bundled `install-daemon.sh --helper-bin ... --allowed-uid ...`
+    /// under a single administrator-privileges prompt.
+    func runPrivilegedDaemonUpgrade() async -> SetupWizardResult {
+        guard let assets = locateBundledAssets() else {
+            return .failed("未在应用包内找到完整安装脚本或 SingBoxHelper，请使用 ./scripts/package-app.sh 重新打包。")
+        }
+
+        NSApp.activate(ignoringOtherApps: true)
+
+        let appleScriptSource: String
+        do {
+            appleScriptSource = try SetupCommandBuilder.buildDaemonUpgradeAppleScriptSource(
+                installScriptPath: assets.installScriptPath,
+                helperBinaryPath: assets.helperBinaryPath,
+                allowedUID: getuid()
+            )
+        } catch {
+            return .failed("构造守护服务升级命令失败：\(error.localizedDescription)")
+        }
+
+        return await Task.detached(priority: .userInitiated) {
+            Self.executeAppleScriptViaOSAScript(source: appleScriptSource)
+        }.value
+    }
+
     private func pickConfigJSON() -> URL? {
         let panel = NSOpenPanel()
         panel.title = "选择现有 sing-box 配置文件"
