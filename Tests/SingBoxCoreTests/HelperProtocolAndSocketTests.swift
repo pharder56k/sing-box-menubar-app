@@ -1,0 +1,149 @@
+import Darwin
+import Foundation
+import Testing
+@testable import SingBoxCore
+
+@Suite("Helper Protocol, Whitelist & Unix Socket Round-Trip")
+struct HelperProtocolAndSocketTests {
+    @Test("Encodes and decodes JSON-line requests and responses cleanly")
+    func wireCodecRoundTrip() throws {
+        let req = HelperRequest(command: .updateCore, targetVersion: "v1.14.9")
+        let encodedReq = try HelperWireCodec.encodeLine(req)
+        #expect(encodedReq.last == 0x0A)
+        let decodedReq = try HelperWireCodec.decodeLine(HelperRequest.self, from: encodedReq)
+        #expect(decodedReq == req)
+
+        let status = HelperStatusPayload(
+            running: true,
+            pid: 4242,
+            coreVersion: "1.14.8",
+            backupVersion: "1.14.7",
+            externalConflictPIDs: [],
+            configPath: "/Library/Application Support/sing-box-menubar/core/config.json",
+            cacheDBModifiedAt: Date(timeIntervalSince1970: 1_766_640_000),
+            helperVersion: HelperConstants.helperVersion
+        )
+        let resp = HelperResponse.success(
+            message: "ok",
+            status: status,
+            steps: ["step1_sha256_verified:v1.14.9"]
+        )
+        let encodedResp = try HelperWireCodec.encodeLine(resp)
+        #expect(encodedResp.last == 0x0A)
+        let decodedResp = try HelperWireCodec.decodeLine(HelperResponse.self, from: encodedResp)
+        #expect(decodedResp == resp)
+    }
+
+    @Test("Rejects unknown commands and path traversal arguments")
+    func whitelistAndPathTraversalRejection() {
+        for badCmd in ["exec", "shell", "../start", "start;rm", "status/extra", ""] {
+            let req = HelperRequest(rawCommand: badCmd)
+            if case .success = req.validate() {
+                Issue.record("Expected rejection for command '\(badCmd)'")
+            }
+        }
+
+        for badVersion in ["../1.14.9", "1.14.9/bin", "1.14.9;whoami", "v1.14.9\\foo", "not-a-version"] {
+            let req = HelperRequest(command: .updateCore, targetVersion: badVersion)
+            switch req.validate() {
+            case .failure(.invalidTargetVersion):
+                break
+            default:
+                Issue.record("Expected invalidTargetVersion for '\(badVersion)'")
+            }
+        }
+
+        for goodVersion in ["1.14.9", "v1.14.9", "v1.15.0-beta.6"] {
+            let req = HelperRequest(command: .updateCore, targetVersion: goodVersion)
+            switch req.validate() {
+            case .success(.updateCore):
+                break
+            default:
+                Issue.record("Expected valid version '\(goodVersion)'")
+            }
+        }
+    }
+
+    @Test("Reports helperNotInstalled gracefully when socket file is absent")
+    func missingSocketReportsHelperNotInstalled() async {
+        let missingPath = "/tmp/singbox-helper-nonexistent-\(UUID().uuidString).sock"
+        let client = HelperSocketClient(socketPath: missingPath)
+        #expect(client.isHelperInstalled() == false)
+
+        do {
+            _ = try await client.getStatus()
+            Issue.record("Expected helperNotInstalled error")
+        } catch let error as HelperClientError {
+            #expect(error == .helperNotInstalled(socketPath: missingPath))
+            #expect(error.isNotInstalled == true)
+        } catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+    }
+
+    @Test("Performs real Unix Domain Socket round-trip, whitelist rejection, and UID enforcement")
+    func realUnixSocketRoundTripAndSecurity() async throws {
+        // Keep socket path short (< 104 bytes sun_path limit on macOS).
+        let shortID = String(UUID().uuidString.prefix(8))
+        let sockPath = "/tmp/sb-hlp-\(shortID).sock"
+        defer { _ = Darwin.unlink(sockPath) }
+
+        let mockStatus = HelperStatusPayload(
+            running: true,
+            pid: 9001,
+            coreVersion: "1.14.8",
+            backupVersion: "1.14.7",
+            externalConflictPIDs: [],
+            configPath: "/tmp/test/config.json",
+            cacheDBModifiedAt: nil
+        )
+
+        let server = HelperUnixSocketServer(
+            socketPath: sockPath,
+            allowedUID: getuid(),
+            handler: { request in
+                if request.command == HelperCommand.status.rawValue {
+                    return .success(message: "alive", status: mockStatus)
+                }
+                return .failure(code: .unknownCommand, message: "unexpected")
+            }
+        )
+        try server.start()
+        defer { server.stop() }
+
+        // Verify socket file permissions are strictly 0600.
+        let attrs = try FileManager.default.attributesOfItem(atPath: sockPath)
+        let perms = (attrs[.posixPermissions] as? NSNumber)?.uint16Value ?? 0
+        #expect((perms & 0o777) == 0o600)
+
+        let client = HelperSocketClient(socketPath: sockPath)
+        #expect(client.isHelperInstalled() == true)
+
+        // 1. Valid status round-trip
+        let receivedStatus = try await client.getStatus()
+        #expect(receivedStatus == mockStatus)
+
+        // 2. Unknown command rejected cleanly by server whitelist
+        let badResp = try await client.send(HelperRequest(rawCommand: "drop-tables"), timeout: 5)
+        #expect(badResp.ok == false)
+        #expect(badResp.code == HelperErrorCode.unknownCommand.rawValue)
+
+        // 3. Unauthorized UID rejected via getpeereid (skip if running tests as root since uid 0 is always allowed)
+        if geteuid() != 0 {
+            let unauthSock = "/tmp/sb-unauth-\(shortID).sock"
+            defer { _ = Darwin.unlink(unauthSock) }
+            let unauthServer = HelperUnixSocketServer(
+                socketPath: unauthSock,
+                allowedUID: getuid() + 12345,
+                handler: { _ in .success(status: mockStatus) }
+            )
+            try unauthServer.start()
+            defer { unauthServer.stop() }
+
+            let unauthClient = HelperSocketClient(socketPath: unauthSock)
+            let denied = try await unauthClient.send(HelperRequest(command: .status), timeout: 5)
+            #expect(denied.ok == false)
+            #expect(denied.code == HelperErrorCode.unauthorized.rawValue)
+        }
+    }
+}

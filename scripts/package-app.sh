@@ -3,21 +3,28 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="SingBoxMenuBar"
+HELPER_NAME="SingBoxHelper"
 BUNDLE_ID="com.harder.sing-box-menubar"
-VERSION="0.1.0"
-BUILD_NUMBER="1"
+VERSION="0.2.0"
+BUILD_NUMBER="2"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_BUNDLE="${DIST_DIR}/${APP_NAME}.app"
 
 cd "${ROOT_DIR}"
 
-echo "==> Building ${APP_NAME} (release) via SwiftPM..."
+echo "==> Building ${APP_NAME} and ${HELPER_NAME} (release) via SwiftPM..."
 swift build -c release
 
 BIN_DIR="$(swift build -c release --show-bin-path)"
 EXECUTABLE="${BIN_DIR}/${APP_NAME}"
+HELPER_EXECUTABLE="${BIN_DIR}/${HELPER_NAME}"
+
 if [[ ! -f "${EXECUTABLE}" ]]; then
     echo "ERROR: Built executable not found at ${EXECUTABLE}" >&2
+    exit 1
+fi
+if [[ ! -f "${HELPER_EXECUTABLE}" ]]; then
+    echo "ERROR: Built helper executable not found at ${HELPER_EXECUTABLE}" >&2
     exit 1
 fi
 
@@ -27,6 +34,9 @@ mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
 
 cp "${EXECUTABLE}" "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/${APP_NAME}"
+
+cp "${HELPER_EXECUTABLE}" "${APP_BUNDLE}/Contents/MacOS/${HELPER_NAME}"
+chmod +x "${APP_BUNDLE}/Contents/MacOS/${HELPER_NAME}"
 
 cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -72,4 +82,4 @@ codesign --force --deep --sign - "${APP_BUNDLE}"
 echo "==> Verifying code signature..."
 codesign --verify --deep --strict --verbose=2 "${APP_BUNDLE}"
 
-echo "==> Done: ${APP_BUNDLE}"
+echo "==> Done: ${APP_BUNDLE} (includes ${APP_NAME} + ${HELPER_NAME})"

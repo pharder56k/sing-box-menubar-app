@@ -21,6 +21,10 @@ let package = Package(
         .executable(
             name: "SingBoxMenuBar",
             targets: ["SingBoxMenuBar"]
+        ),
+        .executable(
+            name: "SingBoxHelper",
+            targets: ["SingBoxHelper"]
         )
     ],
     targets: [
@@ -32,6 +36,11 @@ let package = Package(
             name: "SingBoxMenuBar",
             dependencies: ["SingBoxCore"],
             path: "Sources/SingBoxMenuBar"
+        ),
+        .executableTarget(
+            name: "SingBoxHelper",
+            dependencies: ["SingBoxCore"],
+            path: "Sources/SingBoxHelper"
         ),
         .testTarget(
             name: "SingBoxCoreTests",

@@ -21,6 +21,18 @@ struct DashboardPanelView: View {
                 hairline
             }
 
+            // 1b. External sing-box TUN Conflict Warning Banner
+            if !appState.externalConflictPIDs.isEmpty {
+                conflictBanner(pids: appState.externalConflictPIDs)
+                hairline
+            }
+
+            // 1c. Daemon Busy Progress Strip
+            if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
+                daemonProgressBanner(label: opLabel)
+                hairline
+            }
+
             // 2. Transient Toast
             if let toast = appState.toastMessage {
                 toastBanner(message: toast)
@@ -105,6 +117,39 @@ struct DashboardPanelView: View {
         .background(Color.primary.opacity(0.05))
     }
 
+    private func conflictBanner(pids: [Int32]) -> some View {
+        let pidText = pids.map(String.init).joined(separator: ", ")
+        return HStack(spacing: 8) {
+            Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text("检测到外部 sing-box 进程（PID \(pidText)），请先退出 GUI.for.SingBox 再由本机守护启动")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.13))
+    }
+
+    private func daemonProgressBanner(label: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.mini)
+                .scaleEffect(0.75)
+            Text(label)
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+            Spacer()
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color.accentColor.opacity(0.10))
+    }
+
     private func coreUpdateStrip(latest: CoreReleaseInfo) -> some View {
         HStack(spacing: 6) {
             Circle()
@@ -113,9 +158,24 @@ struct DashboardPanelView: View {
             Text("核心可更新")
                 .font(.system(size: 11, weight: .medium))
             Text("v\(appState.coreVersion) → \(latest.tagName)")
-                .font(.system(size: 11, design: .monospaced))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
-            Spacer()
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            if appState.helperInstalled {
+                Button {
+                    Task { await appState.performCoreUpdate(targetVersion: latest.tagName) }
+                } label: {
+                    Text(appState.isDaemonBusy ? "更新中…" : "一键更新")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .disabled(appState.isDaemonBusy)
+            }
             Button {
                 appState.openLatestReleaseNotes()
             } label: {
@@ -123,7 +183,7 @@ struct DashboardPanelView: View {
                     .font(.system(size: 10.5, weight: .medium))
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Color.accentColor)
+            .foregroundStyle(appState.helperInstalled ? Color.secondary : Color.accentColor)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6.5)
@@ -179,23 +239,32 @@ struct DashboardPanelView: View {
                 Button {
                     appState.handlePowerToggle()
                 } label: {
-                    Image(systemName: "power")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .foregroundStyle(appState.connectionState.isConnected ? downloadAccent : .secondary)
-                        .frame(width: 28, height: 28)
-                        .background(
-                            (appState.connectionState.isConnected ? downloadAccent.opacity(0.14) : Color.primary.opacity(0.06)),
-                            in: Circle()
+                    Group {
+                        if appState.isDaemonBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.7)
+                        } else {
+                            Image(systemName: "power")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(appState.isCoreEffectivelyRunning ? downloadAccent : .secondary)
+                        }
+                    }
+                    .frame(width: 28, height: 28)
+                    .background(
+                        (appState.isCoreEffectivelyRunning ? downloadAccent.opacity(0.14) : Color.primary.opacity(0.06)),
+                        in: Circle()
+                    )
+                    .overlay(
+                        Circle().stroke(
+                            appState.isCoreEffectivelyRunning ? downloadAccent.opacity(0.35) : hairlineColor,
+                            lineWidth: 0.75
                         )
-                        .overlay(
-                            Circle().stroke(
-                                appState.connectionState.isConnected ? downloadAccent.opacity(0.35) : hairlineColor,
-                                lineWidth: 0.75
-                            )
-                        )
+                    )
                 }
                 .buttonStyle(.plain)
-                .help(appState.connectionState.isConnected ? "Phase 2 将启用守护服务启停" : "重新连接 API")
+                .disabled(appState.isDaemonBusy)
+                .help(powerButtonHelpText)
             }
 
             // ROUTING segmented bar
@@ -232,6 +301,18 @@ struct DashboardPanelView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
+    }
+
+    private var powerButtonHelpText: String {
+        if appState.isDaemonBusy {
+            return appState.daemonOperationLabel ?? "守护操作执行中…"
+        }
+        if appState.helperInstalled {
+            return appState.isCoreEffectivelyRunning ? "停止 sing-box 核心服务" : "启动 sing-box 核心服务"
+        }
+        return appState.connectionState.isConnected
+            ? "运行 sudo ./scripts/install-daemon.sh 启用核心启停"
+            : "重新连接本机 API"
     }
 
     private var statusDotColor: Color {

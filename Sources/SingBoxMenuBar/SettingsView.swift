@@ -80,21 +80,36 @@ struct SettingsView: View {
 
                     Divider()
 
-                    HStack {
-                        Toggle(
-                            "开机自动启动 sing-box 系统服务（LaunchDaemon）",
-                            isOn: Binding(
-                                get: { appState.phase2DaemonAutostart },
-                                set: { appState.updatePhase2DaemonAutostart($0) }
-                            )
-                        )
-                        .disabled(true)
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                Text("sing-box 裸核系统服务（LaunchDaemon）")
+                                    .font(.system(size: 12, weight: .medium))
+                                daemonStatusBadge
+                            }
+                            if appState.helperInstalled, let status = appState.helperStatus {
+                                Text("Helper v\(status.helperVersion) · Socket: \(appState.helperClient.socketPath)"
+                                     + (status.pid.map { " · PID \($0)" } ?? " · 核心未运行"))
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text("未检测到本机守护服务 Socket。运行 sudo ./scripts/install-daemon.sh 即可安装 LaunchDaemon（0600 权限 + UID 校验，无免密 sudoers）。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
-                        phaseBadge("Phase 2")
+                        Button("刷新状态") {
+                            Task { await appState.refreshHelperStatus() }
+                        }
+                        .controlSize(.small)
                     }
-                    Text("Phase 2 将通过受控本地 LaunchDaemon + Unix Domain Socket（权限 600）托管 sing-box 裸核，严禁免密 sudoers。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+
+                    if !appState.externalConflictPIDs.isEmpty {
+                        Text("注意：检测到外部 sing-box 进程（PID \(appState.externalConflictPIDs.map(String.init).joined(separator: ", "))），切到独立守护前需先退出 GUI.for.SingBox。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                    }
                 }
             }
 
@@ -379,9 +394,62 @@ struct SettingsView: View {
                         )
                     )
 
-                    Text("Phase 1 仅执行只读检查与打开 Release Notes；Phase 2 将支持 4 步安全升级（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await appState.performCoreUpdate(targetVersion: appState.latestRelease?.tagName) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if appState.isDaemonBusy {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                                }
+                                Text(appState.hasCoreUpdate ? "一键更新至 \(appState.latestRelease?.tagName ?? "最新版")" : "一键更新（拉取最新稳定版）")
+                            }
+                        }
+                        .disabled(!appState.helperInstalled || appState.isDaemonBusy)
+
+                        Button {
+                            Task { await appState.performCoreRollback() }
+                        } label: {
+                            if let backupVer = appState.helperStatus?.backupVersion {
+                                Text("回滚旧版 (v\(backupVer))")
+                            } else {
+                                Text("回滚旧版（无备份）")
+                            }
+                        }
+                        .disabled(!appState.helperInstalled || appState.helperStatus?.backupVersion == nil || appState.isDaemonBusy)
+
+                        Spacer()
+                    }
+
+                    if appState.isDaemonBusy, let label = appState.daemonOperationLabel {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text(label)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if let feedback = appState.daemonFeedbackMessage {
+                        Text(feedback)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.green)
+                    } else if let daemonErr = appState.daemonErrorMessage {
+                        Text(daemonErr)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                    }
+
+                    if !appState.coreUpdateSteps.isEmpty {
+                        Text("最近步骤：" + appState.coreUpdateSteps.joined(separator: " → "))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+
+                    if !appState.helperInstalled {
+                        Text("安装本地守护服务（sudo ./scripts/install-daemon.sh）后将启用 4 步安全更新（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
 
@@ -466,10 +534,19 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    HStack {
-                        Button("强制刷新规则集（带 cache.db 备份）") {}
-                            .disabled(true)
-                        phaseBadge("Phase 2")
+                    HStack(spacing: 8) {
+                        Button {
+                            Task { await appState.performRuleSetRefresh() }
+                        } label: {
+                            Text(appState.isDaemonBusy ? "执行中…" : "立即刷新规则集（带 cache.db 备份）")
+                        }
+                        .disabled(!appState.helperInstalled || appState.isDaemonBusy)
+
+                        if !appState.helperInstalled {
+                            Text("需先安装 LaunchDaemon")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
                     }
                 }
@@ -544,6 +621,29 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    private var daemonStatusBadge: some View {
+        let label: String
+        let color: Color
+        if appState.helperInstalled {
+            if appState.helperStatus?.running == true {
+                label = "已安装 · 运行中"
+                color = .green
+            } else {
+                label = "已安装 · 已停止"
+                color = .orange
+            }
+        } else {
+            label = "未安装"
+            color = .secondary
+        }
+        return Text(label)
+            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.16), in: Capsule())
+            .foregroundStyle(color)
     }
 
     private func phaseBadge(_ text: String) -> some View {

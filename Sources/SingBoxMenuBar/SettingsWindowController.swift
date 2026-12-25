@@ -76,6 +76,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let win = ensureWindow()
         appState.refreshLoginItemStatus()
         appState.inspectRuleSets()
+        Task { await appState.refreshHelperStatus() }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
     }

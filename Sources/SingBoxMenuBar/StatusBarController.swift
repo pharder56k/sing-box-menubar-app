@@ -83,18 +83,30 @@ final class StatusBarController: NSObject {
         menu.addItem(headerItem)
         menu.addItem(.separator())
 
-        // 2. Service controls (clearly disabled / marked Phase 2 in Phase 1)
-        let startItem = NSMenuItem(title: "启动代理服务（Phase 2）", action: nil, keyEquivalent: "")
-        startItem.isEnabled = false
-        menu.addItem(startItem)
+        // 2. Bare-metal LaunchDaemon service controls
+        if appState.helperInstalled {
+            let running = appState.isCoreEffectivelyRunning
+            let busy = appState.isDaemonBusy
 
-        let stopItem = NSMenuItem(title: "停止代理服务（Phase 2）", action: nil, keyEquivalent: "")
-        stopItem.isEnabled = false
-        menu.addItem(stopItem)
+            let startItem = NSMenuItem(title: "启动核心服务", action: #selector(menuStartCore), keyEquivalent: "")
+            startItem.target = self
+            startItem.isEnabled = !running && !busy
+            menu.addItem(startItem)
 
-        let restartItem = NSMenuItem(title: "重启代理服务（Phase 2）", action: nil, keyEquivalent: "")
-        restartItem.isEnabled = false
-        menu.addItem(restartItem)
+            let stopItem = NSMenuItem(title: "停止核心服务", action: #selector(menuStopCore), keyEquivalent: "")
+            stopItem.target = self
+            stopItem.isEnabled = running && !busy
+            menu.addItem(stopItem)
+
+            let restartItem = NSMenuItem(title: "重启核心服务", action: #selector(menuRestartCore), keyEquivalent: "")
+            restartItem.target = self
+            restartItem.isEnabled = !busy
+            menu.addItem(restartItem)
+        } else {
+            let hintItem = NSMenuItem(title: "未安装守护服务（运行 scripts/install-daemon.sh）", action: nil, keyEquivalent: "")
+            hintItem.isEnabled = false
+            menu.addItem(hintItem)
+        }
 
         if !appState.connectionState.isConnected {
             let reconnectItem = NSMenuItem(title: "重新连接本机 API", action: #selector(menuReconnect), keyEquivalent: "r")
@@ -104,15 +116,25 @@ final class StatusBarController: NSObject {
 
         menu.addItem(.separator())
 
-        // 3. Core update check / release notes
+        // 3. Core update check / one-click update / release notes
         if appState.hasCoreUpdate, let latest = appState.latestRelease {
-            let updateItem = NSMenuItem(
+            if appState.helperInstalled {
+                let oneClickItem = NSMenuItem(
+                    title: appState.isDaemonBusy ? "正在更新核心…" : "一键更新核心至 \(latest.tagName)",
+                    action: #selector(menuUpdateCore),
+                    keyEquivalent: ""
+                )
+                oneClickItem.target = self
+                oneClickItem.isEnabled = !appState.isDaemonBusy
+                menu.addItem(oneClickItem)
+            }
+            let releaseItem = NSMenuItem(
                 title: "发现新版本 \(latest.tagName) · 查看更新说明 ↗",
                 action: #selector(menuOpenReleaseNotes),
                 keyEquivalent: ""
             )
-            updateItem.target = self
-            menu.addItem(updateItem)
+            releaseItem.target = self
+            menu.addItem(releaseItem)
         } else {
             let checkItem = NSMenuItem(
                 title: appState.isCheckingUpdates ? "正在检查核心更新…" : "检查 sing-box 核心更新",
@@ -180,6 +202,23 @@ final class StatusBarController: NSObject {
         case "direct": return "直连（Direct）"
         default: return mode
         }
+    }
+
+    @objc private func menuStartCore() {
+        Task { await appState.startCoreService() }
+    }
+
+    @objc private func menuStopCore() {
+        Task { await appState.stopCoreService() }
+    }
+
+    @objc private func menuRestartCore() {
+        Task { await appState.restartCoreService() }
+    }
+
+    @objc private func menuUpdateCore() {
+        let tag = appState.latestRelease?.tagName
+        Task { await appState.performCoreUpdate(targetVersion: tag) }
     }
 
     @objc private func menuReconnect() {
