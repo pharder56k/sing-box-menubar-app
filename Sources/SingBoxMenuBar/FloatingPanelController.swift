@@ -24,6 +24,7 @@ final class FloatingPanelController: NSObject {
     private let panelUIState = DashboardPanelUIState()
     private let onOpenSettings: () -> Void
     private var panel: NonActivatingFloatingPanel?
+    private var visualEffectView: NSVisualEffectView?
     private var hostingView: NSHostingView<DashboardPanelView>?
     private var globalMonitor: Any?
     private var localMonitor: Any?
@@ -61,7 +62,7 @@ final class FloatingPanelController: NSObject {
         panelUIState.maxPanelHeight = currentMaxPanelHeight(for: screen)
 
         let panel = ensurePanel()
-        panel.appearance = appState.appearanceMode.nsAppearance
+        applyAppearance(appState.appearanceMode)
         position(panel: panel, relativeTo: button)
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -73,7 +74,13 @@ final class FloatingPanelController: NSObject {
 
     func applyAppearance(_ mode: AppearanceMode) {
         guard let panel else { return }
-        panel.appearance = mode.nsAppearance
+        let appearance = mode.nsAppearance
+        panel.appearance = appearance
+        visualEffectView?.appearance = appearance
+        hostingView?.appearance = appearance
+        hostingView?.needsLayout = true
+        hostingView?.needsDisplay = true
+        visualEffectView?.needsDisplay = true
         panel.invalidateShadow()
     }
 
@@ -185,8 +192,12 @@ final class FloatingPanelController: NSObject {
         blur.material = .popover
         blur.blendingMode = .behindWindow
         blur.state = .active
+        blur.appearance = appState.appearanceMode.nsAppearance
         blur.maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
         applyRoundedTransparentLayer(to: blur)
+        self.visualEffectView = blur
+
+        hostingView.appearance = appState.appearanceMode.nsAppearance
 
         wrapper.addSubview(blur)
         blur.addSubview(hostingView)

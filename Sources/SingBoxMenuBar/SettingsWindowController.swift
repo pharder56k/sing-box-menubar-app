@@ -111,7 +111,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     func show() {
         draft.sync(from: appState)
         let win = ensureWindow()
-        win.appearance = appState.appearanceMode.nsAppearance
+        applyAppearance(appState.appearanceMode)
         win.title = draft.selectedTab.title
         win.toolbar?.selectedItemIdentifier = draft.selectedTab.toolbarItemIdentifier
 
@@ -132,7 +132,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     func applyAppearance(_ mode: AppearanceMode) {
-        window?.appearance = mode.nsAppearance
+        guard let window else { return }
+        let appearance = mode.nsAppearance
+        window.appearance = appearance
+        window.contentView?.appearance = appearance
+        window.contentView?.needsLayout = true
+        window.contentView?.needsDisplay = true
+        window.invalidateShadow()
     }
 
     // Reclaim SwiftUI Settings view graph memory immediately on close (critical for 8GB MacBook Air).
@@ -165,6 +171,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         win.minSize = NSSize(width: 560, height: 460)
         win.appearance = appState.appearanceMode.nsAppearance
         win.contentViewController = hosting
+        win.contentView?.appearance = appState.appearanceMode.nsAppearance
         win.isReleasedWhenClosed = false
         win.delegate = self
 

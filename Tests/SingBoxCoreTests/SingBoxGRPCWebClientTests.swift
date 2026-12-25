@@ -381,6 +381,22 @@ struct SingBoxGRPCWebClientTests {
         #expect(settings.hiddenGroupTags == ["🛑 全球拦截", "GLOBAL"])
     }
 
+    @Test("AppSettings persists expandedGroupTags and defaults to empty (all collapsed)")
+    func appSettingsExpandedGroupTagsPersistence() {
+        let suiteName = "com.harder.sing-box-menubar.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.expandedGroupTags.isEmpty)
+
+        settings.expandedGroupTags = ["🚀 节点选择", "🤖 AI 服务"]
+        #expect(AppSettings(defaults: defaults).expandedGroupTags == ["🚀 节点选择", "🤖 AI 服务"])
+
+        settings.expandedGroupTags = []
+        #expect(AppSettings(defaults: defaults).expandedGroupTags.isEmpty)
+    }
+
     @Test("AppSettings persists AppearanceMode and defaults cleanly to .system")
     func appSettingsAppearanceModePersistence() {
         let suiteName = "com.harder.sing-box-menubar.tests.\(UUID().uuidString)"

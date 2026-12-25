@@ -3,7 +3,6 @@ import SingBoxCore
 import SwiftUI
 
 struct SettingsView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
     @Bindable var draft: SettingsDraftModel
 
@@ -22,7 +21,7 @@ struct SettingsView: View {
     }
 
     private var isDark: Bool {
-        colorScheme == .dark
+        appState.resolvedColorScheme == .dark
     }
 
     private var windowSurfaceColor: Color {
@@ -74,7 +73,7 @@ struct SettingsView: View {
         }
         .frame(minWidth: 560, minHeight: 460)
         .background(windowSurfaceColor)
-        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .environment(\.colorScheme, appState.resolvedColorScheme)
     }
 
     // MARK: - Tab 1: 通用

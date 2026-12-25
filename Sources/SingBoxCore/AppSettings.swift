@@ -55,6 +55,7 @@ public final class AppSettings: @unchecked Sendable {
         static let legacyPinnedGroupTags = "pinnedGroupTags"
         static let groupOrder = "groupOrder"
         static let hiddenGroupTags = "hiddenGroupTags"
+        static let expandedGroupTags = "expandedGroupTags"
         static let updateCheckFrequency = "updateCheckFrequency"
         static let lastUpdateCheckTimestamp = "lastUpdateCheckTimestamp"
         static let configPath = "configPath"
@@ -121,6 +122,12 @@ public final class AppSettings: @unchecked Sendable {
     public var hiddenGroupTags: [String] {
         get { defaults.stringArray(forKey: Keys.hiddenGroupTags) ?? [] }
         set { defaults.set(newValue, forKey: Keys.hiddenGroupTags) }
+    }
+
+    /// Group tags explicitly expanded by the user in the main floating panel (defaults to `[]` — all collapsed).
+    public var expandedGroupTags: [String] {
+        get { defaults.stringArray(forKey: Keys.expandedGroupTags) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.expandedGroupTags) }
     }
 
     public var updateCheckFrequency: UpdateCheckFrequency {

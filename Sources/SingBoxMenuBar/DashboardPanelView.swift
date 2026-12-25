@@ -59,7 +59,6 @@ private struct PanelPillButtonStyle: ButtonStyle {
 
 /// Direction B · 精密仪表盘精修版 (348pt compact floating panel)
 struct DashboardPanelView: View {
-    @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
     @Bindable var uiState: DashboardPanelUIState
     let onOpenSettings: () -> Void
@@ -103,7 +102,7 @@ struct DashboardPanelView: View {
     }
 
     private var isDark: Bool {
-        colorScheme == .dark
+        appState.resolvedColorScheme == .dark
     }
 
     private var panelBackgroundTint: Color {
@@ -266,7 +265,7 @@ struct DashboardPanelView: View {
         .onChange(of: appState.orderedGroups.count) { _, _ in
             onPreferredHeightChange(currentLayoutHeights.panelHeight)
         }
-        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .environment(\.colorScheme, appState.resolvedColorScheme)
     }
 
     private func updateTopChromeHeight(_ height: CGFloat) {

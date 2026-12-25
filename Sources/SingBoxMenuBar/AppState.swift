@@ -16,15 +16,6 @@ extension AppearanceMode {
         case .dark: return NSAppearance(named: .darkAqua)
         }
     }
-
-    /// SwiftUI view-scoped ColorScheme (`nil` follows the window's effective appearance).
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
-        }
-    }
 }
 
 @MainActor
@@ -66,6 +57,7 @@ final class AppState {
     var apiBaseURLString: String
     var showMenuBarSpeed: Bool
     var appearanceMode: AppearanceMode
+    var systemColorScheme: ColorScheme = .light
     var showUpdateBadge: Bool
     var groupOrder: [String]
     var hiddenGroupTags: Set<String>
@@ -132,6 +124,7 @@ final class AppState {
     private var isIntentionalDaemonMutation: Bool = false
     private var sleepObserver: NSObjectProtocol?
     private var wakeObserver: NSObjectProtocol?
+    private var appearanceObserver: NSKeyValueObservation?
     private var wakeTask: Task<Void, Never>?
     private var client: SingBoxGRPCWebClient?
     private var connectTask: Task<Void, Never>?
@@ -163,9 +156,11 @@ final class AppState {
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
         self.appearanceMode = settings.appearanceMode
+        self.systemColorScheme = Self.currentSystemColorScheme()
         self.showUpdateBadge = settings.showUpdateBadge
         self.groupOrder = settings.groupOrder
         self.hiddenGroupTags = Set(settings.hiddenGroupTags)
+        self.expandedGroupTags = Set(settings.expandedGroupTags)
         self.updateCheckFrequency = settings.updateCheckFrequency
         self.lastUpdateCheckDate = settings.lastUpdateCheckDate
         self.configPath = settings.configPath
@@ -187,6 +182,22 @@ final class AppState {
     }
 
     // MARK: - Derived Properties
+
+    /// Always-concrete `ColorScheme` (never `nil`) so SwiftUI never hits the
+    /// `.preferredColorScheme(.dark)` -> `nil` latching bug when switching back to `跟随系统`.
+    var resolvedColorScheme: ColorScheme {
+        switch appearanceMode {
+        case .system: return systemColorScheme
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    private static func currentSystemColorScheme() -> ColorScheme {
+        guard let app = NSApp else { return .light }
+        let match = app.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        return match == .darkAqua ? .dark : .light
+    }
 
     /// Visible outbound groups in display order (used by the main floating panel).
     var orderedGroups: [ProxyGroup] {
@@ -261,12 +272,30 @@ final class AppState {
 
     func start() {
         installSleepWakeObservers()
+        installSystemAppearanceObserver()
         Task { [weak self] in
             guard let self else { return }
             await self.refreshHelperStatus()
             self.inspectRuleSets()
             if !(self.helperInstalled && self.helperStatus?.running == false) {
                 self.reconnect(force: false)
+            }
+        }
+    }
+
+    private func installSystemAppearanceObserver() {
+        guard appearanceObserver == nil, let app = NSApp else { return }
+        systemColorScheme = Self.currentSystemColorScheme()
+        appearanceObserver = app.observe(\.effectiveAppearance, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let updated = Self.currentSystemColorScheme()
+                if self.systemColorScheme != updated {
+                    self.systemColorScheme = updated
+                    if self.appearanceMode == .system {
+                        self.onAppearanceModeChanged?(.system)
+                    }
+                }
             }
         }
     }
@@ -479,10 +508,6 @@ final class AppState {
                     for try await groupList in activeClient.subscribeGroups() {
                         if Task.isCancelled { return }
                         self.groups = groupList
-                        if self.expandedGroupTags.isEmpty,
-                           let defaultTag = ProxyGroupOrdering.defaultAutoExpandTag(in: self.orderedGroups) {
-                            self.expandedGroupTags.insert(defaultTag)
-                        }
                     }
                     // Clean EOF from server while still connected: briefly pause before re-subscribing.
                     if Task.isCancelled || !self.isPanelVisible || !self.connectionState.isConnected || self.client !== activeClient {
@@ -1197,10 +1222,6 @@ final class AppState {
 
         if let batch {
             self.groups = batch
-            if self.expandedGroupTags.isEmpty,
-               let defaultTag = ProxyGroupOrdering.defaultAutoExpandTag(in: self.orderedGroups) {
-                self.expandedGroupTags.insert(defaultTag)
-            }
         }
     }
 
@@ -1210,6 +1231,7 @@ final class AppState {
         } else {
             expandedGroupTags.insert(tag)
         }
+        settings.expandedGroupTags = Array(expandedGroupTags).sorted()
     }
 
     func isGroupHidden(_ tag: String) -> Bool {
@@ -1219,7 +1241,9 @@ final class AppState {
     func setGroupHidden(_ tag: String, hidden: Bool) {
         if hidden {
             hiddenGroupTags.insert(tag)
-            expandedGroupTags.remove(tag)
+            if expandedGroupTags.remove(tag) != nil {
+                settings.expandedGroupTags = Array(expandedGroupTags).sorted()
+            }
         } else {
             hiddenGroupTags.remove(tag)
         }
