@@ -42,9 +42,9 @@ final class AppState {
     // UI Preferences (mirrored for SwiftUI reactivity)
     var apiBaseURLString: String
     var showMenuBarSpeed: Bool
-    var hideIdleSpeed: Bool
     var showUpdateBadge: Bool
-    var pinnedGroupTags: [String]
+    var groupOrder: [String]
+    var hiddenGroupTags: Set<String>
     var updateCheckFrequency: UpdateCheckFrequency
     var configPath: String
     var proxyEnvTemplate: String
@@ -137,9 +137,9 @@ final class AppState {
 
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
-        self.hideIdleSpeed = settings.hideIdleSpeed
         self.showUpdateBadge = settings.showUpdateBadge
-        self.pinnedGroupTags = settings.pinnedGroupTags
+        self.groupOrder = settings.groupOrder
+        self.hiddenGroupTags = Set(settings.hiddenGroupTags)
         self.updateCheckFrequency = settings.updateCheckFrequency
         self.lastUpdateCheckDate = settings.lastUpdateCheckDate
         self.configPath = settings.configPath
@@ -162,8 +162,14 @@ final class AppState {
 
     // MARK: - Derived Properties
 
+    /// Visible outbound groups in display order (used by the main floating panel).
     var orderedGroups: [ProxyGroup] {
-        ProxyGroupOrdering.ordered(groups, pinnedTags: pinnedGroupTags)
+        ProxyGroupOrdering.ordered(groups, customOrder: groupOrder, hiddenTags: hiddenGroupTags)
+    }
+
+    /// All discovered outbound groups in configured order including hidden ones (used by Settings Tab 1).
+    var manageableGroups: [ProxyGroup] {
+        ProxyGroupOrdering.allOrdered(groups, customOrder: groupOrder)
     }
 
     var shouldShowUpdateDot: Bool {
@@ -447,8 +453,9 @@ final class AppState {
                     for try await groupList in activeClient.subscribeGroups() {
                         if Task.isCancelled { return }
                         self.groups = groupList
-                        if self.expandedGroupTags.isEmpty, let first = self.orderedGroups.first {
-                            self.expandedGroupTags.insert(first.tag)
+                        if self.expandedGroupTags.isEmpty,
+                           let defaultTag = ProxyGroupOrdering.defaultAutoExpandTag(in: self.orderedGroups) {
+                            self.expandedGroupTags.insert(defaultTag)
                         }
                     }
                     // Clean EOF from server while still connected: briefly pause before re-subscribing.
@@ -1136,6 +1143,41 @@ final class AppState {
         }
     }
 
+    /// Performs a lightweight one-shot group snapshot read when Settings opens directly from the
+    /// right-click menu while `SubscribeGroups` has not yet run for the panel.
+    func refreshGroupsSnapshotIfNeeded(force: Bool = false) async {
+        guard force || groups.isEmpty else { return }
+        guard connectionState.isConnected, let activeClient = client else { return }
+
+        let fetchTask = Task<[ProxyGroup]?, Never> {
+            do {
+                for try await batch in activeClient.subscribeGroups() {
+                    if Task.isCancelled { return nil }
+                    return batch
+                }
+            } catch {
+                return nil
+            }
+            return nil
+        }
+
+        let timeoutTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            fetchTask.cancel()
+        }
+
+        let batch = await fetchTask.value
+        timeoutTask.cancel()
+
+        if let batch {
+            self.groups = batch
+            if self.expandedGroupTags.isEmpty,
+               let defaultTag = ProxyGroupOrdering.defaultAutoExpandTag(in: self.orderedGroups) {
+                self.expandedGroupTags.insert(defaultTag)
+            }
+        }
+    }
+
     func toggleGroupExpanded(_ tag: String) {
         if expandedGroupTags.contains(tag) {
             expandedGroupTags.remove(tag)
@@ -1144,13 +1186,48 @@ final class AppState {
         }
     }
 
-    func togglePinnedGroup(_ tag: String) {
-        if let idx = pinnedGroupTags.firstIndex(of: tag) {
-            pinnedGroupTags.remove(at: idx)
+    func isGroupHidden(_ tag: String) -> Bool {
+        hiddenGroupTags.contains(tag)
+    }
+
+    func setGroupHidden(_ tag: String, hidden: Bool) {
+        if hidden {
+            hiddenGroupTags.insert(tag)
+            expandedGroupTags.remove(tag)
         } else {
-            pinnedGroupTags.append(tag)
+            hiddenGroupTags.remove(tag)
         }
-        settings.pinnedGroupTags = pinnedGroupTags
+        settings.hiddenGroupTags = Array(hiddenGroupTags).sorted()
+    }
+
+    func moveGroup(at index: Int, direction: Int) {
+        var tags = manageableGroups.map(\.tag)
+        let targetIndex = index + direction
+        guard tags.indices.contains(index), tags.indices.contains(targetIndex) else { return }
+        tags.swapAt(index, targetIndex)
+        groupOrder = tags
+        settings.groupOrder = tags
+    }
+
+    func moveGroup(tag sourceTag: String, toTag destinationTag: String) {
+        guard sourceTag != destinationTag else { return }
+        var tags = manageableGroups.map(\.tag)
+        guard let fromIdx = tags.firstIndex(of: sourceTag),
+              let toIdx = tags.firstIndex(of: destinationTag) else { return }
+        let moved = tags.remove(at: fromIdx)
+        tags.insert(moved, at: toIdx)
+        groupOrder = tags
+        settings.groupOrder = tags
+    }
+
+    func resetGroupOrderToSmartDefault() {
+        groupOrder = []
+        settings.groupOrder = []
+    }
+
+    func showAllGroups() {
+        hiddenGroupTags.removeAll()
+        settings.hiddenGroupTags = []
     }
 
     func handlePowerToggle() {
@@ -1215,12 +1292,6 @@ final class AppState {
         showMenuBarSpeed = enabled
         settings.showMenuBarSpeed = enabled
         restartStatusStreamOnly()
-        onStatusBarNeedsUpdate?()
-    }
-
-    func updateHideIdleSpeed(_ enabled: Bool) {
-        hideIdleSpeed = enabled
-        settings.hideIdleSpeed = enabled
         onStatusBarNeedsUpdate?()
     }
 

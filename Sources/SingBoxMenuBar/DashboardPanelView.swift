@@ -5,11 +5,50 @@ import SwiftUI
 @MainActor
 @Observable
 final class DashboardPanelUIState {
+    var maxPanelHeight: CGFloat = FloatingPanelController.absoluteMaxPanelHeight
     var isHoveringUpdateCheck: Bool = false
+    var hoveredRoutingMode: String?
+    var hoveredTakeoverMode: TakeoverMode?
+    var hoveredGroupTag: String?
+    var hoveredPingGroupTag: String?
+    var hoveredNodeKey: String?
+    var hoveredFooterAction: String?
+}
+
+/// Reusable compact pill button style with hover/press micro-interactions (zero `@State` for CLT compatibility).
+private struct PanelPillButtonStyle: ButtonStyle {
+    let isHovered: Bool
+    let isDark: Bool
+    var cornerRadius: CGFloat = 5
+    var horizontalPadding: CGFloat = 7
+    var height: CGFloat = 22
+
+    func makeBody(configuration: Configuration) -> some View {
+        let baseOpacity: Double = isDark ? 0.08 : 0.055
+        let hoverOpacity: Double = isDark ? 0.14 : 0.105
+        let pressOpacity: Double = isDark ? 0.19 : 0.15
+        let fillOpacity = configuration.isPressed ? pressOpacity : (isHovered ? hoverOpacity : baseOpacity)
+        let borderOpacity = isHovered ? (isDark ? 0.18 : 0.14) : (isDark ? 0.10 : 0.08)
+
+        return configuration.label
+            .padding(.horizontal, horizontalPadding)
+            .frame(height: height)
+            .background(
+                Color.primary.opacity(fillOpacity),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Color.primary.opacity(borderOpacity), lineWidth: 0.5)
+            )
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
 }
 
 /// Direction B · 精密仪表盘精修版 (348pt compact floating panel)
 struct DashboardPanelView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
     @Bindable var uiState: DashboardPanelUIState
     let onOpenSettings: () -> Void
@@ -20,6 +59,10 @@ struct DashboardPanelView: View {
     private let uploadAccent = Color(red: 0.39, green: 0.40, blue: 0.95)   // Indigo
     private let memoryAccent = Color(red: 0.05, green: 0.65, blue: 0.91)   // Sky Blue
     private let hairlineColor = Color.primary.opacity(0.09)
+
+    private var isDark: Bool {
+        colorScheme == .dark
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,15 +102,15 @@ struct DashboardPanelView: View {
                 hairline
             }
 
-            // 4. Header: SING-BOX CORE + Version/Status + Power + Routing Segmented Control
+            // 4. Header: SING-BOX CORE + Status + Native Power Switch + Routing & Takeover Segmented Bars
             headerSection
             hairline
 
-            // 5. 3-Column Monospaced Telemetry + Dual-Channel Sparkline + Session Bar
+            // 5. 3-Column Monospaced Telemetry + Smooth Dual-Channel Sparkline + Session / Quota Bar
             telemetrySection
             hairline
 
-            // 6. Collapsible Proxy Groups
+            // 6. Collapsible Proxy Groups (adaptive screen-aware height)
             proxyGroupsSection
             hairline
 
@@ -76,6 +119,8 @@ struct DashboardPanelView: View {
         }
         .frame(width: FloatingPanelController.panelWidth)
         .fixedSize(horizontal: false, vertical: true)
+        .ignoresSafeArea()
+        .clipShape(RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous))
         .background(
             GeometryReader { geo in
                 Color.clear
@@ -116,22 +161,25 @@ struct DashboardPanelView: View {
                             ProgressView()
                                 .controlSize(.mini)
                                 .scaleEffect(0.7)
+                                .frame(width: 11, height: 11)
                         }
                         Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 9)
                     .padding(.vertical, 4)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5))
+                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                     .foregroundStyle(.white)
+                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
 
                 Spacer()
             }
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 9)
         .background(Color.accentColor.opacity(0.09))
     }
@@ -151,8 +199,9 @@ struct DashboardPanelView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.mini)
+            .focusEffectDisabled()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color.red.opacity(0.11))
     }
@@ -168,7 +217,7 @@ struct DashboardPanelView: View {
                 .lineLimit(2)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(Color.primary.opacity(0.05))
     }
@@ -185,7 +234,7 @@ struct DashboardPanelView: View {
                 .lineLimit(2)
             Spacer(minLength: 4)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Color.orange.opacity(0.13))
     }
@@ -195,13 +244,14 @@ struct DashboardPanelView: View {
             ProgressView()
                 .controlSize(.mini)
                 .scaleEffect(0.75)
+                .frame(width: 12, height: 12)
             Text(label)
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(2)
             Spacer()
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 7)
         .background(Color.accentColor.opacity(0.10))
     }
@@ -226,9 +276,11 @@ struct DashboardPanelView: View {
                         .font(.system(size: 10.5, weight: .semibold))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
                 .foregroundStyle(Color.accentColor)
                 .disabled(appState.isDaemonBusy)
             }
@@ -237,26 +289,41 @@ struct DashboardPanelView: View {
             } label: {
                 Text("说明 ↗")
                     .font(.system(size: 10.5, weight: .medium))
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusEffectDisabled()
             .foregroundStyle(appState.helperInstalled ? Color.secondary : Color.accentColor)
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 6.5)
         .background(Color.accentColor.opacity(0.10))
     }
 
-    // MARK: - Header & Routing
+    // MARK: - Header, Routing & Takeover
 
     private var headerSection: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text("SING-BOX CORE")
-                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                            .tracking(0.8)
+                    Text("SING-BOX CORE")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(statusDotColor)
+                            .frame(width: 7, height: 7)
+
+                        Text(statusLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.primary)
+
+                        Text(headerMetaSuffix)
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
 
                         Button {
                             Task { await appState.checkCoreUpdate(force: true) }
@@ -269,10 +336,10 @@ struct DashboardPanelView: View {
                                 } else {
                                     Image(systemName: "arrow.triangle.2.circlepath")
                                         .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(uiState.isHoveringUpdateCheck ? .primary : .secondary)
+                                        .foregroundStyle(uiState.isHoveringUpdateCheck ? .primary : .tertiary)
                                 }
                             }
-                            .frame(width: 18, height: 18)
+                            .frame(width: 16, height: 16)
                             .background(
                                 Circle().fill(uiState.isHoveringUpdateCheck ? Color.primary.opacity(0.08) : Color.clear)
                             )
@@ -285,65 +352,47 @@ struct DashboardPanelView: View {
                         }
                         .help("检查 sing-box 核心版本更新")
                     }
-
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(statusDotColor)
-                            .frame(width: 7, height: 7)
-                        Text(statusLabel)
-                            .font(.system(size: 12.5, weight: .semibold, design: appState.connectionState.isConnected ? .monospaced : .default))
-                        Text("v\(appState.coreVersion)")
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                    }
                 }
 
                 Spacer()
 
-                Button {
-                    appState.handlePowerToggle()
-                } label: {
-                    Group {
-                        if appState.isDaemonBusy {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.7)
-                        } else {
-                            Image(systemName: "power")
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(appState.isCoreEffectivelyRunning ? downloadAccent : .secondary)
-                        }
-                    }
-                    .frame(width: 28, height: 28)
-                    .background(
-                        (appState.isCoreEffectivelyRunning ? downloadAccent.opacity(0.14) : Color.primary.opacity(0.06)),
-                        in: Circle()
-                    )
-                    .overlay(
-                        Circle().stroke(
-                            appState.isCoreEffectivelyRunning ? downloadAccent.opacity(0.35) : hairlineColor,
-                            lineWidth: 0.75
+                // Compact native macOS pill switch (swaps cleanly to mini ProgressView while busy)
+                Group {
+                    if appState.isDaemonBusy {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.75)
+                            .frame(width: 32, height: 18)
+                    } else {
+                        Toggle(
+                            "",
+                            isOn: Binding(
+                                get: { appState.isCoreEffectivelyRunning },
+                                set: { _ in appState.handlePowerToggle() }
+                            )
                         )
-                    )
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                        .controlSize(.small)
+                        .tint(downloadAccent)
+                        .focusEffectDisabled()
+                        .help(powerButtonHelpText)
+                    }
                 }
-                .buttonStyle(.plain)
-                .disabled(appState.isDaemonBusy)
-                .help(powerButtonHelpText)
             }
 
-            // ROUTING segmented bar
+            // ROUTING segmented bar (规则 | 全局 | 直连)
             HStack(spacing: 8) {
                 Text("ROUTING")
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .tracking(0.6)
                     .foregroundStyle(.secondary)
+                    .frame(width: 48, alignment: .leading)
 
                 HStack(spacing: 2) {
                     ForEach(appState.clashModes, id: \.self) { mode in
                         let selected = mode.lowercased() == appState.currentClashMode.lowercased()
+                        let hovered = uiState.hoveredRoutingMode == mode && !selected
                         Button {
                             appState.setClashMode(mode)
                         } label: {
@@ -352,18 +401,32 @@ struct DashboardPanelView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 4)
                                 .background(
-                                    selected ? Color.primary.opacity(0.11) : Color.clear,
-                                    in: RoundedRectangle(cornerRadius: 5)
+                                    segmentFill(selected: selected, hovered: hovered),
+                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                        .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: 0.5)
+                                )
+                                .shadow(
+                                    color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
+                                    radius: selected ? 1.5 : 0,
+                                    y: selected ? 0.5 : 0
                                 )
                                 .foregroundStyle(selected ? .primary : .secondary)
+                                .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                         .disabled(!appState.connectionState.isConnected)
+                        .onHover { isOver in
+                            uiState.hoveredRoutingMode = isOver ? mode : (uiState.hoveredRoutingMode == mode ? nil : uiState.hoveredRoutingMode)
+                        }
                     }
                 }
                 .padding(2)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(hairlineColor, lineWidth: 0.5))
+                .background(segmentTrackBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
             }
 
             // Mutually exclusive Takeover Mode row: 接管 [TUN | 系统代理]
@@ -371,11 +434,12 @@ struct DashboardPanelView: View {
                 Text("接管")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.secondary)
-                    .frame(width: 44, alignment: .leading)
+                    .frame(width: 48, alignment: .leading)
 
                 HStack(spacing: 2) {
                     ForEach(TakeoverMode.allCases) { mode in
                         let selected = appState.takeoverMode == mode
+                        let hovered = uiState.hoveredTakeoverMode == mode && !selected
                         Button {
                             Task { await appState.setTakeoverMode(mode) }
                         } label: {
@@ -391,18 +455,32 @@ struct DashboardPanelView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                             .background(
-                                selected ? Color.primary.opacity(0.11) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 5)
+                                segmentFill(selected: selected, hovered: hovered),
+                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: 0.5)
+                            )
+                            .shadow(
+                                color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
+                                radius: selected ? 1.5 : 0,
+                                y: selected ? 0.5 : 0
                             )
                             .foregroundStyle(selected ? .primary : .secondary)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .focusEffectDisabled()
                         .disabled(appState.isDaemonBusy || !appState.helperInstalled)
+                        .onHover { isOver in
+                            uiState.hoveredTakeoverMode = isOver ? mode : (uiState.hoveredTakeoverMode == mode ? nil : uiState.hoveredTakeoverMode)
+                        }
                     }
                 }
                 .padding(2)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
-                .overlay(RoundedRectangle(cornerRadius: 7).stroke(hairlineColor, lineWidth: 0.5))
+                .background(segmentTrackBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
                 .opacity((appState.isDaemonBusy || !appState.helperInstalled) ? 0.55 : 1.0)
                 .help(appState.helperInstalled
                       ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
@@ -410,7 +488,25 @@ struct DashboardPanelView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
+    }
+
+    private var segmentTrackBackground: Color {
+        Color.primary.opacity(isDark ? 0.08 : 0.055)
+    }
+
+    private var activeSegmentBorder: Color {
+        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+    }
+
+    private func segmentFill(selected: Bool, hovered: Bool) -> Color {
+        if selected {
+            return isDark ? Color.white.opacity(0.16) : Color(nsColor: .controlBackgroundColor)
+        }
+        if hovered {
+            return Color.primary.opacity(isDark ? 0.06 : 0.045)
+        }
+        return .clear
     }
 
     private var powerButtonHelpText: String {
@@ -439,15 +535,20 @@ struct DashboardPanelView: View {
 
     private var statusLabel: String {
         switch appState.connectionState {
-        case .connected:
-            return appState.takeoverMode.runningBadgeTitle
-        case .connecting:
-            return "连接中"
-        case .stopped:
-            return "已停止"
-        case .disconnected:
-            return "未连接"
+        case .connected: return "运行中"
+        case .connecting: return "连接中"
+        case .stopped: return "已停止"
+        case .disconnected: return "未连接"
         }
+    }
+
+    private var headerMetaSuffix: String {
+        let modeText = appState.takeoverMode == .tun ? "TUN" : "PROXY"
+        let versionText = appState.coreVersion == "—" ? "" : " · v\(appState.coreVersion)"
+        if appState.connectionState.isConnected {
+            return "· \(modeText)\(versionText)"
+        }
+        return versionText
     }
 
     private func shortModeTitle(_ mode: String) -> String {
@@ -462,37 +563,42 @@ struct DashboardPanelView: View {
     // MARK: - Telemetry & Sparkline
 
     private var telemetrySection: some View {
-        VStack(spacing: 10) {
-            // 3-Column Monospaced Readout
+        VStack(spacing: 9) {
+            // 3-Column Monospaced Readout strictly aligned with the panel's 14pt outer horizontal axis
             HStack(spacing: 0) {
                 telemetryColumn(
                     title: "DOWNLOAD",
-                    value: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
-                    accent: downloadAccent
+                    formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
+                    accent: downloadAccent,
+                    leadingInset: 0,
+                    trailingInset: 8
                 )
                 Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
                 telemetryColumn(
                     title: "UPLOAD",
-                    value: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
-                    accent: uploadAccent
+                    formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
+                    accent: uploadAccent,
+                    leadingInset: 10,
+                    trailingInset: 8
                 )
                 Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
                 telemetryColumn(
                     title: "MEMORY",
-                    value: SpeedSmoother.formatByteCount(appState.memoryBytes),
-                    accent: memoryAccent
+                    formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
+                    accent: memoryAccent,
+                    leadingInset: 10,
+                    trailingInset: 0
                 )
             }
 
-            // Dual-channel Sparkline
+            // Frameless smooth Bezier dual-channel sparkline (right-aligned 42 slots)
             DualChannelSparkline(
                 samples: appState.speedHistory,
+                maxSlots: 42,
                 downloadColor: downloadAccent,
                 uploadColor: uploadAccent
             )
-            .frame(height: 44)
-            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).stroke(hairlineColor, lineWidth: 0.5))
+            .frame(height: 42)
 
             // Session Traffic / Subscription Quota Bar
             if case .available(let quota) = appState.subscriptionQuotaState {
@@ -502,11 +608,11 @@ struct DashboardPanelView: View {
             }
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 11)
+        .padding(.vertical, 10)
     }
 
     private func subscriptionQuotaBar(quota: SubscriptionQuotaInfo) -> some View {
-        let ratio = quota.usageRatio
+        let ratio = min(1.0, max(0.0, quota.usageRatio))
         let percent = Int(round(ratio * 100.0))
         let barColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.75 ? .orange : downloadAccent)
         let expirySuffix: String
@@ -535,7 +641,7 @@ struct DashboardPanelView: View {
                     if ratio > 0 {
                         Capsule()
                             .fill(barColor.opacity(0.88))
-                            .frame(width: max(4, geo.size.width * ratio))
+                            .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
                     }
                 }
             }
@@ -544,30 +650,45 @@ struct DashboardPanelView: View {
     }
 
     private var sessionTrafficBar: some View {
-        VStack(spacing: 4) {
+        let downBytes = max(0, appState.downlinkTotalBytes)
+        let upBytes = max(0, appState.uplinkTotalBytes)
+        let total = Double(downBytes + upBytes)
+        let downRatio = total > 0 ? Double(downBytes) / total : 0.0
+
+        return VStack(spacing: 4) {
             HStack {
                 Text("本次会话")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                 Spacer()
-                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.downlinkTotalBytes))))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(max(0, appState.uplinkTotalBytes))))")
+                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
 
             GeometryReader { geo in
-                let total = Double(max(0, appState.downlinkTotalBytes + appState.uplinkTotalBytes))
-                let downRatio = total > 0 ? Double(max(0, appState.downlinkTotalBytes)) / total : 0.0
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.07))
-                    if total > 0 {
+                    if downBytes > 0 && upBytes > 0 {
+                        let available = max(0, geo.size.width - 1)
+                        let downWidth = min(max(4, available * downRatio), max(4, available - 4))
+                        let upWidth = max(4, available - downWidth)
                         HStack(spacing: 1) {
                             Capsule()
                                 .fill(downloadAccent.opacity(0.85))
-                                .frame(width: max(4, geo.size.width * downRatio))
+                                .frame(width: downWidth)
                             Capsule()
                                 .fill(uploadAccent.opacity(0.85))
+                                .frame(width: upWidth)
                         }
+                    } else if downBytes > 0 {
+                        Capsule()
+                            .fill(downloadAccent.opacity(0.85))
+                            .frame(width: geo.size.width)
+                    } else if upBytes > 0 {
+                        Capsule()
+                            .fill(uploadAccent.opacity(0.85))
+                            .frame(width: geo.size.width)
                     }
                 }
             }
@@ -575,8 +696,15 @@ struct DashboardPanelView: View {
         }
     }
 
-    private func telemetryColumn(title: String, value: String, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+    private func telemetryColumn(
+        title: String,
+        formatted: String,
+        accent: Color,
+        leadingInset: CGFloat,
+        trailingInset: CGFloat
+    ) -> some View {
+        let parts = splitMetricValueAndUnit(formatted)
+        return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
                 Circle()
                     .fill(accent)
@@ -586,37 +714,58 @@ struct DashboardPanelView: View {
                     .tracking(0.5)
                     .foregroundStyle(.secondary)
             }
-            Text(value)
-                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(parts.number)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                if !parts.unit.isEmpty {
+                    Text(parts.unit)
+                        .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.82)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 6)
+        .padding(.leading, leadingInset)
+        .padding(.trailing, trailingInset)
+    }
+
+    private func splitMetricValueAndUnit(_ text: String) -> (number: String, unit: String) {
+        if let spaceIdx = text.firstIndex(of: " ") {
+            let num = String(text[..<spaceIdx])
+            let unit = String(text[text.index(after: spaceIdx)...])
+            return (num, unit)
+        }
+        return (text, "")
     }
 
     // MARK: - Proxy Groups
 
-    private var hasActiveTopBanners: Bool {
-        appState.needsEnvironmentSetup
-            || appState.connectionState.errorMessage != nil
-            || !appState.externalConflictPIDs.isEmpty
-            || appState.isDaemonBusy
-            || appState.toastMessage != nil
-            || (appState.hasCoreUpdate && appState.latestRelease != nil)
+    private var estimatedNonGroupsChromeHeight: Double {
+        var height = 0.0
+        if appState.needsEnvironmentSetup { height += 64.0 }
+        if appState.connectionState.errorMessage != nil { height += 44.0 }
+        if !appState.externalConflictPIDs.isEmpty { height += 44.0 }
+        if appState.isDaemonBusy, appState.daemonOperationLabel != nil { height += 36.0 }
+        if appState.toastMessage != nil { height += 32.0 }
+        if appState.hasCoreUpdate, appState.latestRelease != nil { height += 32.0 }
+        // Header (~116) + Telemetry (~146) + Groups title (~27) + Footer (~40) + Hairlines (~3)
+        height += 332.0
+        return height
     }
 
     private var proxyGroupsSection: some View {
         let ordered = appState.orderedGroups
-        let maxGroupsHeight: Double = hasActiveTopBanners ? 190.0 : 240.0
-        let scrollHeight = CGFloat(
-            ProxyGroupOrdering.estimatedListHeight(
-                groups: ordered,
-                expandedTags: appState.expandedGroupTags,
-                maxHeight: maxGroupsHeight
-            )
+        let availableGroupsMaxHeight = max(140.0, Double(uiState.maxPanelHeight) - estimatedNonGroupsChromeHeight)
+        let naturalHeight = ProxyGroupOrdering.naturalListHeight(
+            groups: ordered,
+            expandedTags: appState.expandedGroupTags
         )
+        let scrollHeight = CGFloat(min(naturalHeight, availableGroupsMaxHeight))
+        let isScrollable = naturalHeight > availableGroupsMaxHeight + 1.0
 
         return VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -636,31 +785,58 @@ struct DashboardPanelView: View {
             if ordered.isEmpty {
                 HStack {
                     Spacer()
-                    Text(appState.connectionState.isConnected ? "暂无可展示节点组" : "连接 sing-box API 后展示节点组")
+                    Text(emptyGroupsPlaceholderText)
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                     Spacer()
                 }
                 .padding(.vertical, 20)
             } else {
-                ScrollView(.vertical, showsIndicators: true) {
+                ScrollView(.vertical, showsIndicators: false) {
                     VStack(spacing: 0) {
-                        ForEach(ordered) { group in
+                        ForEach(Array(ordered.enumerated()), id: \.element.id) { index, group in
                             proxyGroupBlock(group)
-                            hairline
+                            if index < ordered.count - 1 {
+                                hairline
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: scrollHeight)
+                .mask {
+                    if isScrollable {
+                        VStack(spacing: 0) {
+                            Color.black
+                            LinearGradient(
+                                colors: [.black, .black.opacity(0.18)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                            .frame(height: 12)
+                        }
+                    } else {
+                        Color.black
+                    }
+                }
             }
         }
     }
 
+    private var emptyGroupsPlaceholderText: String {
+        if !appState.connectionState.isConnected {
+            return "连接 sing-box API 后展示节点组"
+        }
+        if !appState.groups.isEmpty && appState.orderedGroups.isEmpty {
+            return "所有节点组已在设置中隐藏"
+        }
+        return "暂无可展示节点组"
+    }
+
     private func proxyGroupBlock(_ group: ProxyGroup) -> some View {
         let isExpanded = appState.expandedGroupTags.contains(group.tag)
-        let isPinned = appState.pinnedGroupTags.contains(group.tag)
         let isTesting = appState.testingGroupTags.contains(group.tag)
+        let isHovered = uiState.hoveredGroupTag == group.tag
 
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
@@ -669,61 +845,93 @@ struct DashboardPanelView: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.secondary)
                             .frame(width: 10)
 
-                        if isPinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 8.5))
-                                .foregroundStyle(Color.accentColor)
-                        }
-
                         Text(group.tag)
                             .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.primary)
                             .lineLimit(1)
 
-                        Text(group.selected)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
+                        if group.isSelectedNestedGroup {
+                            Text("→ \(group.selected)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        } else {
+                            Text(group.selected)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
 
                         Spacer(minLength: 4)
 
                         if let delay = group.selectedDelay {
-                            Text("\(delay) ms")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .foregroundStyle(latencyColor(delay))
+                            if group.isSelectedNestedGroup {
+                                Text("\(delay) ms")
+                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(latencyColor(delay).opacity(0.55))
+                            } else {
+                                Text("\(delay) ms")
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(latencyColor(delay))
+                            }
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .focusEffectDisabled()
 
-                Button {
-                    appState.urlTest(groupTag: group.tag)
-                } label: {
-                    if isTesting {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.65)
-                            .frame(width: 34, height: 18)
-                    } else {
-                        Text("PING")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2.5)
-                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4))
-                            .foregroundStyle(.secondary)
+                // Fixed trailing PING column (36pt) so all rows align vertically even when PING is hidden.
+                if group.canURLTest {
+                    Button {
+                        appState.urlTest(groupTag: group.tag)
+                    } label: {
+                        if isTesting {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.62)
+                                .frame(width: 24, height: 14)
+                        } else {
+                            Text("PING")
+                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .buttonStyle(
+                        PanelPillButtonStyle(
+                            isHovered: uiState.hoveredPingGroupTag == group.tag,
+                            isDark: isDark,
+                            cornerRadius: 4,
+                            horizontalPadding: 5,
+                            height: 18
+                        )
+                    )
+                    .frame(width: 36, alignment: .trailing)
+                    .focusEffectDisabled()
+                    .disabled(isTesting || !appState.connectionState.isConnected)
+                    .onHover { over in
+                        uiState.hoveredPingGroupTag = over ? group.tag : (uiState.hoveredPingGroupTag == group.tag ? nil : uiState.hoveredPingGroupTag)
+                    }
+                    .help("对该节点组执行 URLTest 延迟测速")
+                } else {
+                    Color.clear
+                        .frame(width: 36, height: 18)
                 }
-                .buttonStyle(.plain)
-                .disabled(isTesting || !appState.connectionState.isConnected)
-                .help("对该节点组执行 URLTest 延迟测速")
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 8)
+            .padding(.vertical, 7.5)
+            .background(isHovered ? Color.primary.opacity(isDark ? 0.05 : 0.035) : Color.clear)
+            .onHover { over in
+                uiState.hoveredGroupTag = over ? group.tag : (uiState.hoveredGroupTag == group.tag ? nil : uiState.hoveredGroupTag)
+            }
 
             if isExpanded {
                 VStack(spacing: 2) {
@@ -739,6 +947,8 @@ struct DashboardPanelView: View {
 
     private func nodeRow(group: ProxyGroup, item: ProxyGroupItem) -> some View {
         let isSelected = item.tag == group.selected
+        let nodeKey = "\(group.tag)::\(item.tag)"
+        let isHovered = group.selectable && uiState.hoveredNodeKey == nodeKey
 
         return Button {
             guard group.selectable else { return }
@@ -758,22 +968,35 @@ struct DashboardPanelView: View {
 
                 Spacer(minLength: 6)
 
-                if item.urlTestDelay > 0 {
-                    // Inline proportional latency bar
-                    let ratio = min(1.0, max(0.12, Double(item.urlTestDelay) / 450.0))
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
-                        Capsule()
-                            .fill(latencyColor(item.urlTestDelay))
-                            .frame(width: 28 * ratio)
-                    }
-                    .frame(width: 28, height: 3)
-
-                    Text("\(item.urlTestDelay) ms")
-                        .font(.system(size: 10, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(latencyColor(item.urlTestDelay))
+                if item.isBuiltinNonProxy {
+                    Text(builtinOutboundLabel(item.type))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.tertiary)
                         .frame(width: 44, alignment: .trailing)
+                } else if item.urlTestDelay > 0 {
+                    if item.isNestedGroup {
+                        Text("→ \(item.urlTestDelay) ms")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(latencyColor(item.urlTestDelay).opacity(0.6))
+                            .frame(minWidth: 52, alignment: .trailing)
+                    } else {
+                        // Inline proportional latency bar
+                        let ratio = min(1.0, max(0.12, Double(item.urlTestDelay) / 450.0))
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.primary.opacity(0.08))
+                            Capsule()
+                                .fill(latencyColor(item.urlTestDelay))
+                                .frame(width: 28 * ratio)
+                        }
+                        .frame(width: 28, height: 3)
+
+                        Text("\(item.urlTestDelay) ms")
+                            .font(.system(size: 10, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(latencyColor(item.urlTestDelay))
+                            .frame(width: 44, alignment: .trailing)
+                    }
                 } else {
                     Text("—")
                         .font(.system(size: 10, design: .monospaced))
@@ -784,13 +1007,30 @@ struct DashboardPanelView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(
-                isSelected ? downloadAccent.opacity(0.10) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 6)
+                isSelected
+                    ? downloadAccent.opacity(isDark ? 0.14 : 0.10)
+                    : (isHovered ? Color.primary.opacity(isDark ? 0.06 : 0.045) : Color.clear),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .focusEffectDisabled()
         .disabled(!group.selectable)
+        .onHover { over in
+            if group.selectable {
+                uiState.hoveredNodeKey = over ? nodeKey : (uiState.hoveredNodeKey == nodeKey ? nil : uiState.hoveredNodeKey)
+            }
+        }
+    }
+
+    private func builtinOutboundLabel(_ type: String) -> String {
+        switch type.lowercased() {
+        case "direct": return "直连"
+        case "block", "reject": return "拦截"
+        case "dns": return "DNS"
+        default: return type
+        }
     }
 
     private func latencyColor(_ ms: Int32) -> Color {
@@ -823,12 +1063,20 @@ struct DashboardPanelView: View {
                 Text("Dashboard ↗")
                     .font(.system(size: 10.5, weight: .medium))
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3.5)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PanelPillButtonStyle(
+                    isHovered: uiState.hoveredFooterAction == "dashboard",
+                    isDark: isDark,
+                    cornerRadius: 5,
+                    horizontalPadding: 7,
+                    height: 22
+                )
+            )
             .focusEffectDisabled()
+            .onHover { over in
+                uiState.hoveredFooterAction = over ? "dashboard" : (uiState.hoveredFooterAction == "dashboard" ? nil : uiState.hoveredFooterAction)
+            }
             .help("打开 sing-box 官方 Web Dashboard")
 
             Button {
@@ -837,99 +1085,199 @@ struct DashboardPanelView: View {
                 Text("Proxy Env")
                     .font(.system(size: 10.5, weight: .medium))
                     .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3.5)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PanelPillButtonStyle(
+                    isHovered: uiState.hoveredFooterAction == "proxyenv",
+                    isDark: isDark,
+                    cornerRadius: 5,
+                    horizontalPadding: 7,
+                    height: 22
+                )
+            )
             .focusEffectDisabled()
+            .onHover { over in
+                uiState.hoveredFooterAction = over ? "proxyenv" : (uiState.hoveredFooterAction == "proxyenv" ? nil : uiState.hoveredFooterAction)
+            }
             .help("复制终端代理环境变量")
 
             Button {
                 onOpenSettings()
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(width: 24, height: 22)
-                    .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .frame(width: 14)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(
+                PanelPillButtonStyle(
+                    isHovered: uiState.hoveredFooterAction == "settings",
+                    isDark: isDark,
+                    cornerRadius: 5,
+                    horizontalPadding: 5,
+                    height: 22
+                )
+            )
             .focusEffectDisabled()
+            .onHover { over in
+                uiState.hoveredFooterAction = over ? "settings" : (uiState.hoveredFooterAction == "settings" ? nil : uiState.hoveredFooterAction)
+            }
             .help("打开设置（⌘,）")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 9)
     }
 }
 
-// MARK: - Dual-Channel Sparkline Canvas
+// MARK: - Smooth Frameless Dual-Channel Sparkline Canvas
 
 struct DualChannelSparkline: View {
     let samples: [SpeedSample]
+    let maxSlots: Int
     let downloadColor: Color
     let uploadColor: Color
 
     var body: some View {
         Canvas { context, size in
-            let insetX: CGFloat = 4
-            let insetY: CGFloat = 5
-            let plotW = max(1, size.width - insetX * 2)
+            let insetY: CGFloat = 4
+            let plotW = max(1, size.width)
             let plotH = max(1, size.height - insetY * 2)
+            let bottomY = insetY + plotH
 
-            // Subtle mid baseline
+            // Delicate 50% dashed midline
             var midLine = Path()
-            midLine.move(to: CGPoint(x: insetX, y: insetY + plotH * 0.5))
-            midLine.addLine(to: CGPoint(x: insetX + plotW, y: insetY + plotH * 0.5))
+            midLine.move(to: CGPoint(x: 0, y: insetY + plotH * 0.5))
+            midLine.addLine(to: CGPoint(x: plotW, y: insetY + plotH * 0.5))
             context.stroke(
                 midLine,
-                with: .color(.primary.opacity(0.06)),
-                style: StrokeStyle(lineWidth: 0.5, dash: [3, 3])
+                with: .color(.primary.opacity(0.075)),
+                style: StrokeStyle(lineWidth: 0.5, dash: [2.5, 3])
+            )
+
+            // Crisp bottom baseline hairline
+            var baseLine = Path()
+            baseLine.move(to: CGPoint(x: 0, y: bottomY))
+            baseLine.addLine(to: CGPoint(x: plotW, y: bottomY))
+            context.stroke(
+                baseLine,
+                with: .color(.primary.opacity(0.10)),
+                style: StrokeStyle(lineWidth: 0.5)
             )
 
             guard samples.count >= 2 else { return }
 
-            let maxRate = max(
-                1024.0,
-                samples.reduce(0.0) { acc, item in
-                    max(acc, max(item.downlinkBytesPerSecond, item.uplinkBytesPerSecond))
-                }
-            )
+            let rawMax = samples.reduce(0.0) { acc, item in
+                max(acc, max(item.downlinkBytesPerSecond, item.uplinkBytesPerSecond))
+            }
+            // 12% top headroom so peaks never kiss the top edge
+            let maxRate = max(1024.0, rawMax * 1.12)
 
-            let stepX = plotW / CGFloat(samples.count - 1)
+            // Right-aligned fixed-slot X layout so cold-start 2–5 points never stretch across full width
+            let slotCount = max(2, maxSlots)
+            let visibleSamples = samples.count > slotCount ? Array(samples.suffix(slotCount)) : samples
+            let stepX = plotW / CGFloat(slotCount - 1)
+            let startSlot = slotCount - visibleSamples.count
 
-            func makePath(value: (SpeedSample) -> Double) -> Path {
-                var path = Path()
-                for (index, sample) in samples.enumerated() {
-                    let x = insetX + CGFloat(index) * stepX
+            func points(for value: (SpeedSample) -> Double) -> [CGPoint] {
+                visibleSamples.enumerated().map { index, sample in
+                    let x = CGFloat(startSlot + index) * stepX
                     let norm = min(1.0, max(0.0, value(sample) / maxRate))
-                    let y = insetY + plotH - CGFloat(norm) * plotH
-                    if index == 0 {
-                        path.move(to: CGPoint(x: x, y: y))
+                    let y = bottomY - CGFloat(norm) * plotH
+                    return CGPoint(x: x, y: y)
+                }
+            }
+
+            func smoothPath(from pts: [CGPoint]) -> Path {
+                var path = Path()
+                guard let first = pts.first else { return path }
+                path.move(to: first)
+                guard pts.count >= 2 else { return path }
+                if pts.count == 2 {
+                    path.addLine(to: pts[1])
+                    return path
+                }
+
+                // Monotone cubic Hermite interpolation (Fritsch-Carlson) for smooth, zero-overshoot instrument curves.
+                let n = pts.count
+                var dx = [CGFloat](repeating: 0, count: n - 1)
+                var dy = [CGFloat](repeating: 0, count: n - 1)
+                var slopes = [CGFloat](repeating: 0, count: n - 1)
+                for i in 0..<(n - 1) {
+                    dx[i] = max(0.001, pts[i + 1].x - pts[i].x)
+                    dy[i] = pts[i + 1].y - pts[i].y
+                    slopes[i] = dy[i] / dx[i]
+                }
+
+                var tangents = [CGFloat](repeating: 0, count: n)
+                tangents[0] = slopes[0]
+                tangents[n - 1] = slopes[n - 2]
+                for i in 1..<(n - 1) {
+                    if slopes[i - 1] * slopes[i] <= 0 {
+                        tangents[i] = 0
                     } else {
-                        path.addLine(to: CGPoint(x: x, y: y))
+                        tangents[i] = (slopes[i - 1] + slopes[i]) * 0.5
                     }
+                }
+
+                // Limit tangents to preserve monotonicity & prevent vertical overshoot
+                for i in 0..<(n - 1) {
+                    if abs(slopes[i]) < 0.0001 {
+                        tangents[i] = 0
+                        tangents[i + 1] = 0
+                    } else {
+                        let a = tangents[i] / slopes[i]
+                        let b = tangents[i + 1] / slopes[i]
+                        let mag = hypot(a, b)
+                        if mag > 3.0 {
+                            let scale = 3.0 / mag
+                            tangents[i] = scale * a * slopes[i]
+                            tangents[i + 1] = scale * b * slopes[i]
+                        }
+                    }
+                }
+
+                for i in 0..<(n - 1) {
+                    let p0 = pts[i]
+                    let p1 = pts[i + 1]
+                    let h = dx[i]
+                    let c1y = min(bottomY, max(insetY, p0.y + tangents[i] * h / 3.0))
+                    let c2y = min(bottomY, max(insetY, p1.y - tangents[i + 1] * h / 3.0))
+                    let c1 = CGPoint(x: p0.x + h / 3.0, y: c1y)
+                    let c2 = CGPoint(x: p1.x - h / 3.0, y: c2y)
+                    path.addCurve(to: p1, control1: c1, control2: c2)
                 }
                 return path
             }
 
-            let downLine = makePath { $0.downlinkBytesPerSecond }
-            var downFill = downLine
-            downFill.addLine(to: CGPoint(x: insetX + plotW, y: insetY + plotH))
-            downFill.addLine(to: CGPoint(x: insetX, y: insetY + plotH))
-            downFill.closeSubpath()
+            let downPts = points { $0.downlinkBytesPerSecond }
+            let downLine = smoothPath(from: downPts)
+            if let firstX = downPts.first?.x, let lastX = downPts.last?.x {
+                var downFill = downLine
+                downFill.addLine(to: CGPoint(x: lastX, y: bottomY))
+                downFill.addLine(to: CGPoint(x: firstX, y: bottomY))
+                downFill.closeSubpath()
 
-            context.fill(
-                downFill,
-                with: .linearGradient(
-                    Gradient(colors: [downloadColor.opacity(0.26), downloadColor.opacity(0.02)]),
-                    startPoint: CGPoint(x: 0, y: insetY),
-                    endPoint: CGPoint(x: 0, y: insetY + plotH)
+                context.fill(
+                    downFill,
+                    with: .linearGradient(
+                        Gradient(colors: [downloadColor.opacity(0.24), downloadColor.opacity(0.01)]),
+                        startPoint: CGPoint(x: 0, y: insetY),
+                        endPoint: CGPoint(x: 0, y: bottomY)
+                    )
                 )
+            }
+            context.stroke(
+                downLine,
+                with: .color(downloadColor),
+                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
             )
-            context.stroke(downLine, with: .color(downloadColor), style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
 
-            let upLine = makePath { $0.uplinkBytesPerSecond }
-            context.stroke(upLine, with: .color(uploadColor.opacity(0.9)), style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
+            let upPts = points { $0.uplinkBytesPerSecond }
+            let upLine = smoothPath(from: upPts)
+            context.stroke(
+                upLine,
+                with: .color(uploadColor.opacity(0.88)),
+                style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
+            )
         }
     }
 }

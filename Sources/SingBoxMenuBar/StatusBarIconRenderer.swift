@@ -12,18 +12,16 @@ enum StatusBarIconVisualState: Equatable, Hashable {
 struct StatusBarRenderSnapshot: Equatable, Hashable {
     let visualState: StatusBarIconVisualState
     let showUpdateDot: Bool
-    let upText: String?
-    let downText: String?
+    let speedDisplay: StatusBarSpeedDisplay
 
     var displaysSpeed: Bool {
-        upText != nil && downText != nil
+        speedDisplay.showsSpeedColumns
     }
 
     static func make(
         connectionState: ConnectionState,
         speed: SmoothedSpeed,
         showSpeed: Bool,
-        hideIdle: Bool,
         showUpdateDot: Bool
     ) -> StatusBarRenderSnapshot {
         let visualState: StatusBarIconVisualState
@@ -36,22 +34,34 @@ struct StatusBarRenderSnapshot: Equatable, Hashable {
             visualState = .disconnected
         }
 
-        let displaySpeed = showSpeed && connectionState.isConnected && !(hideIdle && speed.isIdle)
+        let speedDisplay = StatusBarSpeedFormatting.make(
+            connectionState: connectionState,
+            speed: speed,
+            showSpeed: showSpeed
+        )
         return StatusBarRenderSnapshot(
             visualState: visualState,
             showUpdateDot: showUpdateDot,
-            upText: displaySpeed ? "↑ \(SpeedSmoother.formatMenuBarRate(speed.uplinkBytesPerSecond))" : nil,
-            downText: displaySpeed ? "↓ \(SpeedSmoother.formatMenuBarRate(speed.downlinkBytesPerSecond))" : nil
+            speedDisplay: speedDisplay
         )
     }
 }
 
 @MainActor
 enum StatusBarIconRenderer {
-    private static var iconOnlyCache: [StatusBarRenderSnapshot: NSImage] = [:]
+    private static var staticCache: [StatusBarRenderSnapshot: NSImage] = [:]
 
+    private static let arrowFont = NSFont.systemFont(ofSize: 8.5, weight: .semibold)
     private static let speedFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .medium)
-    private static let speedParagraphStyle: NSParagraphStyle = {
+
+    private static let arrowParagraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        style.lineBreakMode = .byClipping
+        return style
+    }()
+
+    private static let valueParagraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.alignment = .right
         style.lineBreakMode = .byClipping
@@ -59,14 +69,15 @@ enum StatusBarIconRenderer {
     }()
 
     /// Renders the approved 18x18pt Concept 4 Twin Wing S (瑞士双翼) menu bar icon
-    /// (plus optional static blue update dot and compact 2-line speed readout) into a single `NSImage`
+    /// plus optional static blue update dot and locked-width two-column speed readout into a single `NSImage`
     /// for `NSStatusBarButton.image`, avoiding custom layer-backed subviews that trigger replicant loops.
     static func makeStatusBarImage(for snapshot: StatusBarRenderSnapshot) -> NSImage {
-        if !snapshot.displaysSpeed, let cached = iconOnlyCache[snapshot] {
+        let isCacheable = !snapshot.displaysSpeed || snapshot.speedDisplay.isDisconnectedPlaceholder
+        if isCacheable, let cached = staticCache[snapshot] {
             return cached
         }
 
-        let size = snapshot.displaysSpeed ? NSSize(width: 68, height: 22) : NSSize(width: 22, height: 22)
+        let size = NSSize(width: snapshot.speedDisplay.fixedImageWidth, height: 22.0)
         let usesTemplate = !snapshot.showUpdateDot
 
         let image = NSImage(size: size, flipped: false) { _ in
@@ -89,24 +100,55 @@ enum StatusBarIconRenderer {
                 NSBezierPath(ovalIn: dotRect).fill()
             }
 
-            if let upText = snapshot.upText, let downText = snapshot.downText {
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: speedFont,
-                    .foregroundColor: foregroundColor,
-                    .paragraphStyle: speedParagraphStyle
+            let speed = snapshot.speedDisplay
+            if speed.showsSpeedColumns, let upValue = speed.upValueText, let downValue = speed.downValueText {
+                // Column 1 (fixed X = 23.0, width = 7.0): strictly aligned ↑ and ↓ arrows that never shift horizontally.
+                let upArrowAlpha: CGFloat = speed.isDisconnectedPlaceholder ? 0.45 : (speed.isUpMuted ? 0.55 : 0.85)
+                let downArrowAlpha: CGFloat = speed.isDisconnectedPlaceholder ? 0.45 : (speed.isDownMuted ? 0.55 : 0.85)
+
+                let upArrowAttrs: [NSAttributedString.Key: Any] = [
+                    .font: arrowFont,
+                    .foregroundColor: foregroundColor.withAlphaComponent(upArrowAlpha),
+                    .paragraphStyle: arrowParagraphStyle
                 ]
-                let upRect = NSRect(x: 22.0, y: 11.2, width: 44.0, height: 10.5)
-                let downRect = NSRect(x: 22.0, y: 1.2, width: 44.0, height: 10.5)
-                (upText as NSString).draw(in: upRect, withAttributes: attrs)
-                (downText as NSString).draw(in: downRect, withAttributes: attrs)
+                let downArrowAttrs: [NSAttributedString.Key: Any] = [
+                    .font: arrowFont,
+                    .foregroundColor: foregroundColor.withAlphaComponent(downArrowAlpha),
+                    .paragraphStyle: arrowParagraphStyle
+                ]
+
+                let upArrowRect = NSRect(x: 23.0, y: 11.4, width: 7.0, height: 10.5)
+                let downArrowRect = NSRect(x: 23.0, y: 1.4, width: 7.0, height: 10.5)
+                ("↑" as NSString).draw(in: upArrowRect, withAttributes: upArrowAttrs)
+                ("↓" as NSString).draw(in: downArrowRect, withAttributes: downArrowAttrs)
+
+                // Column 2 (fixed X = 30.0, width = 40.0): right-aligned pure value + unit only (monospacedDigit).
+                let upValueAlpha: CGFloat = speed.isUpMuted ? 0.58 : 1.0
+                let downValueAlpha: CGFloat = speed.isDownMuted ? 0.58 : 1.0
+
+                let upValueAttrs: [NSAttributedString.Key: Any] = [
+                    .font: speedFont,
+                    .foregroundColor: foregroundColor.withAlphaComponent(upValueAlpha),
+                    .paragraphStyle: valueParagraphStyle
+                ]
+                let downValueAttrs: [NSAttributedString.Key: Any] = [
+                    .font: speedFont,
+                    .foregroundColor: foregroundColor.withAlphaComponent(downValueAlpha),
+                    .paragraphStyle: valueParagraphStyle
+                ]
+
+                let upValueRect = NSRect(x: 30.0, y: 11.2, width: 40.0, height: 10.5)
+                let downValueRect = NSRect(x: 30.0, y: 1.2, width: 40.0, height: 10.5)
+                (upValue as NSString).draw(in: upValueRect, withAttributes: upValueAttrs)
+                (downValue as NSString).draw(in: downValueRect, withAttributes: downValueAttrs)
             }
 
             return true
         }
         image.isTemplate = usesTemplate
 
-        if !snapshot.displaysSpeed {
-            iconOnlyCache[snapshot] = image
+        if isCacheable {
+            staticCache[snapshot] = image
         }
         return image
     }

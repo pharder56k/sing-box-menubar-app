@@ -65,6 +65,19 @@ public struct ProxyGroupItem: Identifiable, Equatable, Hashable, Sendable {
     public let urlTestTime: Int64
     public let urlTestDelay: Int32
 
+    private static let builtinNonProxyTypes: Set<String> = ["direct", "block", "reject", "dns"]
+    private static let nestedGroupTypes: Set<String> = ["selector", "urltest", "fallback"]
+
+    /// True for built-in non-proxy outbounds (`direct`, `block`, `reject`, `dns`) that have no meaningful proxy latency.
+    public var isBuiltinNonProxy: Bool {
+        Self.builtinNonProxyTypes.contains(type.lowercased())
+    }
+
+    /// True when this item is itself a nested outbound group (`selector`, `urltest`, `fallback`).
+    public var isNestedGroup: Bool {
+        Self.nestedGroupTypes.contains(type.lowercased())
+    }
+
     public init(tag: String, type: String, urlTestTime: Int64 = 0, urlTestDelay: Int32 = 0) {
         self.tag = tag
         self.type = type
@@ -82,11 +95,45 @@ public struct ProxyGroup: Identifiable, Equatable, Hashable, Sendable {
     public let isExpand: Bool
     public let items: [ProxyGroupItem]
 
+    public var selectedItem: ProxyGroupItem? {
+        items.first(where: { $0.tag == selected })
+    }
+
+    /// True when all items in the group are built-in non-proxy outbounds (`direct`, `block`, `reject`, `dns`).
+    public var isPureBuiltinGroup: Bool {
+        if items.isEmpty {
+            return ["direct", "block", "reject", "dns"].contains(type.lowercased())
+        }
+        return items.allSatisfy(\.isBuiltinNonProxy)
+    }
+
+    /// True when the group contains at least one real proxy or testable nested outbound.
+    public var canURLTest: Bool {
+        !isPureBuiltinGroup && items.contains(where: { !$0.isBuiltinNonProxy })
+    }
+
+    /// True when the currently selected item in this group is itself a nested group (`selector`/`urltest`/`fallback`).
+    public var isSelectedNestedGroup: Bool {
+        selectedItem?.isNestedGroup ?? false
+    }
+
+    /// Meaningful latency for the selected item; explicitly `nil` for built-in non-proxy outbounds (`direct`/`block`/`reject`/`dns`).
     public var selectedDelay: Int32? {
-        guard let item = items.first(where: { $0.tag == selected }), item.urlTestDelay > 0 else {
+        guard let item = selectedItem, !item.isBuiltinNonProxy, item.urlTestDelay > 0 else {
             return nil
         }
         return item.urlTestDelay
+    }
+
+    /// Concise Chinese category label used in Settings group management.
+    public var categoryBadgeTitle: String {
+        if isPureBuiltinGroup || tag.uppercased() == "GLOBAL" {
+            return "工具"
+        }
+        if selectable {
+            return "手选"
+        }
+        return "自动"
     }
 
     public init(
@@ -117,39 +164,125 @@ public struct ClashModeSnapshot: Equatable, Sendable {
 }
 
 public enum ProxyGroupOrdering {
-    /// Orders proxy groups with matched `pinnedTags` first (preserving pinned order without duplicates),
-    /// followed by ALL remaining groups in original order so unmatched groups are never hidden.
-    public static func ordered(_ groups: [ProxyGroup], pinnedTags: [String]) -> [ProxyGroup] {
-        var seenPinned = Set<String>()
-        var pinned: [ProxyGroup] = []
-        for tag in pinnedTags where seenPinned.insert(tag).inserted {
+    private static let primaryPhrases: [String] = [
+        "节点选择", "手动选择", "代理选择", "openai", "claude", "gemini", "chatgpt"
+    ]
+    private static let primaryWordTokens: Set<String> = [
+        "proxy", "select", "manual", "ai"
+    ]
+
+    /// 4-tier smart default classification for groups without a custom order:
+    /// - Tier 0: Primary user `selector` groups (e.g. `节点选择`, `Proxy`, `AI`, `OpenAI`)
+    /// - Tier 1: Other selectable `selector` groups
+    /// - Tier 2: Auto `urltest` / `fallback` groups
+    /// - Tier 3: `GLOBAL` and pure `direct`/`block`/`reject`/`dns` utility groups
+    public static func smartTier(for group: ProxyGroup) -> Int {
+        if group.tag.uppercased() == "GLOBAL" || group.isPureBuiltinGroup {
+            return 3
+        }
+        let lowerType = group.type.lowercased()
+        if !group.selectable || lowerType == "urltest" || lowerType == "fallback" {
+            return 2
+        }
+        if isPrimarySelectorTag(group.tag) {
+            return 0
+        }
+        return 1
+    }
+
+    private static func isPrimarySelectorTag(_ tag: String) -> Bool {
+        let lower = tag.lowercased()
+        if primaryPhrases.contains(where: { lower.contains($0) }) {
+            return true
+        }
+        let tokens = lower.split { ch in
+            !(ch.isASCII && (ch.isLetter || ch.isNumber))
+        }.map(String.init)
+        return tokens.contains(where: { primaryWordTokens.contains($0) })
+    }
+
+    /// Stable 4-tier smart default order preserving original relative order within each tier.
+    public static func smartDefaultOrder(_ groups: [ProxyGroup]) -> [ProxyGroup] {
+        groups.enumerated()
+            .sorted { lhs, rhs in
+                let lt = smartTier(for: lhs.element)
+                let rt = smartTier(for: rhs.element)
+                if lt != rt { return lt < rt }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    /// Returns all groups ordered by `customOrder` when non-empty (with any newly discovered groups
+    /// appended in `smartDefaultOrder`), or `smartDefaultOrder` when `customOrder` is empty.
+    public static func allOrdered(_ groups: [ProxyGroup], customOrder: [String]) -> [ProxyGroup] {
+        guard !customOrder.isEmpty else {
+            return smartDefaultOrder(groups)
+        }
+        var seen = Set<String>()
+        var placed: [ProxyGroup] = []
+        for tag in customOrder where seen.insert(tag).inserted {
             if let match = groups.first(where: { $0.tag == tag }) {
-                pinned.append(match)
+                placed.append(match)
             }
         }
-        let placedTags = Set(pinned.map(\.tag))
-        let others = groups.filter { !placedTags.contains($0.tag) }
-        return pinned + others
+        let placedTags = Set(placed.map(\.tag))
+        let remaining = groups.filter { !placedTags.contains($0.tag) }
+        return placed + smartDefaultOrder(remaining)
+    }
+
+    /// Returns visible groups ordered by `customOrder` (or 4-tier smart default when empty),
+    /// excluding any tags present in `hiddenTags`.
+    public static func ordered(
+        _ groups: [ProxyGroup],
+        customOrder: [String],
+        hiddenTags: Set<String> = []
+    ) -> [ProxyGroup] {
+        let sorted = allOrdered(groups, customOrder: customOrder)
+        guard !hiddenTags.isEmpty else { return sorted }
+        return sorted.filter { !hiddenTags.contains($0.tag) }
+    }
+
+    /// Backward-compatible overload mapping legacy `pinnedTags` to `customOrder`.
+    public static func ordered(_ groups: [ProxyGroup], pinnedTags: [String]) -> [ProxyGroup] {
+        ordered(groups, customOrder: pinnedTags, hiddenTags: [])
+    }
+
+    /// Picks the first visible selectable non-utility group for initial auto-expansion
+    /// so read-only `urltest` or pure `direct`/`block` groups are never auto-expanded.
+    public static func defaultAutoExpandTag(in orderedGroups: [ProxyGroup]) -> String? {
+        orderedGroups.first(where: {
+            $0.selectable && !$0.isPureBuiltinGroup && $0.tag.uppercased() != "GLOBAL"
+        })?.tag
     }
 
     /// Computes a deterministic non-zero height for the outbound groups scroll area so SwiftUI
     /// inside a fixed-sizing `NSHostingView` never collapses the `ScrollView` to 0pt.
-    public static func estimatedListHeight(
+    public static func naturalListHeight(
         groups: [ProxyGroup],
-        expandedTags: Set<String>,
-        maxHeight: Double = 240.0
+        expandedTags: Set<String>
     ) -> Double {
         guard !groups.isEmpty else { return 0.0 }
         var total = 0.0
         for group in groups {
-            // Group header row (~36pt) + hairline (0.5pt)
-            total += 36.5
+            // Group header row (~35pt) + hairline (0.5pt)
+            total += 35.5
             if expandedTags.contains(group.tag) {
                 // Each node row (~27pt) + spacing (2pt) + bottom padding (8pt)
                 total += Double(group.items.count) * 29.0 + 8.0
             }
         }
-        return min(max(total, 38.0), maxHeight)
+        return max(total, 38.0)
+    }
+
+    public static func estimatedListHeight(
+        groups: [ProxyGroup],
+        expandedTags: Set<String>,
+        maxHeight: Double = 240.0
+    ) -> Double {
+        let natural = naturalListHeight(groups: groups, expandedTags: expandedTags)
+        guard natural > 0 else { return 0.0 }
+        return min(natural, maxHeight)
     }
 }
 

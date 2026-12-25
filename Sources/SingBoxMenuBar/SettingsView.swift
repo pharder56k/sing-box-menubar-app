@@ -3,240 +3,463 @@ import SingBoxCore
 import SwiftUI
 
 struct SettingsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var appState: AppState
     @Bindable var draft: SettingsDraftModel
 
+    private let installDaemonCommand = "sudo ./scripts/install-daemon.sh"
+    private let downloadAccent = Color(red: 0.06, green: 0.72, blue: 0.51)
+    private let uploadAccent = Color(red: 0.39, green: 0.40, blue: 0.95)
+
+    private var isDark: Bool {
+        colorScheme == .dark
+    }
+
+    private var cardSurfaceColor: Color {
+        isDark ? Color.white.opacity(0.045) : Color(nsColor: .controlBackgroundColor)
+    }
+
+    private var cardBorderColor: Color {
+        Color.primary.opacity(isDark ? 0.11 : 0.09)
+    }
+
+    private var hairlineColor: Color {
+        Color.primary.opacity(isDark ? 0.09 : 0.08)
+    }
+
     var body: some View {
-        VStack(spacing: 0) {
-            // Native-feeling 4-tab toolbar strip
-            HStack(spacing: 6) {
-                ForEach(SettingsTab.allCases) { tab in
-                    let active = draft.selectedTab == tab
-                    Button {
-                        draft.selectedTab = tab
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: tab.symbolName)
-                                .font(.system(size: 16, weight: active ? .semibold : .regular))
-                            Text(tab.title)
-                                .font(.system(size: 11, weight: active ? .semibold : .regular))
-                        }
-                        .frame(width: 108, height: 46)
-                        .background(
-                            active ? Color.accentColor.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 8)
-                        )
-                        .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                    }
-                    .buttonStyle(.plain)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                switch draft.selectedTab {
+                case .general:
+                    generalTab
+                case .connection:
+                    connectionTab
+                case .core:
+                    coreAndUpdatesTab
+                case .subscription:
+                    subscriptionTab
                 }
             }
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .background(Color(nsColor: .windowBackgroundColor))
-
-            Divider()
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch draft.selectedTab {
-                    case .general:
-                        generalTab
-                    case .connection:
-                        connectionTab
-                    case .core:
-                        coreAndUpdatesTab
-                    case .subscription:
-                        subscriptionTab
-                    }
-                }
-                .padding(20)
-            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 18)
         }
-        .frame(width: 580, height: 490)
-        .onAppear {
-            draft.sync(from: appState)
-        }
+        .frame(minWidth: 560, minHeight: 460)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 
     // MARK: - Tab 1: 通用
 
     private var generalTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "启动与守护服务") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle(
-                        "登录 macOS 时自动启动 SingBoxMenuBar",
+        VStack(alignment: .leading, spacing: 18) {
+            // Section 1: 启动与守护服务
+            groupedSection(title: "启动与守护服务") {
+                VStack(alignment: .leading, spacing: 0) {
+                    settingsToggleRow(
+                        title: "登录 macOS 时自动启动 SingBoxMenuBar",
+                        subtitle: appState.loginItemStatusMessage,
                         isOn: Binding(
                             get: { appState.loginItemEnabled },
                             set: { appState.setLoginItemEnabled($0) }
                         )
                     )
-                    if let note = appState.loginItemStatusMessage {
-                        Text(note)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
 
-                    Divider()
+                    rowDivider
 
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack(spacing: 6) {
-                                Text("sing-box 裸核系统服务（LaunchDaemon）")
-                                    .font(.system(size: 12, weight: .medium))
-                                daemonStatusBadge
-                            }
-                            if appState.helperInstalled, let status = appState.helperStatus {
-                                Text("Helper v\(status.helperVersion) · Socket: \(appState.helperClient.socketPath)"
-                                     + (status.pid.map { " · PID \($0)" } ?? " · 核心未运行"))
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Text("sing-box 裸核系统服务（LaunchDaemon）")
+                                        .font(.system(size: 12.5, weight: .medium))
+                                    daemonStatusBadge
+                                }
+                                if appState.helperInstalled, let status = appState.helperStatus {
+                                    Text(
+                                        "Helper v\(status.helperVersion) · Socket: \(appState.helperClient.socketPath)"
+                                            + (status.pid.map { " · PID \($0)" } ?? " · 核心未运行")
+                                    )
                                     .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(.secondary)
-                            } else {
-                                Text("未检测到本机守护服务 Socket。运行 sudo ./scripts/install-daemon.sh 即可安装 LaunchDaemon（0600 权限 + UID 校验，无免密 sudoers）。")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .help(appState.helperClient.socketPath)
+                                } else {
+                                    Text("未检测到本机守护服务 Socket。支持一键初始化或手动运行安装脚本（0600 权限 + UID 校验，无免密 sudoers）。")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            Button("刷新状态") {
+                                Task { await appState.refreshHelperStatus() }
+                            }
+                            .controlSize(.small)
+                        }
+
+                        if appState.helperInstalled {
+                            HStack(spacing: 8) {
+                                Button("启动") {
+                                    Task { await appState.startCoreService() }
+                                }
+                                .controlSize(.small)
+                                .disabled(appState.isCoreEffectivelyRunning || appState.isDaemonBusy)
+
+                                Button("停止") {
+                                    Task { await appState.stopCoreService() }
+                                }
+                                .controlSize(.small)
+                                .disabled(!appState.isCoreEffectivelyRunning || appState.isDaemonBusy)
+
+                                Button("重启") {
+                                    Task { await appState.restartCoreService() }
+                                }
+                                .controlSize(.small)
+                                .disabled(appState.isDaemonBusy)
+
+                                Spacer()
+
+                                if appState.isDaemonBusy {
+                                    HStack(spacing: 5) {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                            .frame(width: 12, height: 12)
+                                        Text("执行中…")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        } else {
+                            HStack(spacing: 8) {
+                                Button {
+                                    Task { await appState.runOneClickSetupWizard() }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if appState.isRunningSetupWizard {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .scaleEffect(0.75)
+                                                .frame(width: 12, height: 12)
+                                        }
+                                        Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                                    }
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
+
+                                HStack(spacing: 6) {
+                                    Text(installDaemonCommand)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                    Button {
+                                        let pb = NSPasteboard.general
+                                        pb.clearContents()
+                                        pb.setString(installDaemonCommand, forType: .string)
+                                        draft.copiedInstallCommand = true
+                                    } label: {
+                                        Image(systemName: draft.copiedInstallCommand ? "checkmark" : "doc.on.doc")
+                                            .font(.system(size: 10.5, weight: .medium))
+                                            .foregroundStyle(draft.copiedInstallCommand ? Color.green : Color.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .focusEffectDisabled()
+                                    .help("复制安装命令")
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                                Spacer(minLength: 0)
                             }
                         }
-                        Spacer()
-                        Button("刷新状态") {
-                            Task { await appState.refreshHelperStatus() }
+
+                        if !appState.externalConflictPIDs.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.orange)
+                                Text("检测到外部 sing-box 进程（PID \(appState.externalConflictPIDs.map(String.init).joined(separator: ", "))），切到独立守护前需先退出 GUI.for.SingBox。")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    if appState.helperInstalled {
+                        rowDivider
+                        settingsToggleRow(
+                            title: "LaunchDaemon 开机自启偏好",
+                            subtitle: "由系统 plist RunAtLoad 控制，记录此机期望开机行为",
+                            isOn: Binding(
+                                get: { appState.phase2DaemonAutostart },
+                                set: { appState.updatePhase2DaemonAutostart($0) }
+                            )
+                        )
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 11)
+                    }
+                }
+            }
+
+            // Section 2: 菜单栏显示 (single binary switch, constant-width readout)
+            groupedSection(title: "菜单栏显示") {
+                settingsToggleRow(
+                    title: "在菜单栏显示实时网速",
+                    subtitle: "开启后以固定宽度双列显示 ↑/↓ 实时速率（3 秒滑动平均，无跳动）；关闭则仅显示图标",
+                    isOn: Binding(
+                        get: { appState.showMenuBarSpeed },
+                        set: { appState.updateShowMenuBarSpeed($0) }
+                    )
+                )
+                .padding(.horizontal, 14)
+                .padding(.vertical, 11)
+            }
+
+            // Section 3: 节点组排序与显示 (Native Single-Column Manager)
+            groupedSection(
+                title: "节点组排序与显示",
+                headerTrailing: {
+                    HStack(spacing: 8) {
+                        Button("恢复智能排序") {
+                            appState.resetGroupOrderToSmartDefault()
                         }
                         .controlSize(.small)
-                    }
+                        .disabled(appState.groupOrder.isEmpty)
 
-                    if !appState.externalConflictPIDs.isEmpty {
-                        Text("注意：检测到外部 sing-box 进程（PID \(appState.externalConflictPIDs.map(String.init).joined(separator: ", "))），切到独立守护前需先退出 GUI.for.SingBox。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
+                        Button("全部显示") {
+                            appState.showAllGroups()
+                        }
+                        .controlSize(.small)
+                        .disabled(appState.hiddenGroupTags.isEmpty)
                     }
                 }
-            }
-
-            settingsCard(title: "菜单栏显示") {
-                VStack(alignment: .leading, spacing: 10) {
-                    Toggle(
-                        "在菜单栏显示实时上下行网速（3 秒滑动平均）",
-                        isOn: Binding(
-                            get: { appState.showMenuBarSpeed },
-                            set: { appState.updateShowMenuBarSpeed($0) }
-                        )
-                    )
-                    Toggle(
-                        "空闲时自动隐藏网速（上下行均低于 1 KB/s）",
-                        isOn: Binding(
-                            get: { appState.hideIdleSpeed },
-                            set: { appState.updateHideIdleSpeed($0) }
-                        )
-                    )
-                    .disabled(!appState.showMenuBarSpeed)
-                }
-            }
-
-            settingsCard(title: "置顶节点组") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("置顶的节点组会在主面板顶部优先显示。")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-
-                    if !appState.groups.isEmpty {
-                        FlowChipsView(items: appState.groups.map(\.tag)) { tag in
-                            let pinned = appState.pinnedGroupTags.contains(tag)
-                            Button {
-                                appState.togglePinnedGroup(tag)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: pinned ? "pin.fill" : "pin")
-                                        .font(.system(size: 10))
-                                    Text(tag)
-                                        .font(.system(size: 11.5))
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    pinned ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
-                                    in: Capsule()
-                                )
-                                .foregroundStyle(pinned ? Color.accentColor : Color.primary)
-                            }
-                            .buttonStyle(.plain)
+            ) {
+                let allGroups = appState.manageableGroups
+                if allGroups.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "square.stack.3d.up.slash")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.tertiary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(appState.connectionState.isConnected ? "尚未加载节点组列表" : "未连接到 sing-box API")
+                                .font(.system(size: 12, weight: .medium))
+                            Text("连接后可在此拖拽或点击上下箭头调整顺序，并控制各节点组是否在主面板显示。")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
-                    } else if !appState.pinnedGroupTags.isEmpty {
-                        FlowChipsView(items: appState.pinnedGroupTags) { tag in
-                            Button {
-                                appState.togglePinnedGroup(tag)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(tag).font(.system(size: 11.5))
-                                    Image(systemName: "xmark").font(.system(size: 9))
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.accentColor.opacity(0.16), in: Capsule())
-                            }
-                            .buttonStyle(.plain)
+                        Spacer()
+                        Button("立即加载") {
+                            Task { await appState.refreshGroupsSnapshotIfNeeded(force: true) }
                         }
+                        .controlSize(.small)
+                        .disabled(!appState.connectionState.isConnected)
                     }
-
-                    HStack(spacing: 8) {
-                        TextField("手动添加节点组名称（如 Proxy）", text: $draft.manualPinnedTag)
-                            .textFieldStyle(.roundedBorder)
-                        Button("添加") {
-                            let trimmed = draft.manualPinnedTag.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty && !appState.pinnedGroupTags.contains(trimmed) {
-                                appState.togglePinnedGroup(trimmed)
+                    .padding(14)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(allGroups.enumerated()), id: \.element.id) { index, group in
+                            groupManagementRow(group: group, index: index, totalCount: allGroups.count)
+                            if index < allGroups.count - 1 {
+                                rowDivider
                             }
-                            draft.manualPinnedTag = ""
                         }
-                        .disabled(draft.manualPinnedTag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
             }
         }
+    }
+
+    private func groupManagementRow(group: ProxyGroup, index: Int, totalCount: Int) -> some View {
+        let isHidden = appState.isGroupHidden(group.tag)
+        let isDropTarget = draft.dropTargetGroupTag == group.tag
+
+        return HStack(spacing: 8) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .frame(width: 14)
+
+            Text(group.tag)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(isHidden ? .secondary : .primary)
+                .lineLimit(1)
+                .truncationMode(.tail)
+
+            groupCategoryBadge(group.categoryBadgeTitle, dimmed: isHidden)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 2) {
+                Button {
+                    appState.moveGroup(at: index, direction: -1)
+                } label: {
+                    Image(systemName: "chevron.up")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .focusEffectDisabled()
+                .disabled(index == 0)
+                .help("上移")
+
+                Button {
+                    appState.moveGroup(at: index, direction: 1)
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .frame(width: 22, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .focusEffectDisabled()
+                .disabled(index >= totalCount - 1)
+                .help("下移")
+            }
+
+            Toggle(
+                "",
+                isOn: Binding(
+                    get: { !appState.isGroupHidden(group.tag) },
+                    set: { appState.setGroupHidden(group.tag, hidden: !$0) }
+                )
+            )
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .help(isHidden ? "在主面板中显示此节点组" : "在主面板中隐藏此节点组")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8.5)
+        .background(isDropTarget ? Color.accentColor.opacity(0.11) : Color.clear)
+        .overlay(alignment: .top) {
+            if isDropTarget {
+                Rectangle()
+                    .fill(Color.accentColor)
+                    .frame(height: 1.5)
+            }
+        }
+        .contentShape(Rectangle())
+        .draggable(group.tag)
+        .dropDestination(for: String.self) { items, _ in
+            guard let sourceTag = items.first else { return false }
+            appState.moveGroup(tag: sourceTag, toTag: group.tag)
+            draft.dropTargetGroupTag = nil
+            return true
+        } isTargeted: { targeted in
+            draft.dropTargetGroupTag = targeted
+                ? group.tag
+                : (draft.dropTargetGroupTag == group.tag ? nil : draft.dropTargetGroupTag)
+        }
+    }
+
+    private func groupCategoryBadge(_ title: String, dimmed: Bool) -> some View {
+        let tint: Color
+        switch title {
+        case "手选": tint = Color.accentColor
+        case "自动": tint = downloadAccent
+        default: tint = Color.secondary
+        }
+        return Text(title)
+            .font(.system(size: 9.5, weight: .semibold))
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(dimmed ? 0.08 : 0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .foregroundStyle(dimmed ? Color.secondary : tint)
+            .fixedSize()
     }
 
     // MARK: - Tab 2: 连接与密钥
 
     private var connectionTab: some View {
         let isValidLoopback = LoopbackURLValidator.isLoopback(draft.draftAPIURL)
+        let trimmedDraftURL = draft.draftAPIURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isDirtyURL = trimmedDraftURL != appState.apiBaseURLString
+        let dashboardTarget = LoopbackURLValidator.dashboardURL(from: draft.draftAPIURL)
 
-        return VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "sing-box 1.14 原生 API（gRPC-Web）") {
+        return VStack(alignment: .leading, spacing: 18) {
+            groupedSection(title: "sing-box 1.14 原生 API（gRPC-Web）") {
                 VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        TextField("http://127.0.0.1:20124", text: $draft.draftAPIURL)
-                            .textFieldStyle(.roundedBorder)
-                            .font(.system(size: 12, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("API 地址（仅允许本机回环）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
 
-                        Button("保存并重连") {
-                            appState.updateAPIBaseURL(draft.draftAPIURL)
-                            appState.reconnect()
+                        HStack(spacing: 8) {
+                            TextField("http://127.0.0.1:20124", text: $draft.draftAPIURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 12, design: .monospaced))
+                                .onChange(of: draft.draftAPIURL) { _, _ in
+                                    draft.connectionTestStatus = nil
+                                    draft.apiSaveFeedback = nil
+                                }
+
+                            Button("恢复默认") {
+                                draft.draftAPIURL = AppSettings.defaultAPIBaseURL
+                                draft.connectionTestStatus = nil
+                                draft.apiSaveFeedback = nil
+                            }
+                            .controlSize(.small)
+                            .disabled(trimmedDraftURL == AppSettings.defaultAPIBaseURL)
+
+                            Button("保存并重连") {
+                                appState.updateAPIBaseURL(draft.draftAPIURL)
+                                appState.reconnect()
+                                draft.apiSaveFeedback = "已保存并触发重连"
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(!isValidLoopback || (!isDirtyURL && appState.connectionState.isConnected))
                         }
-                        .disabled(!isValidLoopback)
                     }
 
                     HStack(spacing: 6) {
                         Image(systemName: isValidLoopback ? "checkmark.shield.fill" : "xmark.shield.fill")
                             .foregroundStyle(isValidLoopback ? .green : .red)
                             .font(.system(size: 11))
-                        Text(isValidLoopback
-                             ? "已通过回环校验 · 官方 Dashboard：\(LoopbackURLValidator.dashboardURL(from: draft.draftAPIURL)?.absoluteString ?? "—")"
-                             : "安全拦截：仅允许 127.0.0.1 / localhost / ::1 回环地址")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isValidLoopback ? Color.secondary : Color.red)
+                        if isValidLoopback, let dashboardTarget {
+                            Text("已通过回环校验 · 官方 Dashboard：")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Button {
+                                NSWorkspace.shared.open(dashboardTarget)
+                            } label: {
+                                Text("\(dashboardTarget.absoluteString) ↗")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(Color.accentColor)
+                                    .underline()
+                            }
+                            .buttonStyle(.plain)
+                            .focusEffectDisabled()
+                            .help("在默认浏览器中打开官方 Dashboard")
+                        } else {
+                            Text("安全拦截：仅允许 127.0.0.1 / localhost / ::1 回环地址")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.red)
+                        }
+                    }
+
+                    if let apiFeedback = draft.apiSaveFeedback {
+                        inlineFeedbackRow(success: true, text: apiFeedback)
                     }
                 }
+                .padding(14)
             }
 
-            settingsCard(title: "API Bearer 密钥（macOS Keychain）") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("状态：")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.secondary)
-                        Text(appState.hasStoredAPISecret ? "已加密存储于系统钥匙串" : "未设置（如服务端未启用 secret 可留空）")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(appState.hasStoredAPISecret ? Color.green : Color.secondary)
+            groupedSection(title: "API Bearer 密钥（macOS Keychain）") {
+                VStack(alignment: .leading, spacing: 11) {
+                    HStack(spacing: 8) {
+                        Text("存储状态")
+                            .font(.system(size: 12, weight: .medium))
+                        keychainStatusBadge(stored: appState.hasStoredAPISecret)
                         Spacer()
                         Text("Keychain: \(KeychainStore.defaultService)")
                             .font(.system(size: 10, design: .monospaced))
@@ -244,40 +467,52 @@ struct SettingsView: View {
                     }
 
                     HStack(spacing: 8) {
-                        SecureField("输入新的 Bearer 密钥（不会回显明文）", text: $draft.draftSecret)
+                        SecureField("输入新的 Bearer 密钥（加密存入钥匙串，永不回显明文）", text: $draft.draftSecret)
                             .textFieldStyle(.roundedBorder)
 
                         Button("存入 Keychain") {
                             do {
                                 try appState.saveAPISecret(draft.draftSecret)
                                 draft.draftSecret = ""
-                                draft.secretFeedback = "已安全写入 macOS Keychain"
+                                draft.secretFeedback = "已安全写入 macOS Keychain 并重连"
                                 appState.reconnect()
                             } catch {
                                 draft.secretFeedback = error.localizedDescription
                             }
                         }
+                        .controlSize(.small)
                         .disabled(draft.draftSecret.isEmpty)
 
                         Button("清除", role: .destructive) {
+                            draft.showClearSecretConfirmation = true
+                        }
+                        .controlSize(.small)
+                        .disabled(!appState.hasStoredAPISecret)
+                    }
+                    .confirmationDialog(
+                        "确定从 macOS Keychain 删除 API Bearer 密钥？",
+                        isPresented: $draft.showClearSecretConfirmation,
+                        titleVisibility: .visible
+                    ) {
+                        Button("确认删除密钥", role: .destructive) {
                             do {
                                 try appState.clearAPISecret()
-                                draft.secretFeedback = "已从 Keychain 移除密钥"
+                                draft.secretFeedback = "已从 Keychain 移除 API 密钥"
                                 appState.reconnect()
                             } catch {
                                 draft.secretFeedback = error.localizedDescription
                             }
                         }
-                        .disabled(!appState.hasStoredAPISecret)
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("删除后，若本机 sing-box API 启用了 secret 校验，将无法继续连接直到重新写入密钥。")
                     }
 
                     if let secretFeedback = draft.secretFeedback {
-                        Text(secretFeedback)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                        inlineFeedbackRow(success: true, text: secretFeedback)
                     }
 
-                    Divider()
+                    rowDivider
 
                     HStack(spacing: 10) {
                         Button {
@@ -293,38 +528,71 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 if draft.isTestingConnection {
-                                    ProgressView().controlSize(.small)
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.75)
+                                        .frame(width: 12, height: 12)
                                 }
-                                Text("测试连接")
+                                Text(draft.isTestingConnection ? "测试中…" : "测试连接")
                             }
                         }
+                        .controlSize(.small)
                         .disabled(!isValidLoopback || draft.isTestingConnection)
 
                         if let status = draft.connectionTestStatus {
-                            Text(status.message)
-                                .font(.system(size: 11))
-                                .foregroundStyle(status.success ? Color.green : Color.red)
-                                .lineLimit(2)
+                            inlineFeedbackRow(success: status.success, text: status.message)
                         }
+                        Spacer(minLength: 0)
                     }
                 }
+                .padding(14)
             }
 
-            settingsCard(title: "终端代理环境变量模板（Proxy Env）") {
-                VStack(alignment: .leading, spacing: 8) {
-                    TextField("export https_proxy=...", text: $draft.draftProxyEnv)
+            groupedSection(title: "终端代理环境变量模板（Proxy Env）") {
+                VStack(alignment: .leading, spacing: 9) {
+                    TextField("export https_proxy=...", text: $draft.draftProxyEnv, axis: .vertical)
+                        .lineLimit(2...3)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
-                    HStack {
+                        .onChange(of: draft.draftProxyEnv) { _, _ in
+                            draft.proxyEnvFeedback = nil
+                        }
+
+                    HStack(spacing: 8) {
                         Text("点击主面板或右键菜单中的 Proxy Env 将复制此命令。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                         Spacer()
+                        Button("复制测试") {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(draft.draftProxyEnv, forType: .string)
+                            draft.proxyEnvFeedback = "已复制到剪贴板"
+                        }
+                        .controlSize(.small)
+                        .disabled(draft.draftProxyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button("恢复默认") {
+                            draft.draftProxyEnv = AppSettings.defaultProxyEnvTemplate
+                            draft.proxyEnvFeedback = nil
+                        }
+                        .controlSize(.small)
+                        .disabled(draft.draftProxyEnv == AppSettings.defaultProxyEnvTemplate)
+
                         Button("保存模板") {
                             appState.updateProxyEnvTemplate(draft.draftProxyEnv)
+                            draft.proxyEnvFeedback = "模板已保存"
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(draft.draftProxyEnv == appState.proxyEnvTemplate)
+                    }
+
+                    if let proxyFeedback = draft.proxyEnvFeedback {
+                        inlineFeedbackRow(success: true, text: proxyFeedback)
                     }
                 }
+                .padding(14)
             }
         }
     }
@@ -332,10 +600,10 @@ struct SettingsView: View {
     // MARK: - Tab 3: 核心与更新
 
     private var coreAndUpdatesTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 18) {
             if appState.needsEnvironmentSetup {
-                settingsCard(title: "一键初始化本机托管环境") {
-                    VStack(alignment: .leading, spacing: 8) {
+                groupedSection(title: "一键初始化本机托管环境") {
+                    VStack(alignment: .leading, spacing: 9) {
                         Text("检测到本机尚未初始化 sing-box 托管环境（未安装 LaunchDaemon 或缺少托管核心）。选择一份现有 config.json 即可自动生成独立 0600 配置、写入 Keychain 密钥并安装守护服务。")
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary)
@@ -345,69 +613,73 @@ struct SettingsView: View {
                             } label: {
                                 HStack(spacing: 6) {
                                     if appState.isRunningSetupWizard {
-                                        ProgressView().controlSize(.small)
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.75)
+                                            .frame(width: 12, height: 12)
                                     }
                                     Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
                                 }
                             }
                             .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
                             .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
 
                             if let fb = appState.setupWizardFeedback {
-                                Text(fb)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.green)
+                                inlineFeedbackRow(success: true, text: fb)
                             } else if let err = appState.setupWizardError {
-                                Text(err)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.red)
-                                    .lineLimit(2)
+                                inlineFeedbackRow(success: false, text: err)
                             }
                         }
                     }
+                    .padding(14)
                 }
             }
 
-            settingsCard(title: "sing-box 核心版本与更新检查") {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("当前运行版本：v\(appState.coreVersion)")
-                                .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
-                            if let latest = appState.latestRelease {
-                                Text("GitHub 最新稳定版：\(latest.tagName)" + (appState.hasCoreUpdate ? "（可更新）" : "（已是最新）"))
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(appState.hasCoreUpdate ? Color.accentColor : Color.secondary)
-                            } else {
-                                Text("GitHub 最新稳定版：尚未检查")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
+            // Card 1: Core Update & Rollback
+            groupedSection(title: "核心版本与安全更新") {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .center) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("当前运行版本：v\(appState.coreVersion)")
+                                    .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
+                                if let latest = appState.latestRelease {
+                                    Text("GitHub 最新稳定版：\(latest.tagName)" + (appState.hasCoreUpdate ? "（可更新）" : "（已是最新）"))
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(appState.hasCoreUpdate ? Color.accentColor : Color.secondary)
+                                } else {
+                                    Text("GitHub 最新稳定版：尚未检查")
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(.secondary)
+                                }
                             }
-                        }
-                        Spacer()
-                        Button {
-                            Task { await appState.checkCoreUpdate(force: true) }
-                        } label: {
-                            Text(appState.isCheckingUpdates ? "检查中…" : "立即检查")
-                        }
-                        .disabled(appState.isCheckingUpdates)
+                            Spacer()
+                            Button {
+                                Task { await appState.checkCoreUpdate(force: true) }
+                            } label: {
+                                Text(appState.isCheckingUpdates ? "检查中…" : "立即检查")
+                            }
+                            .controlSize(.small)
+                            .disabled(appState.isCheckingUpdates)
 
-                        Button("Release Notes ↗") {
-                            appState.openLatestReleaseNotes()
+                            Button("Release Notes ↗") {
+                                appState.openLatestReleaseNotes()
+                            }
+                            .controlSize(.small)
+                        }
+
+                        if let err = appState.updateCheckError {
+                            inlineFeedbackRow(success: false, text: err)
                         }
                     }
+                    .padding(14)
 
-                    if let err = appState.updateCheckError {
-                        Text(err)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.red)
-                    }
-
-                    Divider()
+                    rowDivider
 
                     HStack {
                         Text("自动检查频率")
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appState.updateCheckFrequency },
@@ -418,96 +690,144 @@ struct SettingsView: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                         .frame(width: 240)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
 
-                    Toggle(
-                        "有新稳定版时在菜单栏图标显示静态蓝点",
+                    rowDivider
+
+                    settingsToggleRow(
+                        title: "有新稳定版时在菜单栏图标显示静态蓝点",
+                        subtitle: nil,
                         isOn: Binding(
                             get: { appState.showUpdateBadge },
                             set: { appState.updateShowUpdateBadge($0) }
                         )
                     )
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
 
-                    HStack(spacing: 8) {
-                        Button {
-                            Task { await appState.performCoreUpdate(targetVersion: appState.latestRelease?.tagName) }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if appState.isDaemonBusy {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    rowDivider
+
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 8) {
+                            if appState.hasCoreUpdate {
+                                Button {
+                                    Task { await appState.performCoreUpdate(targetVersion: appState.latestRelease?.tagName) }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if appState.isDaemonBusy {
+                                            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                        }
+                                        Text("一键更新至 \(appState.latestRelease?.tagName ?? "最新版")")
+                                    }
                                 }
-                                Text(appState.hasCoreUpdate ? "一键更新至 \(appState.latestRelease?.tagName ?? "最新版")" : "一键更新（拉取最新稳定版）")
-                            }
-                        }
-                        .disabled(!appState.helperInstalled || appState.isDaemonBusy)
-
-                        Button {
-                            Task { await appState.performCoreRollback() }
-                        } label: {
-                            if let backupVer = appState.helperStatus?.backupVersion {
-                                Text("回滚旧版 (v\(backupVer))")
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(!appState.helperInstalled || appState.isDaemonBusy)
                             } else {
-                                Text("回滚旧版（无备份）")
+                                Button {
+                                    Task { await appState.performCoreUpdate(targetVersion: appState.latestRelease?.tagName) }
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        if appState.isDaemonBusy {
+                                            ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                        }
+                                        Text("重装最新稳定版")
+                                    }
+                                }
+                                .controlSize(.small)
+                                .disabled(!appState.helperInstalled || appState.isDaemonBusy)
                             }
+
+                            Button {
+                                Task { await appState.performCoreRollback() }
+                            } label: {
+                                if let backupVer = appState.helperStatus?.backupVersion {
+                                    Text("回滚旧版 (v\(backupVer))")
+                                } else {
+                                    Text("回滚旧版（无备份）")
+                                }
+                            }
+                            .controlSize(.small)
+                            .disabled(!appState.helperInstalled || appState.helperStatus?.backupVersion == nil || appState.isDaemonBusy)
+
+                            Spacer()
                         }
-                        .disabled(!appState.helperInstalled || appState.helperStatus?.backupVersion == nil || appState.isDaemonBusy)
 
-                        Spacer()
-                    }
+                        if appState.isDaemonBusy, let label = appState.daemonOperationLabel {
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
+                                Text(label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else if let feedback = appState.daemonFeedbackMessage {
+                            inlineFeedbackRow(success: true, text: feedback)
+                        } else if let daemonErr = appState.daemonErrorMessage {
+                            inlineFeedbackRow(success: false, text: daemonErr)
+                        }
 
-                    if appState.isDaemonBusy, let label = appState.daemonOperationLabel {
-                        HStack(spacing: 6) {
-                            ProgressView().controlSize(.small)
-                            Text(label)
-                                .font(.system(size: 11))
+                        if !appState.coreUpdateSteps.isEmpty {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("执行步骤")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                ForEach(Array(appState.coreUpdateSteps.enumerated()), id: \.offset) { idx, step in
+                                    Text("\(idx + 1). \(step)")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(8)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+
+                        if !appState.helperInstalled {
+                            Text("安装本地守护服务后将启用 4 步安全更新（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
+                                .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
                         }
-                    } else if let feedback = appState.daemonFeedbackMessage {
-                        Text(feedback)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.green)
-                    } else if let daemonErr = appState.daemonErrorMessage {
-                        Text(daemonErr)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.red)
                     }
-
-                    if !appState.coreUpdateSteps.isEmpty {
-                        Text("最近步骤：" + appState.coreUpdateSteps.joined(separator: " → "))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                    }
-
-                    if !appState.helperInstalled {
-                        Text("安装本地守护服务（sudo ./scripts/install-daemon.sh）后将启用 4 步安全更新（SHA256 校验 → 备份旧核 → sing-box check → 原子替换重启 + 失败回滚）。")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(14)
                 }
             }
 
-            settingsCard(title: "Rule-Set 规则集与 cache.db 健康状态（只读）") {
+            // Card 2: Rule-Set Inspector & cache.db
+            groupedSection(title: appState.helperInstalled ? "Rule-Set 规则集与 cache.db 状态" : "Rule-Set 规则集与 cache.db 状态（只读）") {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 6) {
-                        TextField("config.json 路径", text: Binding(
-                            get: { appState.configPath },
-                            set: { appState.updateConfigPath($0) }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11, design: .monospaced))
+                        TextField("config.json 路径", text: $draft.draftConfigPath)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11, design: .monospaced))
+                            .onSubmit {
+                                commitDraftConfigPath()
+                            }
+
+                        if draft.draftConfigPath.trimmingCharacters(in: .whitespacesAndNewlines) != appState.configPath {
+                            Button("应用") {
+                                commitDraftConfigPath()
+                            }
+                            .controlSize(.small)
+                        }
 
                         Button("选择…") {
                             chooseConfigFile()
                         }
+                        .controlSize(.small)
+
                         Button("刷新") {
+                            commitDraftConfigPath()
                             Task { await appState.refreshRuleSetInspection() }
                         }
+                        .controlSize(.small)
                     }
 
                     if let report = appState.ruleSetReport {
-                        HStack(spacing: 12) {
+                        HStack(spacing: 8) {
                             statPill("远程 .srs", value: "\(report.remoteCount)")
                             statPill("本地规则集", value: "\(report.localCount)")
                             statPill(
@@ -516,6 +836,7 @@ struct SettingsView: View {
                                     ? (report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) } ?? "存在")
                                     : (report.cacheFile.enabled ? "未生成" : "未启用")
                             )
+                            .help("cache.db 路径：\(report.cacheFile.resolvedPath)")
                             Spacer()
                             if let mod = report.cacheFile.lastModified {
                                 Text("更新于 \(mod.formatted(date: .abbreviated, time: .shortened))")
@@ -529,39 +850,69 @@ struct SettingsView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(.secondary)
                         } else {
-                            VStack(spacing: 4) {
-                                ForEach(report.entries.prefix(12)) { entry in
-                                    HStack(spacing: 6) {
-                                        Text(entry.tag)
-                                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                            .lineLimit(1)
+                            let displayedEntries = draft.showAllRuleSets
+                                ? report.entries
+                                : Array(report.entries.prefix(12))
+
+                            VStack(spacing: 0) {
+                                ForEach(Array(displayedEntries.enumerated()), id: \.element.id) { idx, entry in
+                                    HStack(spacing: 8) {
+                                        VStack(alignment: .leading, spacing: 1.5) {
+                                            Text(entry.tag)
+                                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                                .lineLimit(1)
+                                            if let source = entry.sourceDisplay, !source.isEmpty {
+                                                Text(source)
+                                                    .font(.system(size: 9.5, design: .monospaced))
+                                                    .foregroundStyle(.tertiary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                        }
+                                        Spacer(minLength: 6)
                                         Text(entry.type)
                                             .font(.system(size: 9.5, weight: .semibold))
                                             .padding(.horizontal, 5)
-                                            .padding(.vertical, 1)
+                                            .padding(.vertical, 1.5)
                                             .background(
                                                 (entry.isRemote ? Color.blue : Color.secondary).opacity(0.14),
-                                                in: RoundedRectangle(cornerRadius: 3)
+                                                in: RoundedRectangle(cornerRadius: 3.5, style: .continuous)
                                             )
+                                            .foregroundStyle(entry.isRemote ? Color.blue : Color.secondary)
                                         Text(entry.format)
                                             .font(.system(size: 10, design: .monospaced))
                                             .foregroundStyle(.secondary)
-                                        Spacer()
-                                        if let interval = entry.updateInterval {
-                                            Text("每 \(interval)")
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundStyle(.secondary)
-                                        }
+                                            .frame(width: 44, alignment: .trailing)
+                                        Text(entry.updateInterval.map { "每 \($0)" } ?? "—")
+                                            .font(.system(size: 10, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 56, alignment: .trailing)
+                                    }
+                                    .padding(.horizontal, 9)
+                                    .padding(.vertical, 5.5)
+                                    .help(entry.sourceDisplay ?? entry.tag)
+
+                                    if idx < displayedEntries.count - 1 {
+                                        rowDivider
                                     }
                                 }
-                                if report.entries.count > 12 {
-                                    Text("共 \(report.entries.count) 条规则集（显示前 12 条）")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.tertiary)
+                            }
+                            .background(Color.primary.opacity(isDark ? 0.03 : 0.025), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+
+                            if report.entries.count > 12 {
+                                HStack {
+                                    Text("共 \(report.entries.count) 条规则集")
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button(draft.showAllRuleSets ? "收起至前 12 条" : "展开全部 \(report.entries.count) 条") {
+                                        draft.showAllRuleSets.toggle()
+                                    }
+                                    .buttonStyle(.link)
+                                    .font(.system(size: 11))
                                 }
                             }
-                            .padding(8)
-                            .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6))
                         }
                     } else if let err = appState.ruleSetError {
                         Text(err)
@@ -575,6 +926,7 @@ struct SettingsView: View {
                         } label: {
                             Text(appState.isDaemonBusy ? "执行中…" : "立即刷新规则集（带 cache.db 备份）")
                         }
+                        .controlSize(.small)
                         .disabled(!appState.helperInstalled || appState.isDaemonBusy)
 
                         if !appState.helperInstalled {
@@ -585,9 +937,11 @@ struct SettingsView: View {
                         Spacer()
                     }
                 }
+                .padding(14)
             }
 
-            settingsCard(title: "配置同步（双机私有 Git 仓库）") {
+            // Card 3: Phase 3 Config Sync (Dual-Mac Private Git Repo)
+            groupedSection(title: "配置同步（双机私有 Git 仓库）") {
                 VStack(alignment: .leading, spacing: 10) {
                     Text("可选绑定本机私有 sing-box-config Git 仓库（留空默认关闭），用于 Mac Studio 与 MacBook Air 安全同步规则配置。")
                         .font(.system(size: 11))
@@ -597,14 +951,19 @@ struct SettingsView: View {
                         TextField("本地 Git 仓库路径（例如 ~/sing-box-config，留空禁用）", text: $draft.draftSyncRepoPath)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
+                            .onSubmit {
+                                appState.updateConfigSyncRepoPath(draft.draftSyncRepoPath)
+                            }
 
                         Button("选择目录…") {
                             chooseSyncRepoDirectory()
                         }
+                        .controlSize(.small)
 
                         Button("绑定") {
                             appState.updateConfigSyncRepoPath(draft.draftSyncRepoPath)
                         }
+                        .controlSize(.small)
                         .disabled(draft.draftSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines) == appState.configSyncRepoPath)
 
                         if !appState.configSyncRepoPath.isEmpty {
@@ -612,12 +971,13 @@ struct SettingsView: View {
                                 draft.draftSyncRepoPath = ""
                                 appState.updateConfigSyncRepoPath("")
                             }
+                            .controlSize(.small)
                         }
                     }
 
                     if !appState.configSyncRepoPath.isEmpty {
                         if let syncStatus = appState.configSyncStatus {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 8) {
                                 statPill("分支", value: syncStatus.branch)
                                 statPill("工作区", value: syncStatus.isDirty ? "\(syncStatus.modifiedFileCount) 处修改" : "干净")
                                 if syncStatus.hasUpstream {
@@ -633,6 +993,7 @@ struct SettingsView: View {
                                     .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
                         }
 
@@ -642,6 +1003,7 @@ struct SettingsView: View {
                             } label: {
                                 Text(appState.isConfigSyncBusy ? "检查中…" : "检查状态")
                             }
+                            .controlSize(.small)
                             .disabled(appState.isConfigSyncBusy)
 
                             Button {
@@ -649,6 +1011,7 @@ struct SettingsView: View {
                             } label: {
                                 Text("安全拉取最新规则")
                             }
+                            .controlSize(.small)
                             .disabled(appState.isConfigSyncBusy)
 
                             Button {
@@ -656,6 +1019,7 @@ struct SettingsView: View {
                             } label: {
                                 Text("校验并推送规则")
                             }
+                            .controlSize(.small)
                             .disabled(appState.isConfigSyncBusy)
 
                             Spacer()
@@ -663,17 +1027,12 @@ struct SettingsView: View {
                     }
 
                     if let fb = appState.configSyncFeedback {
-                        Text(fb)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.green)
-                            .lineLimit(2)
+                        inlineFeedbackRow(success: true, text: fb)
                     } else if let err = appState.configSyncError {
-                        Text(err)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.red)
-                            .lineLimit(3)
+                        inlineFeedbackRow(success: false, text: err)
                     }
                 }
+                .padding(14)
             }
         }
     }
@@ -681,47 +1040,87 @@ struct SettingsView: View {
     // MARK: - Tab 4: 订阅流量
 
     private var subscriptionTab: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            settingsCard(title: "订阅流量余量查询") {
-                VStack(alignment: .leading, spacing: 10) {
+        let trimmedURL = draft.draftSubURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isValidSubURL = isValidSubscriptionURL(trimmedURL)
+
+        return VStack(alignment: .leading, spacing: 18) {
+            groupedSection(title: "订阅接口与认证") {
+                VStack(alignment: .leading, spacing: 11) {
                     Text("自动读取订阅源的 Subscription-Userinfo 响应头或标准 JSON 用量接口，在主面板展示已用 / 总量 / 到期天数；若订阅源不支持则诚实回退展示本次会话流量。")
                         .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
 
-                    TextField("订阅地址 URL（仅支持 http:// 或 https://）", text: $draft.draftSubURL)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11.5, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("订阅地址 URL（留空可清除）")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+
+                        TextField("https://example.com/api/v1/client/subscribe", text: $draft.draftSubURL)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .onChange(of: draft.draftSubURL) { _, _ in
+                                draft.subTokenFeedback = nil
+                            }
+
+                        if !isValidSubURL {
+                            inlineFeedbackRow(success: false, text: "URL 格式无效：仅支持 http:// 或 https:// 完整地址（或留空以清除配置）")
+                        }
+                    }
+
+                    rowDivider
+
+                    HStack(spacing: 8) {
+                        Text("订阅 Token 状态")
+                            .font(.system(size: 12, weight: .medium))
+                        keychainStatusBadge(stored: appState.hasStoredSubscriptionToken)
+                        Spacer()
+                        Text("Keychain: \(KeychainStore.defaultService)")
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
 
                     HStack(spacing: 8) {
                         SecureField("订阅 Token（可选，加密存入 Keychain，永不回显）", text: $draft.draftSubToken)
                             .textFieldStyle(.roundedBorder)
 
                         Button("保存配置") {
-                            appState.updateSubscriptionURL(draft.draftSubURL)
+                            appState.updateSubscriptionURL(trimmedURL)
                             if !draft.draftSubToken.isEmpty {
                                 do {
                                     try appState.saveSubscriptionToken(draft.draftSubToken)
                                     draft.draftSubToken = ""
-                                    draft.subTokenFeedback = "订阅地址已保存，Token 已加密写入 macOS Keychain"
+                                    draft.subTokenFeedback = trimmedURL.isEmpty
+                                        ? "已清除订阅地址，Token 已写入 Keychain"
+                                        : "订阅地址已保存，Token 已加密写入 macOS Keychain"
                                 } catch {
                                     draft.subTokenFeedback = error.localizedDescription
                                 }
                             } else {
-                                draft.subTokenFeedback = "已保存订阅地址"
+                                draft.subTokenFeedback = trimmedURL.isEmpty ? "已清除订阅地址" : "已保存订阅地址"
                             }
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(!isValidSubURL)
 
                         if appState.hasStoredSubscriptionToken {
                             Button("清除 Token", role: .destructive) {
                                 try? appState.clearSubscriptionToken()
                                 draft.subTokenFeedback = "已清除 Keychain 中的订阅 Token"
                             }
+                            .controlSize(.small)
                         }
                     }
 
+                    if let subTokenFeedback = draft.subTokenFeedback {
+                        inlineFeedbackRow(success: true, text: subTokenFeedback)
+                    }
+
+                    rowDivider
+
                     HStack {
                         Text("自动刷新频率")
-                            .font(.system(size: 12))
+                            .font(.system(size: 12.5))
                         Spacer()
                         Picker("", selection: Binding(
                             get: { appState.subscriptionRefreshFrequency },
@@ -732,14 +1131,13 @@ struct SettingsView: View {
                             }
                         }
                         .pickerStyle(.segmented)
+                        .labelsHidden()
                         .frame(width: 240)
                     }
 
-                    Divider()
-
                     HStack(spacing: 10) {
                         Button {
-                            appState.updateSubscriptionURL(draft.draftSubURL)
+                            appState.updateSubscriptionURL(trimmedURL)
                             if !draft.draftSubToken.isEmpty {
                                 try? appState.saveSubscriptionToken(draft.draftSubToken)
                                 draft.draftSubToken = ""
@@ -748,12 +1146,16 @@ struct SettingsView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 if appState.isFetchingSubscriptionQuota {
-                                    ProgressView().controlSize(.small)
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                        .scaleEffect(0.75)
+                                        .frame(width: 12, height: 12)
                                 }
                                 Text(appState.isFetchingSubscriptionQuota ? "查询中…" : "立即查询")
                             }
                         }
-                        .disabled(draft.draftSubURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || appState.isFetchingSubscriptionQuota)
+                        .controlSize(.small)
+                        .disabled(trimmedURL.isEmpty || !isValidSubURL || appState.isFetchingSubscriptionQuota)
 
                         if let fetched = appState.lastSubscriptionFetchDate {
                             Text("上次查询：\(fetched.formatted(date: .abbreviated, time: .shortened))")
@@ -762,73 +1164,230 @@ struct SettingsView: View {
                         }
                         Spacer()
                     }
-
-                    subscriptionQuotaResultCard
-
-                    if let subTokenFeedback = draft.subTokenFeedback {
-                        Text(subTokenFeedback)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
                 }
+                .padding(14)
+            }
+
+            // Card 2: Live Quota / Fallback Preview Card
+            groupedSection(title: "主面板流量余量预览") {
+                subscriptionQuotaPreviewCard
+                    .padding(14)
             }
         }
     }
 
     @ViewBuilder
-    private var subscriptionQuotaResultCard: some View {
+    private var subscriptionQuotaPreviewCard: some View {
         switch appState.subscriptionQuotaState {
-        case .unconfigured:
-            Text("当前未配置订阅地址，主面板将展示本次会话流量。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
         case .loading:
-            HStack(spacing: 6) {
-                ProgressView().controlSize(.small)
-                Text("正在查询订阅流量…")
-                    .font(.system(size: 11))
+            HStack(spacing: 8) {
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.8)
+                    .frame(width: 14, height: 14)
+                Text("正在向订阅源查询流量配额…")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
+
         case .available(let info):
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 10) {
+            let ratio = min(1.0, max(0.0, info.usageRatio))
+            let barColor: Color = ratio >= 0.90 ? .red : (ratio >= 0.75 ? .orange : downloadAccent)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
                     statPill("已用", value: SubscriptionQuotaInfo.formatGigabytes(info.usedBytes))
                     statPill("总量", value: SubscriptionQuotaInfo.formatGigabytes(info.totalBytes))
-                    statPill("占比", value: "\(Int(round(info.usageRatio * 100)))%")
+                    statPill("占比", value: "\(Int(round(ratio * 100)))%")
                     if let days = info.remainingDays() {
                         statPill("到期", value: days > 0 ? "剩余 \(days) 天" : "已到期")
                     }
                     Spacer()
                 }
-                Text("数据来源：\(info.source.displayName)" + (info.expireDate.map { " · 到期时间：\($0.formatted(date: .abbreviated, time: .omitted))" } ?? ""))
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        if ratio > 0 {
+                            Capsule()
+                                .fill(barColor.opacity(0.88))
+                                .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
+                        }
+                    }
+                }
+                .frame(height: 5)
+
+                Text(
+                    "数据来源：\(info.source.displayName)"
+                        + (info.expireDate.map { " · 到期时间：\($0.formatted(date: .abbreviated, time: .omitted))" } ?? "")
+                )
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
             }
-            .padding(8)
-            .background(Color.green.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+
+        case .unconfigured:
+            fallbackSessionPreview(
+                statusIcon: "info.circle.fill",
+                statusColor: .secondary,
+                statusMessage: "当前未配置订阅地址，主面板诚实回退展示本次会话流量："
+            )
+
         case .unavailable(let reason):
-            Text(reason)
-                .font(.system(size: 11))
-                .foregroundStyle(.orange)
+            fallbackSessionPreview(
+                statusIcon: "exclamationmark.triangle.fill",
+                statusColor: .orange,
+                statusMessage: "\(reason)（主面板已回退展示本次会话流量）"
+            )
+
         case .failed(let message):
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.red)
+            fallbackSessionPreview(
+                statusIcon: "xmark.circle.fill",
+                statusColor: .red,
+                statusMessage: "查询失败：\(message)（主面板已回退展示本次会话流量）"
+            )
         }
     }
 
-    // MARK: - Helpers
+    private func fallbackSessionPreview(statusIcon: String, statusColor: Color, statusMessage: String) -> some View {
+        let downBytes = max(0, appState.downlinkTotalBytes)
+        let upBytes = max(0, appState.uplinkTotalBytes)
+        let total = Double(downBytes + upBytes)
+        let downRatio = total > 0 ? Double(downBytes) / total : 0.0
 
-    private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 12.5, weight: .semibold))
-            content()
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: statusIcon)
+                    .font(.system(size: 11))
+                    .foregroundStyle(statusColor)
+                    .padding(.top, 1)
+                Text(statusMessage)
+                    .font(.system(size: 11))
+                    .foregroundStyle(statusColor == .secondary ? Color.secondary : statusColor)
+            }
+
+            VStack(spacing: 5) {
+                HStack {
+                    Text("本次会话")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.primary.opacity(0.08))
+                        if downBytes > 0 && upBytes > 0 {
+                            let available = max(0, geo.size.width - 1)
+                            let downWidth = min(max(4, available * downRatio), max(4, available - 4))
+                            let upWidth = max(4, available - downWidth)
+                            HStack(spacing: 1) {
+                                Capsule().fill(downloadAccent.opacity(0.85)).frame(width: downWidth)
+                                Capsule().fill(uploadAccent.opacity(0.85)).frame(width: upWidth)
+                            }
+                        } else if downBytes > 0 {
+                            Capsule().fill(downloadAccent.opacity(0.85)).frame(width: geo.size.width)
+                        } else if upBytes > 0 {
+                            Capsule().fill(uploadAccent.opacity(0.85)).frame(width: geo.size.width)
+                        }
+                    }
+                }
+                .frame(height: 4.5)
+            }
+            .padding(10)
+            .background(Color.primary.opacity(isDark ? 0.035 : 0.03), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+    }
+
+    // MARK: - Shared Native Grouped Components
+
+    private func groupedSection<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        groupedSection(title: title, headerTrailing: { EmptyView() }, content: content)
+    }
+
+    private func groupedSection<HeaderTrailing: View, Content: View>(
+        title: String,
+        @ViewBuilder headerTrailing: () -> HeaderTrailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center) {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                headerTrailing()
+            }
+            .padding(.horizontal, 4)
+
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(cardSurfaceColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(cardBorderColor, lineWidth: 0.5)
+                )
+        }
+    }
+
+    private func settingsToggleRow(
+        title: String,
+        subtitle: String?,
+        isOn: Binding<Bool>,
+        disabled: Bool = false
+    ) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 2.5) {
+                Text(title)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(disabled ? .secondary : .primary)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 8)
+            Toggle("", isOn: isOn)
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .controlSize(.small)
+                .disabled(disabled)
+        }
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(hairlineColor)
+            .frame(height: 0.5)
+    }
+
+    private func inlineFeedbackRow(success: Bool, text: String) -> some View {
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: success ? "checkmark.circle.fill" : "xmark.circle.fill")
+                .font(.system(size: 11))
+                .foregroundStyle(success ? Color.green : Color.red)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(success ? Color.green : Color.red)
+                .lineLimit(3)
+        }
+    }
+
+    private func keychainStatusBadge(stored: Bool) -> some View {
+        let label = stored ? "已存储" : "未设置"
+        let color: Color = stored ? .green : .secondary
+        return Text(label)
+            .font(.system(size: 10, weight: .semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: Capsule())
+            .foregroundStyle(color)
     }
 
     private var daemonStatusBadge: some View {
@@ -854,15 +1413,6 @@ struct SettingsView: View {
             .foregroundStyle(color)
     }
 
-    private func phaseBadge(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color.secondary.opacity(0.16), in: Capsule())
-            .foregroundStyle(.secondary)
-    }
-
     private func statPill(_ title: String, value: String) -> some View {
         HStack(spacing: 4) {
             Text(title)
@@ -873,7 +1423,30 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5))
+        .background(Color.primary.opacity(isDark ? 0.06 : 0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
+
+    // MARK: - Helpers
+
+    private func isValidSubscriptionURL(_ trimmed: String) -> Bool {
+        if trimmed.isEmpty { return true }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    private func commitDraftConfigPath() {
+        let trimmed = draft.draftConfigPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        draft.draftConfigPath = trimmed
+        if trimmed != appState.configPath {
+            appState.updateConfigPath(trimmed)
+        }
     }
 
     private func chooseConfigFile() {
@@ -883,6 +1456,7 @@ struct SettingsView: View {
         panel.allowsMultipleSelection = false
         panel.message = "选择 sing-box config.json 文件或所在目录（仅只读解析）"
         if panel.runModal() == .OK, let url = panel.url {
+            draft.draftConfigPath = url.path
             appState.updateConfigPath(url.path)
         }
     }
@@ -896,20 +1470,6 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             draft.draftSyncRepoPath = url.path
             appState.updateConfigSyncRepoPath(url.path)
-        }
-    }
-}
-
-/// Simple wrapping chips layout for pinned group toggles.
-private struct FlowChipsView<ItemView: View>: View {
-    let items: [String]
-    @ViewBuilder let content: (String) -> ItemView
-
-    var body: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 88), spacing: 6)], alignment: .leading, spacing: 6) {
-            ForEach(items, id: \.self) { item in
-                content(item)
-            }
         }
     }
 }

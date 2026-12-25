@@ -222,52 +222,163 @@ struct SingBoxGRPCWebClientTests {
         #expect(streamReq.timeoutInterval == 60 * 60 * 24)
     }
 
-    @Test("ProxyGroupOrdering never hides unmatched groups and yields non-zero list height")
-    func proxyGroupVisibilityFallbackAndHeight() {
-        let groups: [ProxyGroup] = (1...11).map { idx in
-            ProxyGroup(
-                tag: "节点组-\(idx)",
-                type: idx == 1 ? "selector" : "urltest",
-                selectable: idx == 1,
-                selected: "HK-\(idx)",
-                isExpand: false,
-                items: [
-                    ProxyGroupItem(tag: "HK-\(idx)", type: "vless", urlTestDelay: 42),
-                    ProxyGroupItem(tag: "JP-\(idx)", type: "vless", urlTestDelay: 68),
-                ]
-            )
-        }
+    @Test("ProxyGroup semantic properties, 4-tier smart ordering, custom order, hiding, and auto-expand")
+    func proxyGroupOrderingSemanticsAndVisibility() {
+        let gAutoUS = ProxyGroup(
+            tag: "GCP 美西自动",
+            type: "urltest",
+            selectable: false,
+            selected: "US-1",
+            items: [ProxyGroupItem(tag: "US-1", type: "vless", urlTestDelay: 185)]
+        )
+        let gBlock = ProxyGroup(
+            tag: "🛑 全球拦截",
+            type: "selector",
+            selectable: true,
+            selected: "REJECT",
+            items: [
+                ProxyGroupItem(tag: "REJECT", type: "block", urlTestDelay: 99),
+                ProxyGroupItem(tag: "DIRECT", type: "direct", urlTestDelay: 12),
+            ]
+        )
+        let gDirect = ProxyGroup(
+            tag: "🎯 全球直连",
+            type: "selector",
+            selectable: true,
+            selected: "DIRECT",
+            items: [ProxyGroupItem(tag: "DIRECT", type: "direct", urlTestDelay: 18)]
+        )
+        let gGlobal = ProxyGroup(
+            tag: "GLOBAL",
+            type: "selector",
+            selectable: true,
+            selected: "🚀 节点选择",
+            items: [
+                ProxyGroupItem(tag: "🚀 节点选择", type: "selector", urlTestDelay: 385),
+                ProxyGroupItem(tag: "DIRECT", type: "direct", urlTestDelay: 12),
+            ]
+        )
+        let gTaiwan = ProxyGroup(
+            tag: "🇹🇼 Taiwan",
+            type: "selector",
+            selectable: true,
+            selected: "TW-1",
+            items: [ProxyGroupItem(tag: "TW-1", type: "vless", urlTestDelay: 55)]
+        )
+        let gAI = ProxyGroup(
+            tag: "🤖 AI 服务",
+            type: "selector",
+            selectable: true,
+            selected: "US-1",
+            items: [ProxyGroupItem(tag: "US-1", type: "vless", urlTestDelay: 185)]
+        )
+        let gMain = ProxyGroup(
+            tag: "🚀 节点选择",
+            type: "selector",
+            selectable: true,
+            selected: "GCP 美西自动",
+            items: [
+                ProxyGroupItem(tag: "GCP 美西自动", type: "urltest", urlTestDelay: 385),
+                ProxyGroupItem(tag: "HK-1", type: "vless", urlTestDelay: 42),
+            ]
+        )
 
-        // Unmatched default pinned tags must NEVER filter out live groups.
-        let unmatchedPinned = ProxyGroupOrdering.ordered(groups, pinnedTags: ["Proxy", "Auto", "Fallback"])
-        #expect(unmatchedPinned.count == 11)
-        #expect(unmatchedPinned.map(\.tag) == groups.map(\.tag))
+        // Semantic checks: direct/block outbounds NEVER report misleading latency or allow PING.
+        #expect(gBlock.isPureBuiltinGroup == true)
+        #expect(gBlock.canURLTest == false)
+        #expect(gBlock.selectedDelay == nil)
+        #expect(gBlock.categoryBadgeTitle == "工具")
 
-        // Matched pinned tags appear first (deduplicated), followed by all remaining groups.
-        let mixedPinned = ProxyGroupOrdering.ordered(groups, pinnedTags: ["NonExistent", "节点组-5", "节点组-2", "节点组-5"])
-        #expect(mixedPinned.count == 11)
-        #expect(mixedPinned[0].tag == "节点组-5")
-        #expect(mixedPinned[1].tag == "节点组-2")
-        #expect(mixedPinned[2].tag == "节点组-1")
+        #expect(gDirect.isPureBuiltinGroup == true)
+        #expect(gDirect.canURLTest == false)
+        #expect(gDirect.selectedDelay == nil)
+
+        #expect(gMain.canURLTest == true)
+        #expect(gMain.isSelectedNestedGroup == true)
+        #expect(gMain.selectedDelay == 385)
+        #expect(gMain.categoryBadgeTitle == "手选")
+
+        #expect(gAutoUS.canURLTest == true)
+        #expect(gAutoUS.isSelectedNestedGroup == false)
+        #expect(gAutoUS.categoryBadgeTitle == "自动")
+
+        #expect(gGlobal.categoryBadgeTitle == "工具")
+
+        // 4-tier smart default order:
+        // Tier 0: primary selectors (🤖 AI 服务, 🚀 节点选择 — preserving relative order)
+        // Tier 1: other selectors (🇹🇼 Taiwan — must NOT false-match "ai")
+        // Tier 2: auto urltest (GCP 美西自动)
+        // Tier 3: GLOBAL & pure builtin utility groups (🛑 全球拦截, 🎯 全球直连, GLOBAL)
+        let raw = [gAutoUS, gBlock, gDirect, gGlobal, gTaiwan, gAI, gMain]
+        let smart = ProxyGroupOrdering.smartDefaultOrder(raw)
+        #expect(smart.map(\.tag) == [
+            "🤖 AI 服务",
+            "🚀 节点选择",
+            "🇹🇼 Taiwan",
+            "GCP 美西自动",
+            "🛑 全球拦截",
+            "🎯 全球直连",
+            "GLOBAL",
+        ])
+
+        // Auto-expand picks the first selectable non-utility group, never a read-only urltest group.
+        #expect(ProxyGroupOrdering.defaultAutoExpandTag(in: [gAutoUS, gBlock, gMain]) == "🚀 节点选择")
+        #expect(ProxyGroupOrdering.defaultAutoExpandTag(in: [gAutoUS, gBlock]) == nil)
+
+        // Custom order + hidden groups + newly discovered group auto-appended as visible.
+        let customOrder = ["🇹🇼 Taiwan", "🚀 节点选择", "NonExistent", "🇹🇼 Taiwan"]
+        let hidden: Set<String> = ["🛑 全球拦截", "GLOBAL"]
+        let visible = ProxyGroupOrdering.ordered(raw, customOrder: customOrder, hiddenTags: hidden)
+        #expect(visible.map(\.tag) == [
+            "🇹🇼 Taiwan",
+            "🚀 节点选择",
+            "🤖 AI 服务",
+            "GCP 美西自动",
+            "🎯 全球直连",
+        ])
+
+        // `allOrdered` preserves hidden groups for Settings management.
+        let allInSettings = ProxyGroupOrdering.allOrdered(raw, customOrder: customOrder)
+        #expect(allInSettings.count == raw.count)
+        #expect(allInSettings.prefix(2).map(\.tag) == ["🇹🇼 Taiwan", "🚀 节点选择"])
 
         // Estimated scroll height must be strictly positive when groups exist and clamped to maxHeight.
-        let collapsedHeight = ProxyGroupOrdering.estimatedListHeight(groups: groups, expandedTags: [], maxHeight: 240)
+        let collapsedHeight = ProxyGroupOrdering.estimatedListHeight(groups: raw, expandedTags: [], maxHeight: 240)
         #expect(collapsedHeight == 240)
 
         let singleCollapsedHeight = ProxyGroupOrdering.estimatedListHeight(
-            groups: Array(groups.prefix(1)),
+            groups: [gMain],
             expandedTags: [],
             maxHeight: 240
         )
         #expect(singleCollapsedHeight >= 38 && singleCollapsedHeight <= 240)
 
         let singleExpandedHeight = ProxyGroupOrdering.estimatedListHeight(
-            groups: Array(groups.prefix(1)),
-            expandedTags: ["节点组-1"],
+            groups: [gMain],
+            expandedTags: ["🚀 节点选择"],
             maxHeight: 240
         )
         #expect(singleExpandedHeight > singleCollapsedHeight)
         #expect(ProxyGroupOrdering.estimatedListHeight(groups: [], expandedTags: [], maxHeight: 240) == 0)
+    }
+
+    @Test("AppSettings migrates legacy pinnedGroupTags to groupOrder and persists hiddenGroupTags")
+    func appSettingsGroupOrderMigration() {
+        let suiteName = "com.harder.sing-box-menubar.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set(["🚀 节点选择", "🤖 AI 服务"], forKey: "pinnedGroupTags")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.groupOrder == ["🚀 节点选择", "🤖 AI 服务"])
+        #expect(settings.hiddenGroupTags.isEmpty)
+
+        // Explicitly resetting to smart default (`[]`) must not fall back to legacy pinnedGroupTags.
+        settings.groupOrder = []
+        #expect(settings.groupOrder.isEmpty)
+
+        settings.hiddenGroupTags = ["🛑 全球拦截", "GLOBAL"]
+        #expect(settings.hiddenGroupTags == ["🛑 全球拦截", "GLOBAL"])
     }
 }
 

@@ -44,11 +44,17 @@ final class StatusBarController: NSObject {
             connectionState: appState.connectionState,
             speed: appState.smoothedSpeed,
             showSpeed: appState.showMenuBarSpeed,
-            hideIdle: appState.hideIdleSpeed,
             showUpdateDot: appState.shouldShowUpdateDot
         )
         guard snapshot != lastRenderedSnapshot else { return }
         lastRenderedSnapshot = snapshot
+
+        // Lock NSStatusItem width strictly to the active mode (icon-only vs icon+2-column speed)
+        // so the menu bar item NEVER jumps horizontally when speed changes or drops to 0 B.
+        let targetLength = CGFloat(snapshot.speedDisplay.fixedImageWidth + 4.0)
+        if abs(statusItem.length - targetLength) > 0.5 {
+            statusItem.length = targetLength
+        }
 
         guard let button = statusItem.button else { return }
         button.image = StatusBarIconRenderer.makeStatusBarImage(for: snapshot)

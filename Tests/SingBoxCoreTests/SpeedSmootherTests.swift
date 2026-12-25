@@ -52,4 +52,67 @@ struct SpeedSmootherTests {
 
         #expect(SpeedSmoother.formatByteCount(48 * 1024 * 1024) == "48.0 MB")
     }
+
+    @Test("StatusBarSpeedFormatting renders zero speed as muted 0 B, stopped as em-dash, and locks constant width")
+    func statusBarSpeedFormattingConstantWidth() {
+        // Zero speed while connected: shows muted "0 B" and NEVER collapses width
+        let zeroConnected = StatusBarSpeedFormatting.make(
+            connectionState: .connected,
+            speed: .zero,
+            showSpeed: true
+        )
+        #expect(zeroConnected.showsSpeedColumns == true)
+        #expect(zeroConnected.upValueText == "0 B")
+        #expect(zeroConnected.downValueText == "0 B")
+        #expect(zeroConnected.isUpMuted == true)
+        #expect(zeroConnected.isDownMuted == true)
+        #expect(zeroConnected.isDisconnectedPlaceholder == false)
+        #expect(zeroConnected.fixedImageWidth == StatusBarSpeedFormatting.withSpeedImageWidth)
+
+        // Sub-1KB/s low speed & active speeds: pure value+unit (no arrows) and identical constant width
+        let lowAndActive = StatusBarSpeedFormatting.make(
+            connectionState: .connected,
+            speed: SmoothedSpeed(uplinkBytesPerSecond: 216, downlinkBytesPerSecond: 7.1 * 1024),
+            showSpeed: true
+        )
+        #expect(lowAndActive.upValueText == "216B")
+        #expect(lowAndActive.downValueText == "7.1K")
+        #expect(lowAndActive.isUpMuted == false)
+        #expect(lowAndActive.isDownMuted == false)
+        #expect(lowAndActive.fixedImageWidth == StatusBarSpeedFormatting.withSpeedImageWidth)
+
+        let highSpeed = StatusBarSpeedFormatting.make(
+            connectionState: .connected,
+            speed: SmoothedSpeed(uplinkBytesPerSecond: 2.4 * 1024 * 1024, downlinkBytesPerSecond: 1.2 * 1024 * 1024 * 1024),
+            showSpeed: true
+        )
+        #expect(highSpeed.upValueText == "2.4M")
+        #expect(highSpeed.downValueText == "1.2G")
+        #expect(highSpeed.fixedImageWidth == StatusBarSpeedFormatting.withSpeedImageWidth)
+
+        // Stopped / disconnected: displays "—" in both rows while keeping exact constant width
+        for state in [ConnectionState.stopped, .connecting, .disconnected("offline")] {
+            let offline = StatusBarSpeedFormatting.make(
+                connectionState: state,
+                speed: SmoothedSpeed(uplinkBytesPerSecond: 5000, downlinkBytesPerSecond: 5000),
+                showSpeed: true
+            )
+            #expect(offline.showsSpeedColumns == true)
+            #expect(offline.upValueText == "—")
+            #expect(offline.downValueText == "—")
+            #expect(offline.isDisconnectedPlaceholder == true)
+            #expect(offline.fixedImageWidth == StatusBarSpeedFormatting.withSpeedImageWidth)
+        }
+
+        // Disabled switch: fixed narrow icon-only width
+        let hidden = StatusBarSpeedFormatting.make(
+            connectionState: .connected,
+            speed: SmoothedSpeed(uplinkBytesPerSecond: 10_000, downlinkBytesPerSecond: 50_000),
+            showSpeed: false
+        )
+        #expect(hidden.showsSpeedColumns == false)
+        #expect(hidden.upValueText == nil)
+        #expect(hidden.downValueText == nil)
+        #expect(hidden.fixedImageWidth == StatusBarSpeedFormatting.iconOnlyImageWidth)
+    }
 }

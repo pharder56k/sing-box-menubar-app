@@ -34,9 +34,10 @@ public final class AppSettings: @unchecked Sendable {
     private enum Keys {
         static let apiBaseURL = "apiBaseURL"
         static let showMenuBarSpeed = "showMenuBarSpeed"
-        static let hideIdleSpeed = "hideIdleSpeed"
         static let showUpdateBadge = "showUpdateBadge"
-        static let pinnedGroupTags = "pinnedGroupTags"
+        static let legacyPinnedGroupTags = "pinnedGroupTags"
+        static let groupOrder = "groupOrder"
+        static let hiddenGroupTags = "hiddenGroupTags"
         static let updateCheckFrequency = "updateCheckFrequency"
         static let lastUpdateCheckTimestamp = "lastUpdateCheckTimestamp"
         static let configPath = "configPath"
@@ -68,19 +69,28 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Keys.showMenuBarSpeed) }
     }
 
-    public var hideIdleSpeed: Bool {
-        get { defaults.object(forKey: Keys.hideIdleSpeed) as? Bool ?? true }
-        set { defaults.set(newValue, forKey: Keys.hideIdleSpeed) }
-    }
-
     public var showUpdateBadge: Bool {
         get { defaults.object(forKey: Keys.showUpdateBadge) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.showUpdateBadge) }
     }
 
-    public var pinnedGroupTags: [String] {
-        get { defaults.stringArray(forKey: Keys.pinnedGroupTags) ?? [] }
-        set { defaults.set(newValue, forKey: Keys.pinnedGroupTags) }
+    /// Custom outbound group ordering. Seamlessly migrates legacy `pinnedGroupTags` on first read.
+    public var groupOrder: [String] {
+        get {
+            if defaults.object(forKey: Keys.groupOrder) != nil {
+                return defaults.stringArray(forKey: Keys.groupOrder) ?? []
+            }
+            return defaults.stringArray(forKey: Keys.legacyPinnedGroupTags) ?? []
+        }
+        set {
+            defaults.set(newValue, forKey: Keys.groupOrder)
+        }
+    }
+
+    /// Group tags explicitly hidden from the main floating panel.
+    public var hiddenGroupTags: [String] {
+        get { defaults.stringArray(forKey: Keys.hiddenGroupTags) ?? [] }
+        set { defaults.set(newValue, forKey: Keys.hiddenGroupTags) }
     }
 
     public var updateCheckFrequency: UpdateCheckFrequency {

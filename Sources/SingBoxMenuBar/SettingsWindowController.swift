@@ -11,6 +11,18 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var toolbarItemIdentifier: NSToolbarItem.Identifier {
+        NSToolbarItem.Identifier("SingBoxMenuBar.SettingsTab.\(rawValue)")
+    }
+
+    init?(toolbarItemIdentifier: NSToolbarItem.Identifier) {
+        for tab in Self.allCases where tab.toolbarItemIdentifier == toolbarItemIdentifier {
+            self = tab
+            return
+        }
+        return nil
+    }
+
     var title: String {
         switch self {
         case .general: return "通用"
@@ -37,35 +49,56 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 final class SettingsDraftModel {
     var selectedTab: SettingsTab = .general
 
-    // Connection tab drafts
+    // General tab transient UI state
+    var dropTargetGroupTag: String?
+    var copiedInstallCommand: Bool = false
+
+    // Connection tab drafts & feedback
     var draftAPIURL: String = ""
     var draftSecret: String = ""
     var draftProxyEnv: String = ""
     var isTestingConnection: Bool = false
     var connectionTestStatus: (success: Bool, message: String)?
+    var apiSaveFeedback: String?
     var secretFeedback: String?
+    var proxyEnvFeedback: String?
+    var showClearSecretConfirmation: Bool = false
 
-    // General tab draft
-    var manualPinnedTag: String = ""
+    // Core tab drafts & UI state
+    var draftConfigPath: String = ""
+    var draftSyncRepoPath: String = ""
+    var showAllRuleSets: Bool = false
 
-    // Subscription tab drafts
+    // Subscription tab drafts & feedback
     var draftSubURL: String = ""
     var draftSubToken: String = ""
     var subTokenFeedback: String?
-
-    // Core tab config sync draft
-    var draftSyncRepoPath: String = ""
+    var quotaFeedback: String?
 
     func sync(from appState: AppState) {
         draftAPIURL = appState.apiBaseURLString
         draftProxyEnv = appState.proxyEnvTemplate
+        draftConfigPath = appState.configPath
         draftSubURL = appState.subscriptionURLString
         draftSyncRepoPath = appState.configSyncRepoPath
+
+        // Reset stale inline feedback whenever Settings is reopened
+        dropTargetGroupTag = nil
+        copiedInstallCommand = false
+        connectionTestStatus = nil
+        apiSaveFeedback = nil
+        secretFeedback = nil
+        proxyEnvFeedback = nil
+        showClearSecretConfirmation = false
+        subTokenFeedback = nil
+        quotaFeedback = nil
     }
 }
 
 @MainActor
-final class SettingsWindowController: NSObject, NSWindowDelegate {
+final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
+    private static let toolbarIdentifier = NSToolbar.Identifier("SingBoxMenuBarSettingsToolbar")
+
     private let appState: AppState
     private let draft = SettingsDraftModel()
     private var window: NSWindow?
@@ -78,10 +111,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     func show() {
         draft.sync(from: appState)
         let win = ensureWindow()
+        win.title = draft.selectedTab.title
+        win.toolbar?.selectedItemIdentifier = draft.selectedTab.toolbarItemIdentifier
+
         appState.refreshLoginItemStatus()
         appState.inspectRuleSets()
         Task {
             await appState.refreshHelperStatus()
+            await appState.refreshGroupsSnapshotIfNeeded()
             if !appState.configSyncRepoPath.isEmpty {
                 await appState.refreshConfigSyncStatus(fetchRemote: false)
             }
@@ -99,19 +136,70 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: contentView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 490),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 580, height: 560),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "SingBoxMenuBar 设置"
+        win.title = draft.selectedTab.title
+        win.minSize = NSSize(width: 560, height: 460)
         win.contentViewController = hosting
         win.isReleasedWhenClosed = false
         win.delegate = self
+
+        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
+        toolbar.delegate = self
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        toolbar.selectedItemIdentifier = draft.selectedTab.toolbarItemIdentifier
+        win.toolbar = toolbar
+        win.toolbarStyle = .preference
+
+        win.setContentSize(NSSize(width: 580, height: 560))
         win.center()
-        win.setContentSize(NSSize(width: 580, height: 490))
 
         self.window = win
         return win
+    }
+
+    // MARK: - NSToolbarDelegate
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarItemIdentifier)
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarItemIdentifier)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarItemIdentifier)
+    }
+
+    func toolbar(
+        _ toolbar: NSToolbar,
+        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+        willBeInsertedIntoToolbar flag: Bool
+    ) -> NSToolbarItem? {
+        guard let tab = SettingsTab(toolbarItemIdentifier: itemIdentifier) else {
+            return nil
+        }
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = tab.title
+        item.paletteLabel = tab.title
+        item.image = NSImage(systemSymbolName: tab.symbolName, accessibilityDescription: tab.title)
+        item.target = self
+        item.action = #selector(selectToolbarTab(_:))
+        return item
+    }
+
+    @objc private func selectToolbarTab(_ sender: NSToolbarItem) {
+        guard let tab = SettingsTab(toolbarItemIdentifier: sender.itemIdentifier) else { return }
+        draft.selectedTab = tab
+        window?.title = tab.title
+        window?.toolbar?.selectedItemIdentifier = tab.toolbarItemIdentifier
+        if tab == .general {
+            Task { await appState.refreshGroupsSnapshotIfNeeded() }
+        }
     }
 }

@@ -156,3 +156,109 @@ public struct SpeedSmoother: Sendable {
         }
     }
 }
+
+/// Immutable value describing the constant-width, two-column menu bar speed readout.
+/// Left column draws vertically-aligned `↑`/`↓` arrows; right column draws right-aligned pure value + unit.
+public struct StatusBarSpeedDisplay: Equatable, Hashable, Sendable {
+    public let showsSpeedColumns: Bool
+    public let upValueText: String?
+    public let downValueText: String?
+    public let isUpMuted: Bool
+    public let isDownMuted: Bool
+    public let isDisconnectedPlaceholder: Bool
+    public let fixedImageWidth: Double
+
+    public init(
+        showsSpeedColumns: Bool,
+        upValueText: String?,
+        downValueText: String?,
+        isUpMuted: Bool,
+        isDownMuted: Bool,
+        isDisconnectedPlaceholder: Bool,
+        fixedImageWidth: Double
+    ) {
+        self.showsSpeedColumns = showsSpeedColumns
+        self.upValueText = upValueText
+        self.downValueText = downValueText
+        self.isUpMuted = isUpMuted
+        self.isDownMuted = isDownMuted
+        self.isDisconnectedPlaceholder = isDisconnectedPlaceholder
+        self.fixedImageWidth = fixedImageWidth
+    }
+}
+
+public enum StatusBarSpeedFormatting {
+    /// Locked narrow width when showing only the Twin Wing S icon.
+    public static let iconOnlyImageWidth: Double = 22.0
+    /// Locked constant width when showing Twin Wing S icon + fixed arrow column + fixed right-aligned value column.
+    public static let withSpeedImageWidth: Double = 72.0
+
+    /// Formats a pure value + unit string (without arrow) for the right-aligned menu bar speed column.
+    /// Zero speed renders cleanly as `"0 B"` instead of collapsing width.
+    public static func formatRateValue(_ bytesPerSecond: Double) -> String {
+        let value = max(0, bytesPerSecond)
+        if value < 0.5 {
+            return "0 B"
+        }
+        let kb = 1024.0
+        let mb = kb * 1024.0
+        let gb = mb * 1024.0
+
+        if value < kb {
+            return String(format: "%.0fB", value)
+        } else if value < mb {
+            let k = value / kb
+            return k >= 10 ? String(format: "%.0fK", k) : String(format: "%.1fK", k)
+        } else if value < gb {
+            let m = value / mb
+            return m >= 100 ? String(format: "%.0fM", m) : String(format: "%.1fM", m)
+        } else {
+            let g = value / gb
+            return String(format: "%.1fG", g)
+        }
+    }
+
+    /// Computes a deterministic constant-width display model for the menu bar status item.
+    /// When `showSpeed` is true, width NEVER collapses on idle, zero speed, or core stop/disconnect.
+    public static func make(
+        connectionState: ConnectionState,
+        speed: SmoothedSpeed,
+        showSpeed: Bool
+    ) -> StatusBarSpeedDisplay {
+        guard showSpeed else {
+            return StatusBarSpeedDisplay(
+                showsSpeedColumns: false,
+                upValueText: nil,
+                downValueText: nil,
+                isUpMuted: false,
+                isDownMuted: false,
+                isDisconnectedPlaceholder: false,
+                fixedImageWidth: iconOnlyImageWidth
+            )
+        }
+
+        if connectionState.isConnected {
+            let upZero = speed.uplinkBytesPerSecond < 0.5
+            let downZero = speed.downlinkBytesPerSecond < 0.5
+            return StatusBarSpeedDisplay(
+                showsSpeedColumns: true,
+                upValueText: formatRateValue(speed.uplinkBytesPerSecond),
+                downValueText: formatRateValue(speed.downlinkBytesPerSecond),
+                isUpMuted: upZero,
+                isDownMuted: downZero,
+                isDisconnectedPlaceholder: false,
+                fixedImageWidth: withSpeedImageWidth
+            )
+        }
+
+        return StatusBarSpeedDisplay(
+            showsSpeedColumns: true,
+            upValueText: "—",
+            downValueText: "—",
+            isUpMuted: true,
+            isDownMuted: true,
+            isDisconnectedPlaceholder: true,
+            fixedImageWidth: withSpeedImageWidth
+        )
+    }
+}
