@@ -10,7 +10,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Pure menu bar accessory app: no Dock icon.
+        // Keep NSApp.appearance = nil so NSStatusItem always follows the real macOS menu bar appearance.
         NSApp.setActivationPolicy(.accessory)
+        NSApp.appearance = nil
         installMinimalMainMenu()
 
         appState = AppState()
@@ -26,6 +28,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             panelController: panelController,
             settingsController: settingsController
         )
+
+        appState.onAppearanceModeChanged = { [weak self] mode in
+            self?.panelController.applyAppearance(mode)
+            self?.settingsController.applyAppearance(mode)
+        }
 
         appState.start()
     }

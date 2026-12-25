@@ -3,6 +3,29 @@ import Foundation
 import Observation
 import ServiceManagement
 import SingBoxCore
+import SwiftUI
+
+extension AppearanceMode {
+    /// Window/menu-scoped NSAppearance (`nil` follows macOS system appearance).
+    /// IMPORTANT: Never assign this to `NSApp.appearance`, or macOS Light Mode + dark menu bar
+    /// template rendering on `NSStatusItem` will break.
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// SwiftUI view-scoped ColorScheme (`nil` follows the window's effective appearance).
+    var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
 
 @MainActor
 @Observable
@@ -42,6 +65,7 @@ final class AppState {
     // UI Preferences (mirrored for SwiftUI reactivity)
     var apiBaseURLString: String
     var showMenuBarSpeed: Bool
+    var appearanceMode: AppearanceMode
     var showUpdateBadge: Bool
     var groupOrder: [String]
     var hiddenGroupTags: Set<String>
@@ -115,8 +139,9 @@ final class AppState {
     private var groupsStreamTask: Task<Void, Never>?
     private var modeStreamTask: Task<Void, Never>?
 
-    // Callback for AppKit status bar refresh
+    // Callbacks for AppKit status bar & window appearance refresh
     var onStatusBarNeedsUpdate: (() -> Void)?
+    var onAppearanceModeChanged: ((AppearanceMode) -> Void)?
 
     init(
         settings: AppSettings = AppSettings(),
@@ -137,6 +162,7 @@ final class AppState {
 
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
+        self.appearanceMode = settings.appearanceMode
         self.showUpdateBadge = settings.showUpdateBadge
         self.groupOrder = settings.groupOrder
         self.hiddenGroupTags = Set(settings.hiddenGroupTags)
@@ -1293,6 +1319,13 @@ final class AppState {
         settings.showMenuBarSpeed = enabled
         restartStatusStreamOnly()
         onStatusBarNeedsUpdate?()
+    }
+
+    func updateAppearanceMode(_ mode: AppearanceMode) {
+        guard appearanceMode != mode else { return }
+        appearanceMode = mode
+        settings.appearanceMode = mode
+        onAppearanceModeChanged?(mode)
     }
 
     func updateShowUpdateBadge(_ enabled: Bool) {

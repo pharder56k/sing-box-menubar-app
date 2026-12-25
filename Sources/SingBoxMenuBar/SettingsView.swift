@@ -8,23 +8,29 @@ struct SettingsView: View {
     @Bindable var draft: SettingsDraftModel
 
     private let installDaemonCommand = "sudo ./scripts/install-daemon.sh"
-    private let downloadAccent = Color(red: 0.06, green: 0.72, blue: 0.51)
-    private let uploadAccent = Color(red: 0.39, green: 0.40, blue: 0.95)
+
+    private var downloadAccent: Color {
+        isDark ? Color(red: 0.20, green: 0.83, blue: 0.60) : Color(red: 0.06, green: 0.72, blue: 0.51)
+    }
+
+    private var uploadAccent: Color {
+        isDark ? Color(red: 0.51, green: 0.55, blue: 0.98) : Color(red: 0.39, green: 0.40, blue: 0.95)
+    }
 
     private var isDark: Bool {
         colorScheme == .dark
     }
 
     private var cardSurfaceColor: Color {
-        isDark ? Color.white.opacity(0.045) : Color(nsColor: .controlBackgroundColor)
+        isDark ? Color.white.opacity(0.055) : Color(nsColor: .controlBackgroundColor)
     }
 
     private var cardBorderColor: Color {
-        Color.primary.opacity(isDark ? 0.11 : 0.09)
+        isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.08)
     }
 
     private var hairlineColor: Color {
-        Color.primary.opacity(isDark ? 0.09 : 0.08)
+        isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.07)
     }
 
     var body: some View {
@@ -46,6 +52,7 @@ struct SettingsView: View {
         }
         .frame(minWidth: 560, minHeight: 460)
         .background(Color(nsColor: .windowBackgroundColor))
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
 
     // MARK: - Tab 1: 通用
@@ -209,18 +216,47 @@ struct SettingsView: View {
                 }
             }
 
-            // Section 2: 菜单栏显示 (single binary switch, constant-width readout)
-            groupedSection(title: "菜单栏显示") {
-                settingsToggleRow(
-                    title: "在菜单栏显示实时网速",
-                    subtitle: "开启后以固定宽度双列显示 ↑/↓ 实时速率（3 秒滑动平均，无跳动）；关闭则仅显示图标",
-                    isOn: Binding(
-                        get: { appState.showMenuBarSpeed },
-                        set: { appState.updateShowMenuBarSpeed($0) }
+            // Section 2: 显示与外观 (Appearance Mode + Constant-Width Menu Bar Speed)
+            groupedSection(title: "显示与外观") {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2.5) {
+                            Text("外观模式")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(.primary)
+                            Text("仅作用于主面板、设置窗口与右键菜单，菜单栏图标始终自适应系统菜单栏")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 8)
+                        Picker("", selection: Binding(
+                            get: { appState.appearanceMode },
+                            set: { appState.updateAppearanceMode($0) }
+                        )) {
+                            ForEach(AppearanceMode.allCases) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 216)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+
+                    rowDivider
+
+                    settingsToggleRow(
+                        title: "在菜单栏显示实时网速",
+                        subtitle: "开启后以固定宽度双列显示 ↑/↓ 实时速率（3 秒滑动平均，无跳动）；关闭则仅显示图标",
+                        isOn: Binding(
+                            get: { appState.showMenuBarSpeed },
+                            set: { appState.updateShowMenuBarSpeed($0) }
+                        )
                     )
-                )
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                }
             }
 
             // Section 3: 节点组排序与显示 (Native Single-Column Manager)
@@ -372,7 +408,7 @@ struct SettingsView: View {
             .font(.system(size: 9.5, weight: .semibold))
             .padding(.horizontal, 5)
             .padding(.vertical, 1.5)
-            .background(tint.opacity(dimmed ? 0.08 : 0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .background(tint.opacity(dimmed ? 0.08 : (isDark ? 0.20 : 0.14)), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
             .foregroundStyle(dimmed ? Color.secondary : tint)
             .fixedSize()
     }
@@ -1367,26 +1403,29 @@ struct SettingsView: View {
     }
 
     private func inlineFeedbackRow(success: Bool, text: String) -> some View {
-        HStack(alignment: .top, spacing: 5) {
+        let tint: Color = success
+            ? (isDark ? Color(red: 0.25, green: 0.85, blue: 0.55) : .green)
+            : (isDark ? Color(red: 0.98, green: 0.45, blue: 0.45) : .red)
+        return HStack(alignment: .top, spacing: 5) {
             Image(systemName: success ? "checkmark.circle.fill" : "xmark.circle.fill")
                 .font(.system(size: 11))
-                .foregroundStyle(success ? Color.green : Color.red)
+                .foregroundStyle(tint)
                 .padding(.top, 1)
             Text(text)
                 .font(.system(size: 11))
-                .foregroundStyle(success ? Color.green : Color.red)
+                .foregroundStyle(tint)
                 .lineLimit(3)
         }
     }
 
     private func keychainStatusBadge(stored: Bool) -> some View {
         let label = stored ? "已存储" : "未设置"
-        let color: Color = stored ? .green : .secondary
+        let color: Color = stored ? (isDark ? Color(red: 0.25, green: 0.85, blue: 0.55) : .green) : .secondary
         return Text(label)
             .font(.system(size: 10, weight: .semibold))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.15), in: Capsule())
+            .background(color.opacity(isDark ? 0.20 : 0.15), in: Capsule())
             .foregroundStyle(color)
     }
 
@@ -1396,10 +1435,10 @@ struct SettingsView: View {
         if appState.helperInstalled {
             if appState.helperStatus?.running == true {
                 label = "已安装 · 运行中"
-                color = .green
+                color = isDark ? Color(red: 0.25, green: 0.85, blue: 0.55) : .green
             } else {
                 label = "已安装 · 已停止"
-                color = .orange
+                color = isDark ? Color(red: 0.98, green: 0.68, blue: 0.25) : .orange
             }
         } else {
             label = "未安装"
@@ -1409,7 +1448,7 @@ struct SettingsView: View {
             .font(.system(size: 10, weight: .semibold, design: .monospaced))
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(color.opacity(0.16), in: Capsule())
+            .background(color.opacity(isDark ? 0.20 : 0.16), in: Capsule())
             .foregroundStyle(color)
     }
 

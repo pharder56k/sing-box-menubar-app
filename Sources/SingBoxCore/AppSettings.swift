@@ -1,5 +1,21 @@
 import Foundation
 
+public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+}
+
 public enum SubscriptionRefreshFrequency: String, CaseIterable, Identifiable, Sendable {
     case every30Minutes = "30m"
     case every60Minutes = "60m"
@@ -34,6 +50,7 @@ public final class AppSettings: @unchecked Sendable {
     private enum Keys {
         static let apiBaseURL = "apiBaseURL"
         static let showMenuBarSpeed = "showMenuBarSpeed"
+        static let appearanceMode = "appearanceMode"
         static let showUpdateBadge = "showUpdateBadge"
         static let legacyPinnedGroupTags = "pinnedGroupTags"
         static let groupOrder = "groupOrder"
@@ -67,6 +84,19 @@ public final class AppSettings: @unchecked Sendable {
     public var showMenuBarSpeed: Bool {
         get { defaults.object(forKey: Keys.showMenuBarSpeed) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.showMenuBarSpeed) }
+    }
+
+    public var appearanceMode: AppearanceMode {
+        get {
+            guard let raw = defaults.string(forKey: Keys.appearanceMode),
+                  let parsed = AppearanceMode(rawValue: raw) else {
+                return .system
+            }
+            return parsed
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+        }
     }
 
     public var showUpdateBadge: Bool {

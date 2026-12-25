@@ -1,4 +1,5 @@
 import AppKit
+import SingBoxCore
 import SwiftUI
 
 final class NonActivatingFloatingPanel: NSPanel {
@@ -53,6 +54,7 @@ final class FloatingPanelController: NSObject {
         panelUIState.maxPanelHeight = currentMaxPanelHeight(for: screen)
 
         let panel = ensurePanel()
+        panel.appearance = appState.appearanceMode.nsAppearance
         position(panel: panel, relativeTo: button)
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -60,6 +62,12 @@ final class FloatingPanelController: NSObject {
         panel.makeFirstResponder(nil)
         appState.setPanelVisible(true)
         installDismissMonitors()
+    }
+
+    func applyAppearance(_ mode: AppearanceMode) {
+        guard let panel else { return }
+        panel.appearance = mode.nsAppearance
+        panel.invalidateShadow()
     }
 
     func close() {
@@ -101,6 +109,7 @@ final class FloatingPanelController: NSObject {
         newPanel.isMovable = false
         newPanel.isMovableByWindowBackground = false
         newPanel.hidesOnDeactivate = false
+        newPanel.appearance = appState.appearanceMode.nsAppearance
 
         let rootView = DashboardPanelView(
             appState: appState,

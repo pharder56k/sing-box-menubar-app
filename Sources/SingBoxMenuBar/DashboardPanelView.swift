@@ -54,11 +54,19 @@ struct DashboardPanelView: View {
     let onOpenSettings: () -> Void
     let onPreferredHeightChange: (CGFloat) -> Void
 
-    // Precision instrument accent palette
-    private let downloadAccent = Color(red: 0.06, green: 0.72, blue: 0.51) // Emerald
-    private let uploadAccent = Color(red: 0.39, green: 0.40, blue: 0.95)   // Indigo
-    private let memoryAccent = Color(red: 0.05, green: 0.65, blue: 0.91)   // Sky Blue
-    private let hairlineColor = Color.primary.opacity(0.09)
+    // Precision instrument accent palette (tuned for crisp legibility in both Light and Dark modes)
+    private var downloadAccent: Color {
+        isDark ? Color(red: 0.20, green: 0.83, blue: 0.60) : Color(red: 0.06, green: 0.72, blue: 0.51)
+    }
+    private var uploadAccent: Color {
+        isDark ? Color(red: 0.51, green: 0.55, blue: 0.98) : Color(red: 0.39, green: 0.40, blue: 0.95)
+    }
+    private var memoryAccent: Color {
+        isDark ? Color(red: 0.22, green: 0.74, blue: 0.97) : Color(red: 0.05, green: 0.65, blue: 0.91)
+    }
+    private var hairlineColor: Color {
+        Color.primary.opacity(isDark ? 0.11 : 0.09)
+    }
 
     private var isDark: Bool {
         colorScheme == .dark
@@ -131,6 +139,7 @@ struct DashboardPanelView: View {
             }
         )
         .frame(maxHeight: .infinity, alignment: .top)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
 
     private var hairline: some View {
@@ -492,19 +501,19 @@ struct DashboardPanelView: View {
     }
 
     private var segmentTrackBackground: Color {
-        Color.primary.opacity(isDark ? 0.08 : 0.055)
+        Color.primary.opacity(isDark ? 0.09 : 0.055)
     }
 
     private var activeSegmentBorder: Color {
-        isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.08)
+        isDark ? Color.white.opacity(0.18) : Color.black.opacity(0.08)
     }
 
     private func segmentFill(selected: Bool, hovered: Bool) -> Color {
         if selected {
-            return isDark ? Color.white.opacity(0.16) : Color(nsColor: .controlBackgroundColor)
+            return isDark ? Color.white.opacity(0.18) : Color(nsColor: .controlBackgroundColor)
         }
         if hovered {
-            return Color.primary.opacity(isDark ? 0.06 : 0.045)
+            return Color.primary.opacity(isDark ? 0.07 : 0.045)
         }
         return .clear
     }
@@ -596,7 +605,8 @@ struct DashboardPanelView: View {
                 samples: appState.speedHistory,
                 maxSlots: 42,
                 downloadColor: downloadAccent,
-                uploadColor: uploadAccent
+                uploadColor: uploadAccent,
+                isDark: isDark
             )
             .frame(height: 42)
 
@@ -1035,8 +1045,8 @@ struct DashboardPanelView: View {
 
     private func latencyColor(_ ms: Int32) -> Color {
         if ms <= 120 { return downloadAccent }
-        if ms <= 280 { return .orange }
-        return .red
+        if ms <= 280 { return isDark ? Color(red: 0.98, green: 0.68, blue: 0.25) : .orange }
+        return isDark ? Color(red: 0.98, green: 0.42, blue: 0.42) : .red
     }
 
     // MARK: - Compact Footer
@@ -1135,6 +1145,7 @@ struct DualChannelSparkline: View {
     let maxSlots: Int
     let downloadColor: Color
     let uploadColor: Color
+    let isDark: Bool
 
     var body: some View {
         Canvas { context, size in
@@ -1149,7 +1160,7 @@ struct DualChannelSparkline: View {
             midLine.addLine(to: CGPoint(x: plotW, y: insetY + plotH * 0.5))
             context.stroke(
                 midLine,
-                with: .color(.primary.opacity(0.075)),
+                with: .color(.primary.opacity(isDark ? 0.10 : 0.075)),
                 style: StrokeStyle(lineWidth: 0.5, dash: [2.5, 3])
             )
 
@@ -1159,7 +1170,7 @@ struct DualChannelSparkline: View {
             baseLine.addLine(to: CGPoint(x: plotW, y: bottomY))
             context.stroke(
                 baseLine,
-                with: .color(.primary.opacity(0.10)),
+                with: .color(.primary.opacity(isDark ? 0.14 : 0.10)),
                 style: StrokeStyle(lineWidth: 0.5)
             )
 

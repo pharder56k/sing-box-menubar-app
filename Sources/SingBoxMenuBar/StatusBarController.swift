@@ -85,6 +85,7 @@ final class StatusBarController: NSObject {
     private func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
+        menu.appearance = appState.appearanceMode.nsAppearance
 
         // 1. Status & real-time memory header
         let headerItem = NSMenuItem(title: appState.menuBarHeaderTitle, action: nil, keyEquivalent: "")

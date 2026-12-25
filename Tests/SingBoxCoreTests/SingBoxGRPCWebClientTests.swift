@@ -380,6 +380,29 @@ struct SingBoxGRPCWebClientTests {
         settings.hiddenGroupTags = ["🛑 全球拦截", "GLOBAL"]
         #expect(settings.hiddenGroupTags == ["🛑 全球拦截", "GLOBAL"])
     }
+
+    @Test("AppSettings persists AppearanceMode and defaults cleanly to .system")
+    func appSettingsAppearanceModePersistence() {
+        let suiteName = "com.harder.sing-box-menubar.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.appearanceMode == .system)
+
+        settings.appearanceMode = .dark
+        #expect(AppSettings(defaults: defaults).appearanceMode == .dark)
+
+        settings.appearanceMode = .light
+        #expect(AppSettings(defaults: defaults).appearanceMode == .light)
+
+        settings.appearanceMode = .system
+        #expect(AppSettings(defaults: defaults).appearanceMode == .system)
+
+        // Corrupt/unknown raw value must fall back safely to .system.
+        defaults.set("invalid-mode", forKey: "appearanceMode")
+        #expect(AppSettings(defaults: defaults).appearanceMode == .system)
+    }
 }
 
 // MARK: - Minimal Loopback HTTP Test Server (Zero Dependencies)
