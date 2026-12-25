@@ -8,7 +8,7 @@ final class StatusBarController: NSObject {
     private let settingsController: SettingsWindowController
 
     private let statusItem: NSStatusItem
-    private let itemView = StatusBarItemView(frame: NSRect(x: 0, y: 0, width: 26, height: 22))
+    private var lastRenderedSnapshot: StatusBarRenderSnapshot?
 
     init(
         appState: AppState,
@@ -31,24 +31,27 @@ final class StatusBarController: NSObject {
     private func setupStatusItem() {
         guard let button = statusItem.button else { return }
         button.title = ""
-        button.image = nil
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleNone
         button.target = self
         button.action = #selector(handleStatusBarClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.addSubview(itemView)
         button.setAccessibilityLabel("sing-box 代理控制")
     }
 
     func refreshStatusItemView() {
-        let width = itemView.update(
+        let snapshot = StatusBarRenderSnapshot.make(
             connectionState: appState.connectionState,
             speed: appState.smoothedSpeed,
             showSpeed: appState.showMenuBarSpeed,
             hideIdle: appState.hideIdleSpeed,
             showUpdateDot: appState.shouldShowUpdateDot
         )
-        statusItem.length = width
-        statusItem.button?.frame.size.width = width
+        guard snapshot != lastRenderedSnapshot else { return }
+        lastRenderedSnapshot = snapshot
+
+        guard let button = statusItem.button else { return }
+        button.image = StatusBarIconRenderer.makeStatusBarImage(for: snapshot)
     }
 
     @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {

@@ -260,6 +260,7 @@ final class AppState {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
         if visible {
+            speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
             if connectionState.isConnected {
                 restartStreamsForCurrentVisibility()
@@ -433,19 +434,25 @@ final class AppState {
             do {
                 for try await status in activeClient.subscribeStatus(interval: interval) {
                     if Task.isCancelled { break }
-                    self.memoryBytes = status.memory
-                    self.goroutines = status.goroutines
-                    self.connectionsIn = status.connectionsIn
-                    self.connectionsOut = status.connectionsOut
-                    self.uplinkTotalBytes = status.uplinkTotal
-                    self.downlinkTotalBytes = status.downlinkTotal
+                    if self.memoryBytes != status.memory { self.memoryBytes = status.memory }
+                    if self.isPanelVisible {
+                        if self.goroutines != status.goroutines { self.goroutines = status.goroutines }
+                        if self.connectionsIn != status.connectionsIn { self.connectionsIn = status.connectionsIn }
+                        if self.connectionsOut != status.connectionsOut { self.connectionsOut = status.connectionsOut }
+                        if self.uplinkTotalBytes != status.uplinkTotal { self.uplinkTotalBytes = status.uplinkTotal }
+                        if self.downlinkTotalBytes != status.downlinkTotal { self.downlinkTotalBytes = status.downlinkTotal }
+                    }
 
                     let smoothed = self.speedSmoother.addSample(
                         uplinkBytesPerSecond: status.uplinkBytesPerSecond,
                         downlinkBytesPerSecond: status.downlinkBytesPerSecond
                     )
-                    self.smoothedSpeed = smoothed
-                    self.speedHistory = self.speedSmoother.history
+                    if self.smoothedSpeed != smoothed {
+                        self.smoothedSpeed = smoothed
+                    }
+                    if self.isPanelVisible {
+                        self.speedHistory = self.speedSmoother.history
+                    }
                     self.onStatusBarNeedsUpdate?()
                 }
             } catch is CancellationError {
