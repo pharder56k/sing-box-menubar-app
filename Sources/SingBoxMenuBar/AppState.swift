@@ -216,10 +216,19 @@ final class AppState {
         ProxyGroupOrdering.allOrdered(groups, customOrder: groupOrder)
     }
 
-    /// Enabled subscription sources that have a valid fetched traffic quota, in user-configured order.
+    /// Enabled subscription sources that have a valid fetched traffic quota, strictly in `subscriptionSources` order.
     var availableQuotaSnapshots: [SubscriptionQuotaSnapshot] {
-        let enabledIDs = Set(subscriptionSources.filter(\.enabled).map(\.id))
-        return subscriptionQuotaSnapshots.filter { enabledIDs.contains($0.sourceID) && $0.quota != nil }
+        let snapshotByID = Dictionary(
+            subscriptionQuotaSnapshots.compactMap { snapshot -> (String, SubscriptionQuotaSnapshot)? in
+                guard snapshot.quota != nil else { return nil }
+                return (snapshot.sourceID, snapshot)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return subscriptionSources.compactMap { source in
+            guard source.enabled, let snapshot = snapshotByID[source.id] else { return nil }
+            return snapshot
+        }
     }
 
     var hasEnabledSubscriptionSources: Bool {
@@ -1061,6 +1070,22 @@ final class AppState {
             subscriptionQuotaSnapshots = []
             subscriptionQuotaState = .unconfigured
         }
+    }
+
+    func moveSubscriptionSourceUp(id: String) {
+        moveSubscriptionSource(id: id, direction: -1)
+    }
+
+    func moveSubscriptionSourceDown(id: String) {
+        moveSubscriptionSource(id: id, direction: 1)
+    }
+
+    func moveSubscriptionSource(id: String, direction: Int) {
+        guard let index = subscriptionSources.firstIndex(where: { $0.id == id }) else { return }
+        let targetIndex = index + direction
+        guard subscriptionSources.indices.contains(targetIndex) else { return }
+        subscriptionSources.swapAt(index, targetIndex)
+        settings.subscriptionSources = subscriptionSources
     }
 
     func removeSubscriptionSource(id: String) {

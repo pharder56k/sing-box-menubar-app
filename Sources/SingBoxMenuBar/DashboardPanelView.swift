@@ -763,17 +763,17 @@ struct DashboardPanelView: View {
             .frame(height: 42)
 
             // Session Traffic / Multi-Source VPS Subscription Quota Stack
-            // 两条均受设置开关控制，可独立开关；两者都保留时配额在上、会话流量在下（间距 7pt）
+            // 两条均受设置开关控制，可独立开关；两者都保留时会话流量在上、配额在下（间距 7pt）
             let quotas = appState.availableQuotaSnapshots
             let showQuotas = appState.showQuotaBars && !quotas.isEmpty
             let showSession = appState.showSessionTraffic
             if showQuotas || showSession {
                 VStack(spacing: 7) {
-                    if showQuotas {
-                        multiSubscriptionQuotaStack(snapshots: quotas)
-                    }
                     if showSession {
                         sessionTrafficBar
+                    }
+                    if showQuotas {
+                        multiSubscriptionQuotaStack(snapshots: quotas)
                     }
                 }
             }
