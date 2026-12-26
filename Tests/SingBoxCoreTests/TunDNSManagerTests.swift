@@ -349,6 +349,99 @@ struct TunDNSManagerTests {
         #expect(!FileManager.default.fileExists(atPath: TunDNSManager.backupFileURL(in: coreDir).path))
     }
 
+    // MARK: Service-name exclusion filter (virtual / tunnel / bridge services)
+
+    @Test("Excluded: Tailscale / Bridge / Bluetooth / VPN tunnels / tethering / VM switches are never adopted")
+    func excludedServiceNames() {
+        for service in ["Tailscale", "tailscale0", "Thunderbolt Bridge", "Bluetooth PAN", "Bluetooth DUN",
+                        "WireGuard VPN", "OpenVPN Connect", "UTUN", "utun4", "ZeroTier One",
+                        "Clash", "sing-box", "Shadowrocket", "Surge", "Mihomo",
+                        "iPhone USB", "iPad USB", "FireWire", "Parallels Desktop", "VMware Fusion",
+                        "VirtualBox Host-Only", "Docker Desktop", "tun0"] {
+            #expect(TunDNSManager.isExcludedFromAdoption(service), "\(service) should be excluded")
+        }
+    }
+
+    @Test("Physical uplinks keep being adopted: Wi-Fi / Ethernet / USB LAN / Thunderbolt Ethernet / Display Ethernet")
+    func physicalServiceNamesNotExcluded() {
+        for service in ["Wi-Fi", "Ethernet", "USB LAN", "USB 10/100/1000 LAN",
+                        "Thunderbolt Ethernet Slot 3", "Thunderbolt Ethernet", "Broadcom NetXtreme Ethernet",
+                        "Display Ethernet", "AX88179 USB 3.0 to Gigabit Ethernet", "en8 (USB LAN)"] {
+            #expect(!TunDNSManager.isExcludedFromAdoption(service), "\(service) should NOT be excluded")
+        }
+    }
+
+    @Test("Adopt skips virtual services entirely: no DNS query, no mutation, no backup entry")
+    func adoptSkipsExcludedServices() throws {
+        let coreDir = try tempCoreDir()
+        defer { try? FileManager.default.removeItem(at: coreDir) }
+        let runner = FakeNetworkSetupRunner(
+            services: ["Wi-Fi", "Ethernet", "USB 10/100/1000 LAN", "Thunderbolt Ethernet Slot 3",
+                       "Tailscale", "Thunderbolt Bridge", "Bluetooth PAN", "WireGuard VPN", "iPhone USB"],
+            dnsByService: [
+                "Wi-Fi": ["10.8.8.1"],
+                "Ethernet": [],
+                "USB 10/100/1000 LAN": ["192.168.1.1"],
+                "Thunderbolt Ethernet Slot 3": [],
+                "Tailscale": [],
+                "Thunderbolt Bridge": [],
+                "Bluetooth PAN": [],
+                "WireGuard VPN": ["100.64.0.1"],
+                "iPhone USB": []
+            ]
+        )
+        let manager = TunDNSManager(coreDir: coreDir, commandRunner: runner)
+
+        let adopted = try manager.adoptForTUN()
+        #expect(Set(adopted) == ["Wi-Fi", "Ethernet", "USB 10/100/1000 LAN", "Thunderbolt Ethernet Slot 3"])
+        for excluded in ["Tailscale", "Thunderbolt Bridge", "Bluetooth PAN", "WireGuard VPN", "iPhone USB"] {
+            #expect(runner.setDNSCalls(for: excluded).isEmpty, "\(excluded) must never be mutated")
+            #expect(!runner.calls.contains(where: { $0.arguments.first == "-getdnsservers" && $0.arguments.last == excluded }),
+                    "\(excluded) must not even be queried")
+        }
+        #expect(runner.dns(for: "Tailscale") == [])
+        #expect(runner.dns(for: "Thunderbolt Bridge") == [])
+        #expect(runner.dns(for: "WireGuard VPN") == ["100.64.0.1"])
+
+        let backup = try #require(manager.loadBackup())
+        #expect(Set(backup.entries.map(\.service)) == ["Wi-Fi", "Ethernet", "USB 10/100/1000 LAN", "Thunderbolt Ethernet Slot 3"])
+    }
+
+    @Test("Upgrade migration: legacy backup containing Tailscale / Thunderbolt Bridge is fully restored")
+    func restoreLegacyBackupWithExcludedServices() throws {
+        let coreDir = try tempCoreDir()
+        defer { try? FileManager.default.removeItem(at: coreDir) }
+        // Simulate a v0.4.3-era backup that wrongly adopted virtual services
+        // (all currently pointing at the managed server), with empty originals.
+        let runner = FakeNetworkSetupRunner(
+            services: ["Wi-Fi", "Tailscale", "Thunderbolt Bridge"],
+            dnsByService: [
+                "Wi-Fi": ["223.5.5.5"],
+                "Tailscale": ["223.5.5.5"],
+                "Thunderbolt Bridge": ["223.5.5.5"]
+            ]
+        )
+        let manager = TunDNSManager(coreDir: coreDir, commandRunner: runner)
+        let legacy = TunDNSBackup(managedServer: TunDNSManager.managedServer, entries: [
+            TunDNSBackupEntry(service: "Wi-Fi", originalServers: ["10.8.8.1"]),
+            TunDNSBackupEntry(service: "Tailscale", originalServers: []),
+            TunDNSBackupEntry(service: "Thunderbolt Bridge", originalServers: [])
+        ])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(legacy).write(to: TunDNSManager.backupFileURL(in: coreDir))
+
+        let restored = manager.restore()
+        #expect(Set(restored) == ["Wi-Fi", "Tailscale", "Thunderbolt Bridge"])
+        #expect(runner.dns(for: "Wi-Fi") == ["10.8.8.1"])
+        #expect(runner.dns(for: "Tailscale") == [])
+        #expect(runner.dns(for: "Thunderbolt Bridge") == [])
+        #expect(runner.setDNSCalls(for: "Tailscale").last?.last == "Empty")
+        #expect(runner.setDNSCalls(for: "Thunderbolt Bridge").last?.last == "Empty")
+        #expect(!manager.hasBackup())
+    }
+
     @Test("Restore without backup is a no-op; all-public services produce no backup")
     func noBackupNoOps() throws {
         let coreDir = try tempCoreDir()

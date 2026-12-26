@@ -225,6 +225,54 @@ public struct TunDNSManager: TunDNSManaging {
         return servers
     }
 
+    /// Lowercased substrings marking a network service as a virtual / tunnel /
+    /// bridging / non-internet interface whose DNS must NEVER be adopted:
+    /// VPN tunnels (Tailscale, WireGuard, …), Thunderbolt Bridge, Bluetooth PAN,
+    /// FireWire, phone tethering, and VM/container virtual switches. Matching is
+    /// case-insensitive substring matching, applied BEFORE any DNS lookup.
+    ///
+    /// Deliberately a denylist rather than an allowlist of physical adapters:
+    /// real uplink services have unpredictable names (AX88…, Broadcom …
+    /// Ethernet, Display Ethernet, USB 10/100/1000 LAN, …) and must never be
+    /// missed, while virtual/tunnel services reliably advertise themselves in
+    /// their names. Physical services above contain none of these keywords
+    /// (`Thunderbolt Ethernet …` must NOT trip the `bridge` rule) and keep
+    /// being adopted exactly as before.
+    public static let excludedServiceNameKeywords: [String] = [
+        "tailscale", "wireguard", "openvpn", "vpn", "utun",
+        "zerotier", "clash", "sing-box", "singbox", "shadowrocket",
+        "surge", "mihomo", "bridge", "bluetooth", "firewire",
+        "parallels", "vmware", "virtualbox", "vbox", "docker",
+        "iphone", "ipad"
+    ]
+
+    /// Whole-word service-name tokens that also mark a tunnel/virtual service
+    /// (kept token-based so e.g. `Thunderbolt` never trips the `tun` rule).
+    private static let excludedServiceNameTokens: Set<String> = ["tun", "tap"]
+
+    /// True when `service` is a virtual/tunnel/bridge/non-internet service
+    /// (Tailscale, Thunderbolt Bridge, Bluetooth PAN, WireGuard VPN,
+    /// iPhone USB, …) and must be skipped by `adoptForTUN()` — never queried
+    /// for DNS, never mutated, never written into the backup.
+    ///
+    /// NOTE: `restore()` intentionally does NOT use this filter. Backups
+    /// written by older versions may already contain such services (v0.4.3
+    /// wrongly adopted Tailscale / Thunderbolt Bridge); restore must apply
+    /// every recorded entry so an upgrade automatically undoes those changes.
+    public static func isExcludedFromAdoption(_ service: String) -> Bool {
+        let lowered = service.lowercased()
+        if excludedServiceNameKeywords.contains(where: { lowered.contains($0) }) {
+            return true
+        }
+        let tokens = lowered.components(separatedBy: CharacterSet.alphanumerics.inverted)
+        // `tun0` / `tap0` style tokens: exact token, or token + numeric suffix.
+        return tokens.contains(where: { token in
+            excludedServiceNameTokens.contains(where: { prefix in
+                token == prefix || (token.hasPrefix(prefix) && token.dropFirst(prefix.count).allSatisfy(\.isNumber))
+            })
+        })
+    }
+
     /// A service needs adoption when it has no DNS servers (DHCP) or when every
     /// configured server is non-public. A single public resolver keeps the
     /// service untouched (e.g. a manually configured 223.5.5.5 on Ethernet).
@@ -280,6 +328,13 @@ public struct TunDNSManager: TunDNSManaging {
         let services = try listActiveServices()
         var entries: [TunDNSBackupEntry] = []
         for service in services {
+            // Never touch virtual/tunnel/bridge/non-internet services
+            // (Tailscale, Thunderbolt Bridge, Bluetooth PAN, …): skip before
+            // querying DNS so they are neither mutated nor backed up.
+            guard !Self.isExcludedFromAdoption(service) else {
+                logger("TUN DNS: 服务「\(service)」为虚拟/隧道/桥接类接口，跳过托管")
+                continue
+            }
             let servers = try getDNSServers(for: service)
             guard Self.serviceNeedsAdoption(servers: servers) else {
                 logger("TUN DNS: 服务「\(service)」已配置公网 DNS，保持不动")
@@ -314,6 +369,12 @@ public struct TunDNSManager: TunDNSManaging {
 
     // MARK: Restore
 
+    /// Restores EVERY service recorded in the backup, with no name filtering.
+    /// This is deliberate: backups written by older versions (≤ v0.4.3) may
+    /// contain wrongly-adopted virtual services (Tailscale, Thunderbolt
+    /// Bridge, …); filtering them out here would leave their DNS permanently
+    /// pointed at the managed server after upgrade. Restoring all entries
+    /// (empty originals via `Empty`) undoes the old adoption automatically.
     @discardableResult
     public func restore() -> [String] {
         guard FileManager.default.fileExists(atPath: backupFileURL.path) else {
