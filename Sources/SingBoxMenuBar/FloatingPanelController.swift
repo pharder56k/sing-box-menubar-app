@@ -84,6 +84,16 @@ final class FloatingPanelController: NSObject {
         panel.invalidateShadow()
     }
 
+    /// Stage 1 hook for panel-theme chrome refresh. Stage 3 fills in the real
+    /// per-theme window chrome (materials / corner treatment); for now this
+    /// only forces a redraw so SwiftUI re-reads `appState.panelTheme`.
+    func applyTheme(_ theme: PanelTheme) {
+        hostingView?.needsLayout = true
+        hostingView?.needsDisplay = true
+        visualEffectView?.needsDisplay = true
+        panel?.invalidateShadow()
+    }
+
     func close() {
         removeDismissMonitors()
         panel?.orderOut(nil)

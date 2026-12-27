@@ -151,6 +151,17 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.invalidateShadow()
     }
 
+    /// Stage 1 hook for panel-theme chrome refresh. Stage 4 fills in the real
+    /// per-theme Settings chrome; for now this only forces a redraw so SwiftUI
+    /// re-reads `appState.panelTheme`.
+    func applyTheme(_ theme: PanelTheme) {
+        guard let window else { return }
+        updateTitlebarBackground()
+        window.contentView?.needsLayout = true
+        window.contentView?.needsDisplay = true
+        window.invalidateShadow()
+    }
+
     /// Seamlessly blends the NSToolbar titlebar into the SwiftUI body surface:
     /// with `titlebarAppearsTransparent` the toolbar adopts `window.backgroundColor`,
     /// so pin it to the exact body color for the resolved scheme. Resolved via

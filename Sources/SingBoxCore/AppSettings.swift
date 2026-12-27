@@ -16,6 +16,33 @@ public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Identifiabl
     }
 }
 
+/// Switchable main-panel / settings visual themes (Stage 1 of the 3-theme rollout).
+/// Persisted as the raw value under `panelTheme`; unset or unrecognized values
+/// fall back to `liquidKinetic` (see `AppSettings.panelTheme`).
+public enum PanelTheme: String, Codable, Sendable, CaseIterable, Identifiable {
+    case classic
+    case liquidKinetic
+    case tactileHardware
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .classic: return "经典精密仪表盘"
+        case .liquidKinetic: return "液态流光台"
+        case .tactileHardware: return "精密信号硬件台"
+        }
+    }
+
+    public var shortSubtitle: String {
+        switch self {
+        case .classic: return "深海岩蓝 · 原版精修"
+        case .liquidKinetic: return "琉璃分舱 · 变速流光"
+        case .tactileHardware: return "阳极铝 · 反射液晶 / OLED"
+        }
+    }
+}
+
 public struct SubscriptionSourceConfig: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -70,6 +97,7 @@ public final class AppSettings: @unchecked Sendable {
         static let apiBaseURL = "apiBaseURL"
         static let showMenuBarSpeed = "showMenuBarSpeed"
         static let appearanceMode = "appearanceMode"
+        static let panelTheme = "panelTheme"
         static let showUpdateBadge = "showUpdateBadge"
         static let legacyPinnedGroupTags = "pinnedGroupTags"
         static let groupOrder = "groupOrder"
@@ -122,6 +150,21 @@ public final class AppSettings: @unchecked Sendable {
         }
         set {
             defaults.set(newValue.rawValue, forKey: Keys.appearanceMode)
+        }
+    }
+
+    /// Active visual theme for the floating panel and Settings window.
+    /// Defaults to `.liquidKinetic` when unset or when the stored raw value is unrecognized.
+    public var panelTheme: PanelTheme {
+        get {
+            guard let raw = defaults.string(forKey: Keys.panelTheme),
+                  let parsed = PanelTheme(rawValue: raw) else {
+                return .liquidKinetic
+            }
+            return parsed
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.panelTheme)
         }
     }
 
