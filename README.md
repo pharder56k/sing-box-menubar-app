@@ -12,8 +12,8 @@
 > 并管理核心与应用自身的更新 —— 零第三方依赖，8GB 内存的 MacBook Air 也跑得轻快。
 
 <div align="center">
-  <img src="docs/assets/preview-light.png" width="330" alt="浅色模式演示面板" />
-  <img src="docs/assets/preview-dark.png" width="330" alt="午夜深海蓝深色模式演示面板" />
+  <img src="docs/assets/preview-light.png" width="360" alt="浅色模式演示面板" />
+  <img src="docs/assets/preview-dark.png" width="360" alt="午夜深海蓝深色模式演示面板" />
 </div>
 <p align="center"><i>演示数据面板（通用示例节点名，非真实截图）；方向 B · 精密仪表盘精修版，深/浅双模式自动适配。</i></p>
 

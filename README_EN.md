@@ -14,8 +14,8 @@
 > zero third-party dependencies, light enough for an 8GB MacBook Air.
 
 <div align="center">
-  <img src="docs/assets/preview-light.png" width="330" alt="Light-mode demo panel" />
-  <img src="docs/assets/preview-dark.png" width="330" alt="Midnight deep-sea-blue dark-mode demo panel" />
+  <img src="docs/assets/preview-light.png" width="360" alt="Light-mode demo panel" />
+  <img src="docs/assets/preview-dark.png" width="360" alt="Midnight deep-sea-blue dark-mode demo panel" />
 </div>
 <p align="center"><i>Demo-data panel (generic example node names, not a real screenshot); Direction B “precision instrument” design, light/dark adaptive.</i></p>
 
