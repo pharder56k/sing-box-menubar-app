@@ -363,3 +363,14 @@ gh release create "v${RELEASE_VERSION}" \
     --notes-file "${NOTES_FILE}"
 
 echo "==> Release complete: v${RELEASE_VERSION}"
+
+# ---- refresh the Homebrew cask draft (does not touch VERSION) ----
+if [[ -x "${ROOT_DIR}/scripts/render-homebrew-cask.sh" && -f "${VERSIONED_DMG}" ]]; then
+    echo "==> Refreshing Homebrew cask draft for v${RELEASE_VERSION}"
+    "${ROOT_DIR}/scripts/render-homebrew-cask.sh" "${RELEASE_VERSION}" "${VERSIONED_DMG}" || \
+        echo "WARN: render-homebrew-cask.sh failed; refresh packaging/homebrew/Casks/sing-box-menubar.rb manually." >&2
+    echo "==> Next: if the rendered cask changed, commit it and push it to pharder56k/homebrew-tap"
+    echo "    (Casks/sing-box-menubar.rb). See packaging/homebrew/README.md."
+else
+    echo "==> Homebrew: run scripts/render-homebrew-cask.sh ${RELEASE_VERSION} ${VERSIONED_DMG} to refresh the cask draft."
+fi

@@ -1,0 +1,24 @@
+{
+  "target": "android",
+  "include_ads_ruleset": true,
+  "include_tailscale_endpoint": true,
+  "include_play_domains": true,
+  "dns_cache_capacity": 2048,
+  "cache_file_path": null,
+  "mixed_listen_port": 20122,
+  "tun": {
+    "address": [
+      "172.19.0.1/30"
+    ],
+    "mtu": 1280,
+    "auto_route": true,
+    "strict_route": true,
+    "exclude_package": [
+      "com.android.captiveportallogin"
+    ]
+  },
+  "official_api": {
+    "enabled": false
+  },
+  "kv_key": "profile:android"
+}

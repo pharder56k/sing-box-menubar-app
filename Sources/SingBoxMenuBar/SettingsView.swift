@@ -1159,7 +1159,7 @@ struct SettingsView: View {
             // Card 3: Phase 3 Config Sync (Dual-Mac Private Git Repo)
             groupedSection(title: "配置同步（双机私有 Git 仓库）") {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("可选绑定本机私有 sing-box-config Git 仓库（留空默认关闭），用于 Mac Studio 与 MacBook Air 安全同步规则配置。")
+                    Text("可选绑定本机私有 sing-box-config Git 仓库（留空默认关闭），用于多台 Mac 之间安全同步规则配置。")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
 
@@ -1315,7 +1315,7 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
 
                         HStack(spacing: 8) {
-                            TextField("名称（如 圣何塞 / GCP 美西）", text: $draft.draftNewSourceName)
+                            TextField("名称（如 US-West-01 / SG-Auto）", text: $draft.draftNewSourceName)
                                 .textFieldStyle(.roundedBorder)
                                 .frame(width: 156)
 

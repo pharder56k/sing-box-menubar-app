@@ -1,0 +1,90 @@
+name: Build & Sync Multi-Device sing-box Configs to Cloudflare KV
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'rules/**'
+      - 'overlays/**'
+      - 'scripts/build_all.py'
+      - '.github/workflows/sync-kv.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-check-sync:
+    runs-on: ubuntu-latest
+    env:
+      SING_BOX_VERSION: "1.14.11"
+    steps:
+      - name: Checkout private config repo
+        uses: actions/checkout@v4
+
+      - name: Install official sing-box binary for strict config check
+        run: |
+          set -euo pipefail
+          ARCHIVE="sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz"
+          URL="https://github.com/SagerNet/sing-box/releases/download/\
+            v${SING_BOX_VERSION}/${ARCHIVE}"
+          curl -fsSL "$URL" -o "/tmp/${ARCHIVE}"
+          tar -xzf "/tmp/${ARCHIVE}" -C /tmp
+          install -m 0755 \
+            "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" \
+            /usr/local/bin/sing-box
+          sing-box version
+
+      - name: Build & validate ipad, android, and windows configs
+        env:
+          NODES_LOCAL_JSON: ${{ secrets.NODES_LOCAL_JSON }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${NODES_LOCAL_JSON:-}" ]]; then
+            echo "ERROR: Missing GitHub Secret NODES_LOCAL_JSON" >&2
+            exit 1
+          fi
+          python3 scripts/build_all.py --targets ipad android windows \
+            --sing-box /usr/local/bin/sing-box
+
+      - name: Upload validated configs to existing Cloudflare SUB_KV
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          CF_KV_NAMESPACE_ID: ${{ secrets.CF_KV_NAMESPACE_ID }}
+          SYNC_WINDOWS_KV: ${{ vars.SYNC_WINDOWS_KV || 'false' }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${CF_ACCOUNT_ID:-}" || -z "${CF_API_TOKEN:-}" \
+               || -z "${CF_KV_NAMESPACE_ID:-}" ]]; then
+            echo "INFO: Cloudflare secrets not configured; skipping KV upload"
+            echo "INFO: (build + sing-box check already succeeded above)."
+            exit 0
+          fi
+
+          upload_kv() {
+            local key="$1"
+            local path="$2"
+            local sha bytes updated_at meta
+            sha="$(sha256sum "$path" | awk '{print $1}')"
+            bytes="$(wc -c < "$path" | tr -d ' ')"
+            updated_at="$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+            meta="$(printf '{"sha256":"%s","bytes":%s,"updated_at":"%s"}' \
+              "$sha" "$bytes" "$updated_at")"
+
+            curl -fsS -X PUT \
+              "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/storage/kv/\
+              namespaces/${CF_KV_NAMESPACE_ID}/values/${key}" \
+              -H "Authorization: Bearer ${CF_API_TOKEN}" \
+              -F "value=@${path};type=application/json" \
+              -F "metadata=${meta}" \
+              | python3 -c 'import sys,json; r=json.load(sys.stdin); \
+                  assert r.get("success"), r; print("OK KV upload")'
+            echo "Uploaded ${key} (${bytes} bytes, sha256=${sha:0:12}...)"
+          }
+
+          upload_kv "profile:android" "out/sing-box-android.json"
+          upload_kv "profile:ipad" "out/sing-box-ipad.json"
+          if [[ "${SYNC_WINDOWS_KV}" == "true" ]]; then
+            upload_kv "profile:windows" "out/sing-box-windows.json"
+          fi

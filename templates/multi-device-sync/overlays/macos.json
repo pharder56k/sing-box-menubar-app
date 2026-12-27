@@ -1,0 +1,30 @@
+{
+  "target": "macos",
+  "include_ads_ruleset": true,
+  "include_tailscale_endpoint": false,
+  "include_play_domains": false,
+  "dns_cache_capacity": 8192,
+  "cache_file_path": "cache.db",
+  "mixed_listen_port": 20122,
+  "find_process": true,
+  "tun": {
+    "address": [
+      "172.19.0.1/30"
+    ],
+    "mtu": 9000,
+    "auto_route": true,
+    "strict_route": true,
+    "stack": "system",
+    "endpoint_independent_nat": true,
+    "route_exclude_address": [
+      "100.64.0.0/10",
+      "fd7a:115c:a1e0::/48"
+    ]
+  },
+  "official_api": {
+    "enabled": true,
+    "listen": "127.0.0.1",
+    "listen_port": 20124,
+    "dashboard_update_interval": "1d"
+  }
+}

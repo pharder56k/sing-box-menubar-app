@@ -1,0 +1,205 @@
+{
+  "version": "1.14",
+  "ruleset_base": "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/",
+  "ruleset_update_interval": "3d",
+  "tailscale_hostnames": [],
+  "direct_domains": [
+    "opencode.ai",
+    "controlplane.tailscale.com",
+    "login.tailscale.com",
+    "pkgs.tailscale.com",
+    "tailscale.io",
+    "push.apple.com",
+    "courier.push.apple.com",
+    "time.apple.com",
+    "time.windows.com",
+    "pool.ntp.org"
+  ],
+  "android_play_domains": [
+    "googleplay.com",
+    "play.google.com",
+    "play.googleapis.com",
+    "play-fe.googleapis.com",
+    "play-lh.googleusercontent.com",
+    "play-games.googleusercontent.com",
+    "android.clients.google.com",
+    "xn--ngstr-lra8j.com",
+    "googleapis.cn",
+    "google.cn",
+    "gvt1.com",
+    "gvt2.com",
+    "gvt3.com",
+    "gvt1-cn.com",
+    "gvt2-cn.com",
+    "ggpht.com",
+    "dl.google.com"
+  ],
+  "telegram_ip_cidr": [
+    "91.105.192.0/23",
+    "91.108.4.0/22",
+    "91.108.8.0/21",
+    "91.108.16.0/21",
+    "91.108.56.0/22",
+    "95.161.64.0/20",
+    "149.154.160.0/20",
+    "185.76.151.0/24",
+    "2001:67c:4e8::/48",
+    "2001:b28:f23c::/47",
+    "2001:b28:f23f::/48",
+    "2a0a:f280::/32"
+  ],
+  "ai_domains": [
+    "claude.ai",
+    "claude.com",
+    "anthropic.com",
+    "gemini.google.com",
+    "aistudio.google.com",
+    "makersuite.google.com",
+    "generativelanguage.googleapis.com",
+    "geller-pa.googleapis.com",
+    "proactivebackend-pa.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "daily-cloudcode-pa.googleapis.com",
+    "signaler-pa.googleapis.com",
+    "robinfrontend-pa.googleapis.com",
+    "aicode.googleapis.com",
+    "x.ai",
+    "grok.com",
+    "perplexity.ai",
+    "cursor.sh",
+    "cursor.com",
+    "githubcopilot.com",
+    "open-design.ai",
+    "pi.dev"
+  ],
+  "custom_proxy_domains": [],
+  "microsoft_proxy_domains": [
+    "outlook.live.com",
+    "outlook.com",
+    "outlook.office.com",
+    "outlook.office365.com",
+    "outlook.officeapps.live.com",
+    "outlook.cloud.microsoft",
+    "outlook.office.net",
+    "live.com",
+    "live.net",
+    "hotmail.com",
+    "msn.com",
+    "bing.com",
+    "microsoft.com",
+    "microsoftonline.com",
+    "microsoftusercontent.com",
+    "microsoft365.com",
+    "office.com",
+    "office.net",
+    "office365.com",
+    "officeapps.live.com",
+    "sharepoint.com",
+    "sharepointonline.com",
+    "onedrive.com",
+    "onedrive.live.com",
+    "1drv.com",
+    "msftauth.net",
+    "msauth.net",
+    "msftauthimages.net",
+    "msauthimages.net",
+    "msocdn.com",
+    "windows.net",
+    "azureedge.net",
+    "azure.com",
+    "azurefd.net",
+    "teams.microsoft.com",
+    "teams.live.com",
+    "skype.com",
+    "xboxlive.com",
+    "wns.windows.com",
+    "s-microsoft.com",
+    "msftconnecttest.com",
+    "msftncsi.com"
+  ],
+  "custom_proxy_ip_cidr": [],
+  "gcp_internal_ip_cidr": [],
+  "node_order": [
+    "US-West-01-Reality",
+    "US-West-01-Hysteria2",
+    "SG-Auto-Reality",
+    "SG-Auto-Hysteria2"
+  ],
+  "hy2_bandwidth": {
+    "US-West-01-Hysteria2": [
+      100,
+      450
+    ],
+    "SG-Auto-Hysteria2": [
+      30,
+      100
+    ]
+  },
+  "base_rule_sets": [
+    {
+      "tag": "GeoSite-Private",
+      "path": "geo/geosite/private.srs"
+    },
+    {
+      "tag": "GeoSite-CN",
+      "path": "geo/geosite/cn.srs"
+    },
+    {
+      "tag": "GeoIP-CN",
+      "path": "geo/geoip/cn.srs"
+    },
+    {
+      "tag": "GeoSite-OpenAI",
+      "path": "geo/geosite/openai.srs"
+    },
+    {
+      "tag": "GeoSite-Google-Gemini",
+      "path": "geo/geosite/google-gemini.srs"
+    },
+    {
+      "tag": "GeoSite-Anthropic",
+      "path": "geo/geosite/anthropic.srs"
+    },
+    {
+      "tag": "GeoSite-AI-!CN",
+      "path": "geo/geosite/category-ai-!cn.srs"
+    },
+    {
+      "tag": "GeoLocation-!CN",
+      "path": "geo/geosite/geolocation-!cn.srs"
+    },
+    {
+      "tag": "GeoSite-Apple-CN",
+      "path": "geo/geosite/apple-cn.srs"
+    },
+    {
+      "tag": "GeoSite-Google-CN",
+      "path": "geo/geosite/google-cn.srs"
+    }
+  ],
+  "ads_rule_set": {
+    "tag": "Category-Ads",
+    "path": "geo/geosite/category-ads-all.srs"
+  },
+  "private_ip_cidr": [],
+  "provider_groups": [
+    {
+      "tag": "US-West-Auto",
+      "nodes": [
+        "US-West-01-Reality",
+        "US-West-01-Hysteria2"
+      ]
+    },
+    {
+      "tag": "SG-Auto",
+      "nodes": [
+        "SG-Auto-Reality",
+        "SG-Auto-Hysteria2"
+      ]
+    }
+  ],
+  "tailscale_suffixes": [
+    "your-tailnet.ts.net",
+    "ts.net"
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "target": "windows",
+  "include_ads_ruleset": true,
+  "include_tailscale_endpoint": false,
+  "include_play_domains": false,
+  "dns_cache_capacity": 4096,
+  "cache_file_path": "cache.db",
+  "mixed_listen_port": 20122,
+  "tun": {
+    "address": [
+      "172.19.0.1/30"
+    ],
+    "mtu": 1500,
+    "auto_route": true,
+    "strict_route": true,
+    "stack": "system"
+  },
+  "official_api": {
+    "enabled": true,
+    "listen": "127.0.0.1",
+    "listen_port": 20124,
+    "dashboard_update_interval": "1d"
+  },
+  "kv_key": "profile:windows"
+}

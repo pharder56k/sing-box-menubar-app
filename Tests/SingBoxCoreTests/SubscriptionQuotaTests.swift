@@ -293,15 +293,15 @@ struct SubscriptionQuotaTests {
         }
 
         let sources = [
-            SubscriptionSourceConfig(id: "s1", name: "圣何塞", urlString: "https://\(hostA)/sub", enabled: true),
+            SubscriptionSourceConfig(id: "s1", name: "US-West-01", urlString: "https://\(hostA)/sub", enabled: true),
             SubscriptionSourceConfig(id: "s-off", name: "已停用", urlString: "https://disabled.example.test/sub", enabled: false),
-            SubscriptionSourceConfig(id: "s2", name: "GCP 美西", urlString: "https://\(hostB)/sub", enabled: true),
+            SubscriptionSourceConfig(id: "s2", name: "SG-Auto", urlString: "https://\(hostB)/sub", enabled: true),
         ]
 
         let snapshots = await service.fetchQuotas(sources: sources)
         #expect(snapshots.count == 2)
         #expect(snapshots[0].sourceID == "s1")
-        #expect(snapshots[0].sourceName == "圣何塞")
+        #expect(snapshots[0].sourceName == "US-West-01")
         #expect(snapshots[0].quota?.source == .headerUserinfo)
         #expect(snapshots[0].quota?.expireDate == nil)
         #expect(snapshots[0].quota?.remainingDays() == nil)
@@ -309,7 +309,7 @@ struct SubscriptionQuotaTests {
         #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[0].quota?.totalBytes ?? 0) == "465.7G")
 
         #expect(snapshots[1].sourceID == "s2")
-        #expect(snapshots[1].sourceName == "GCP 美西")
+        #expect(snapshots[1].sourceName == "SG-Auto")
         #expect(snapshots[1].quota?.source == .headerUserinfo)
         #expect(snapshots[1].quota?.expireDate == nil)
         #expect(snapshots[1].quota?.remainingDays() == nil)

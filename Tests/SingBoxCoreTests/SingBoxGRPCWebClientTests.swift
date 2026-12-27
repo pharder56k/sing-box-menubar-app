@@ -225,7 +225,7 @@ struct SingBoxGRPCWebClientTests {
     @Test("ProxyGroup semantic properties, 4-tier smart ordering, custom order, hiding, and auto-expand")
     func proxyGroupOrderingSemanticsAndVisibility() {
         let gAutoUS = ProxyGroup(
-            tag: "GCP 美西自动",
+            tag: "US-West-Auto",
             type: "urltest",
             selectable: false,
             selected: "US-1",
@@ -276,9 +276,9 @@ struct SingBoxGRPCWebClientTests {
             tag: "🚀 节点选择",
             type: "selector",
             selectable: true,
-            selected: "GCP 美西自动",
+            selected: "US-West-Auto",
             items: [
-                ProxyGroupItem(tag: "GCP 美西自动", type: "urltest", urlTestDelay: 385),
+                ProxyGroupItem(tag: "US-West-Auto", type: "urltest", urlTestDelay: 385),
                 ProxyGroupItem(tag: "HK-1", type: "vless", urlTestDelay: 42),
             ]
         )
@@ -307,7 +307,7 @@ struct SingBoxGRPCWebClientTests {
         // 4-tier smart default order:
         // Tier 0: primary selectors (🤖 AI 服务, 🚀 节点选择 — preserving relative order)
         // Tier 1: other selectors (🇹🇼 Taiwan — must NOT false-match "ai")
-        // Tier 2: auto urltest (GCP 美西自动)
+        // Tier 2: auto urltest (US-West-Auto)
         // Tier 3: GLOBAL & pure builtin utility groups (🛑 全球拦截, 🎯 全球直连, GLOBAL)
         let raw = [gAutoUS, gBlock, gDirect, gGlobal, gTaiwan, gAI, gMain]
         let smart = ProxyGroupOrdering.smartDefaultOrder(raw)
@@ -315,7 +315,7 @@ struct SingBoxGRPCWebClientTests {
             "🤖 AI 服务",
             "🚀 节点选择",
             "🇹🇼 Taiwan",
-            "GCP 美西自动",
+            "US-West-Auto",
             "🛑 全球拦截",
             "🎯 全球直连",
             "GLOBAL",
@@ -333,7 +333,7 @@ struct SingBoxGRPCWebClientTests {
             "🇹🇼 Taiwan",
             "🚀 节点选择",
             "🤖 AI 服务",
-            "GCP 美西自动",
+            "US-West-Auto",
             "🎯 全球直连",
         ])
 

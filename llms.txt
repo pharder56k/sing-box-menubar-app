@@ -1,0 +1,29 @@
+# SingBoxMenuBar
+
+> Lightweight native macOS menu-bar remote + status dashboard for a
+> self-hosted sing-box 1.14+ core: live speed, routing/node switching,
+> safe core start/stop via a privileged helper daemon, mutually exclusive
+> TUN vs system-proxy takeover, and in-app updates. Zero third-party
+> dependencies (AppKit + SwiftUI + SwiftPM, Command Line Tools only).
+
+- Docs (Chinese): https://github.com/pharder56k/sing-box-menubar-app/blob/main/README.md
+- Docs (English): https://github.com/pharder56k/sing-box-menubar-app/blob/main/README_EN.md
+- AI agent setup guide (read-only probes, install paths, verification, troubleshooting):
+  https://github.com/pharder56k/sing-box-menubar-app/blob/main/docs/AGENT_SETUP.md
+- Multi-device config sync guide: https://github.com/pharder56k/sing-box-menubar-app/blob/main/docs/MULTI_DEVICE_SYNC.md
+- Multi-device sync template (sanitized): https://github.com/pharder56k/sing-box-menubar-app/tree/main/templates/multi-device-sync
+  - Template rules: templates/multi-device-sync/rules/shared_rules.json (+ .example.json)
+  - Platform overlays: templates/multi-device-sync/overlays/{macos,ipad,android,windows}.json
+  - Node example (replace placeholders, chmod 600): templates/multi-device-sync/local/nodes.example.json
+  - Builder (sing-box check enforced): templates/multi-device-sync/scripts/build_all.py
+  - macOS apply script: templates/multi-device-sync/scripts/apply_macos.sh
+  - CI to Cloudflare KV: templates/multi-device-sync/.github/workflows/sync-kv.yml
+- Contributing / architecture / safety lines: https://github.com/pharder56k/sing-box-menubar-app/blob/main/CONTRIBUTING.md
+- Homebrew cask draft: packaging/homebrew/Casks/sing-box-menubar.rb
+  (tap repo: https://github.com/pharder56k/homebrew-tap; render with scripts/render-homebrew-cask.sh)
+
+Key facts for agents:
+- Requires macOS 14+, Apple Silicon; sing-box core 1.14+ with type "api" service on loopback 127.0.0.1:20124.
+- API secret lives only in macOS Keychain (service com.harder.sing-box-menubar); never commit secrets.
+- Before any sudo / system-DNS change / proxy uninstall, confirm with the user first.
+- Build: swift build -c release; package: ./scripts/package-app.sh --dmg [--bundle-core <path>].

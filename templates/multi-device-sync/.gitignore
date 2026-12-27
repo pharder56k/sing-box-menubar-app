@@ -1,0 +1,12 @@
+# Local private node credentials & runtime artifacts (NEVER commit!)
+local/nodes.local.json
+local/*.local.json
+out/
+.DS_Store
+*.bak
+__pycache__/
+*.pyc
+.env
+.env.*
+cache.db
+cache.db-*
