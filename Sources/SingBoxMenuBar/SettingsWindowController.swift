@@ -11,30 +11,18 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var toolbarItemIdentifier: NSToolbarItem.Identifier {
-        NSToolbarItem.Identifier("SingBoxMenuBar.SettingsTab.\(rawValue)")
-    }
-
-    init?(toolbarItemIdentifier: NSToolbarItem.Identifier) {
-        for tab in Self.allCases where tab.toolbarItemIdentifier == toolbarItemIdentifier {
-            self = tab
-            return
-        }
-        return nil
-    }
-
     var title: String {
         switch self {
-        case .general: return "通用"
-        case .connection: return "连接与密钥"
-        case .core: return "核心与更新"
-        case .subscription: return "订阅流量"
+        case .general: return "外观与面板"
+        case .connection: return "连接与安全"
+        case .core: return "核心与同步"
+        case .subscription: return "订阅与流量"
         }
     }
 
     var symbolName: String {
         switch self {
-        case .general: return "slider.horizontal.3"
+        case .general: return "paintbrush.pointed"
         case .connection: return "network.badge.shield.half.filled"
         case .core: return "cpu"
         case .subscription: return "chart.bar.doc.horizontal"
@@ -69,6 +57,7 @@ final class SettingsDraftModel {
     var draftSyncRepoPath: String = ""
     var showAllRuleSets: Bool = false
     var showAllAppNotes: Bool = false
+    var showCoreStepsDetail: Bool = false
 
     // Subscription tab drafts & feedback
     var draftNewSourceName: String = ""
@@ -96,12 +85,14 @@ final class SettingsDraftModel {
         subTokenFeedback = nil
         quotaFeedback = nil
         showAllAppNotes = false
+        showCoreStepsDetail = false
     }
 }
 
 @MainActor
-final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
-    private static let toolbarIdentifier = NSToolbar.Identifier("SingBoxMenuBarSettingsToolbar")
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    private static let initialWindowSize = NSSize(width: 780, height: 648)
+    private static let minWindowSize = NSSize(width: 720, height: 580)
 
     private let appState: AppState
     private let draft = SettingsDraftModel()
@@ -116,8 +107,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         draft.sync(from: appState)
         let win = ensureWindow()
         applyAppearance(appState.appearanceMode)
-        win.title = draft.selectedTab.title
-        win.toolbar?.selectedItemIdentifier = draft.selectedTab.toolbarItemIdentifier
+        applyTheme(appState.panelTheme)
+        win.title = "SingBoxMenuBar 偏好设置"
 
         appState.refreshLoginItemStatus()
         appState.inspectRuleSets()
@@ -151,27 +142,23 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         window.invalidateShadow()
     }
 
-    /// Seamlessly blends the NSToolbar titlebar into the SwiftUI body surface:
-    /// with `titlebarAppearsTransparent` the toolbar adopts `window.backgroundColor`,
-    /// so pin it to the exact body color for the resolved scheme. Resolved via
-    /// `AppState.resolvedColorScheme` (not `mode.nsAppearance`, which is `nil` for
-    /// `.system`) so live system Light/Dark switches — which re-enter through
-    /// `onAppearanceModeChanged` -> `applyAppearance` — update the chrome too.
+    /// Updates the Settings window chrome & background live when switching between
+    /// `.classic`, `.liquidKinetic`, and `.tactileHardware` or Light/Dark appearance.
+    func applyTheme(_ theme: PanelTheme) {
+        guard let window else { return }
+        updateTitlebarBackground()
+        window.contentView?.needsLayout = true
+        window.contentView?.needsDisplay = true
+        window.invalidateShadow()
+    }
+
     private func updateTitlebarBackground() {
         guard let window else { return }
-        if appState.resolvedColorScheme == .dark {
-            // Exact match with SettingsView's #111928 Midnight Slate Navy body.
-            window.backgroundColor = NSColor(
-                srgbRed: 17.0 / 255.0,
-                green: 25.0 / 255.0,
-                blue: 40.0 / 255.0,
-                alpha: 1.0
-            )
-            window.titlebarSeparatorStyle = .line
-        } else {
-            window.backgroundColor = .windowBackgroundColor
-            window.titlebarSeparatorStyle = .automatic
-        }
+        window.backgroundColor = PanelThemeTokens.settingsWindowBackgroundColor(
+            theme: appState.panelTheme,
+            colorScheme: appState.resolvedColorScheme
+        )
+        window.titlebarSeparatorStyle = .none
     }
 
     // Reclaim SwiftUI Settings view graph memory immediately on close (critical for 8GB MacBook Air).
@@ -179,8 +166,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         guard let closingWindow = notification.object as? NSWindow,
               closingWindow === window else { return }
         closingWindow.delegate = nil
-        closingWindow.toolbar?.delegate = nil
-        closingWindow.toolbar = nil
         closingWindow.contentViewController = nil
         closingWindow.contentView = nil
         self.window = nil
@@ -195,74 +180,27 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         let hosting = NSHostingController(rootView: contentView)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 580, height: 560),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            contentRect: NSRect(origin: .zero, size: Self.initialWindowSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        win.title = draft.selectedTab.title
-        win.minSize = NSSize(width: 560, height: 460)
+        win.title = "SingBoxMenuBar 偏好设置"
+        win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
+        win.titlebarSeparatorStyle = .none
+        win.minSize = Self.minWindowSize
         win.appearance = appState.appearanceMode.nsAppearance
         win.contentViewController = hosting
         win.contentView?.appearance = appState.appearanceMode.nsAppearance
         win.isReleasedWhenClosed = false
         win.delegate = self
 
-        let toolbar = NSToolbar(identifier: Self.toolbarIdentifier)
-        toolbar.delegate = self
-        toolbar.displayMode = .iconAndLabel
-        toolbar.allowsUserCustomization = false
-        toolbar.selectedItemIdentifier = draft.selectedTab.toolbarItemIdentifier
-        win.toolbar = toolbar
-        win.toolbarStyle = .preference
-
-        win.setContentSize(NSSize(width: 580, height: 560))
+        win.setContentSize(Self.initialWindowSize)
         win.center()
 
         self.window = win
         updateTitlebarBackground()
         return win
-    }
-
-    // MARK: - NSToolbarDelegate
-
-    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsTab.allCases.map(\.toolbarItemIdentifier)
-    }
-
-    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsTab.allCases.map(\.toolbarItemIdentifier)
-    }
-
-    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        SettingsTab.allCases.map(\.toolbarItemIdentifier)
-    }
-
-    func toolbar(
-        _ toolbar: NSToolbar,
-        itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
-        willBeInsertedIntoToolbar flag: Bool
-    ) -> NSToolbarItem? {
-        guard let tab = SettingsTab(toolbarItemIdentifier: itemIdentifier) else {
-            return nil
-        }
-        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-        item.label = tab.title
-        item.paletteLabel = tab.title
-        item.image = NSImage(systemSymbolName: tab.symbolName, accessibilityDescription: tab.title)
-        item.target = self
-        item.action = #selector(selectToolbarTab(_:))
-        return item
-    }
-
-    @objc private func selectToolbarTab(_ sender: NSToolbarItem) {
-        guard let tab = SettingsTab(toolbarItemIdentifier: sender.itemIdentifier) else { return }
-        draft.selectedTab = tab
-        window?.title = tab.title
-        window?.toolbar?.selectedItemIdentifier = tab.toolbarItemIdentifier
-        if tab == .general {
-            Task { await appState.refreshGroupsSnapshotIfNeeded() }
-        }
     }
 }

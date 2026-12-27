@@ -14,11 +14,29 @@ final class NonActivatingFloatingPanel: NSPanel {
 
 @MainActor
 final class FloatingPanelController: NSObject {
-    static let panelWidth: CGFloat = 348
+    static let panelWidth: CGFloat = 356
     static let cornerRadius: CGFloat = 16
     static let absoluteMaxPanelHeight: CGFloat = 760
     static let minPanelHeight: CGFloat = 280
     static let menuBarGap: CGFloat = 6
+
+    static func cornerRadius(for theme: PanelTheme) -> CGFloat {
+        switch theme {
+        case .liquidKinetic:
+            return 20
+        case .classic, .tactileHardware:
+            return 16
+        }
+    }
+
+    private static func visualEffectMaterial(for theme: PanelTheme) -> NSVisualEffectView.Material {
+        switch theme {
+        case .liquidKinetic:
+            return .hudWindow
+        case .classic, .tactileHardware:
+            return .popover
+        }
+    }
 
     private let appState: AppState
     private let panelUIState = DashboardPanelUIState()
@@ -63,6 +81,7 @@ final class FloatingPanelController: NSObject {
 
         let panel = ensurePanel()
         applyAppearance(appState.appearanceMode)
+        applyTheme(appState.panelTheme)
         position(panel: panel, relativeTo: button)
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -82,6 +101,36 @@ final class FloatingPanelController: NSObject {
         hostingView?.needsDisplay = true
         visualEffectView?.needsDisplay = true
         panel.invalidateShadow()
+    }
+
+    /// Applies theme-specific panel chrome: updates the 9-part stretchable rounded `maskImage`,
+    /// layer corner radii (20pt for `.liquidKinetic`, 16pt for `.classic` / `.tactileHardware`),
+    /// and `NSVisualEffectView` material with zero square corner artifacts at any height.
+    func applyTheme(_ theme: PanelTheme) {
+        let radius = Self.cornerRadius(for: theme)
+        let material = Self.visualEffectMaterial(for: theme)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+
+        if let wrapper = panel?.contentView {
+            applyRoundedTransparentLayer(to: wrapper, cornerRadius: radius)
+        }
+        if let blur = visualEffectView {
+            blur.material = material
+            blur.maskImage = Self.makeRoundedMaskImage(cornerRadius: radius)
+            applyRoundedTransparentLayer(to: blur, cornerRadius: radius)
+            blur.needsDisplay = true
+        }
+        if let host = hostingView {
+            applyRoundedTransparentLayer(to: host, cornerRadius: radius)
+            host.needsLayout = true
+            host.needsDisplay = true
+        }
+        panel?.contentView?.layoutSubtreeIfNeeded()
+        panel?.invalidateShadow()
+
+        CATransaction.commit()
     }
 
     func close() {
@@ -140,24 +189,29 @@ final class FloatingPanelController: NSObject {
             }
         )
 
+        let initialCornerRadius = Self.cornerRadius(for: appState.panelTheme)
         let host = NSHostingView(rootView: rootView)
         // Explicitly locked Phase 0 constraint: prevent NSHostingView auto-resizing feedback loops.
         host.sizingOptions = []
         host.safeAreaRegions = []
         host.translatesAutoresizingMaskIntoConstraints = false
-        applyRoundedTransparentLayer(to: host)
+        applyRoundedTransparentLayer(to: host, cornerRadius: initialCornerRadius)
         self.hostingView = host
 
-        let container = makeVibrantRoundedContainer(frame: NSRect(origin: .zero, size: initialRect.size), hostingView: host)
+        let container = makeVibrantRoundedContainer(
+            frame: NSRect(origin: .zero, size: initialRect.size),
+            hostingView: host,
+            theme: appState.panelTheme
+        )
         newPanel.contentView = container
         self.panel = newPanel
         return newPanel
     }
 
-    private func applyRoundedTransparentLayer(to view: NSView) {
+    private func applyRoundedTransparentLayer(to view: NSView, cornerRadius: CGFloat) {
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.clear.cgColor
-        view.layer?.cornerRadius = Self.cornerRadius
+        view.layer?.cornerRadius = cornerRadius
         view.layer?.cornerCurve = .continuous
         view.layer?.masksToBounds = true
     }
@@ -182,19 +236,24 @@ final class FloatingPanelController: NSObject {
         return image
     }
 
-    private func makeVibrantRoundedContainer(frame: NSRect, hostingView: NSView) -> NSView {
+    private func makeVibrantRoundedContainer(
+        frame: NSRect,
+        hostingView: NSView,
+        theme: PanelTheme
+    ) -> NSView {
+        let radius = Self.cornerRadius(for: theme)
         let wrapper = NSView(frame: frame)
         wrapper.autoresizingMask = [.width, .height]
-        applyRoundedTransparentLayer(to: wrapper)
+        applyRoundedTransparentLayer(to: wrapper, cornerRadius: radius)
 
         let blur = NSVisualEffectView(frame: wrapper.bounds)
         blur.translatesAutoresizingMaskIntoConstraints = false
-        blur.material = .popover
+        blur.material = Self.visualEffectMaterial(for: theme)
         blur.blendingMode = .behindWindow
         blur.state = .active
         blur.appearance = appState.appearanceMode.nsAppearance
-        blur.maskImage = Self.makeRoundedMaskImage(cornerRadius: Self.cornerRadius)
-        applyRoundedTransparentLayer(to: blur)
+        blur.maskImage = Self.makeRoundedMaskImage(cornerRadius: radius)
+        applyRoundedTransparentLayer(to: blur, cornerRadius: radius)
         self.visualEffectView = blur
 
         hostingView.appearance = appState.appearanceMode.nsAppearance

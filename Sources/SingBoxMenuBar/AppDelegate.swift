@@ -34,6 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settingsController.applyAppearance(mode)
         }
 
+        appState.onPanelThemeChanged = { [weak self] theme in
+            self?.panelController.applyTheme(theme)
+            self?.settingsController.applyTheme(theme)
+        }
+
         appState.start()
     }
 

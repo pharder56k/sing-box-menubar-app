@@ -1,3 +1,4 @@
+import AppKit
 import Observation
 import SingBoxCore
 import SwiftUI
@@ -6,151 +7,60 @@ import SwiftUI
 @Observable
 final class DashboardPanelUIState {
     var maxPanelHeight: CGFloat = FloatingPanelController.absoluteMaxPanelHeight
-    var measuredTopChromeHeight: CGFloat = 304
-    var measuredFooterHeight: CGFloat = 41
+    var measuredTopChromeHeight: CGFloat = 312
+    var measuredFooterHeight: CGFloat = 42
     var measuredGroupsContentHeight: CGFloat = 0
+
     var isHoveringUpdateCheck: Bool = false
-    var hoveredRoutingMode: String?
-    var hoveredTakeoverMode: TakeoverMode?
+    var isHoveringTestAll: Bool = false
     var hoveredGroupTag: String?
     var hoveredPingGroupTag: String?
     var hoveredNodeKey: String?
     var hoveredFooterAction: String?
-}
 
-/// Reusable compact pill button style with hover/press micro-interactions (zero `@State` for CLT compatibility).
-private struct PanelPillButtonStyle: ButtonStyle {
-    let isHovered: Bool
-    let isDark: Bool
-    var cornerRadius: CGFloat = 5
-    var horizontalPadding: CGFloat = 7
-    var height: CGFloat = 22
+    var copiedProxyEnv: Bool = false
+    private var copiedProxyEnvResetTask: Task<Void, Never>?
 
-    func makeBody(configuration: Configuration) -> some View {
-        let fillColor: Color
-        let borderColor: Color
-        if isDark {
-            let fillOpacity = configuration.isPressed ? 0.20 : (isHovered ? 0.15 : 0.09)
-            let borderOpacity = isHovered ? 0.24 : 0.14
-            fillColor = Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(fillOpacity)
-            borderColor = Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(borderOpacity)
-        } else {
-            let fillOpacity = configuration.isPressed ? 0.15 : (isHovered ? 0.105 : 0.055)
-            let borderOpacity = isHovered ? 0.14 : 0.08
-            fillColor = Color.primary.opacity(fillOpacity)
-            borderColor = Color.primary.opacity(borderOpacity)
+    func triggerCopiedProxyEnvFeedback() {
+        copiedProxyEnv = true
+        copiedProxyEnvResetTask?.cancel()
+        copiedProxyEnvResetTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            self?.copiedProxyEnv = false
         }
-
-        return configuration.label
-            .padding(.horizontal, horizontalPadding)
-            .frame(height: height)
-            .background(
-                fillColor,
-                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(borderColor, lineWidth: 0.5)
-            )
-            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
-            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
-/// Direction B · 精密仪表盘精修版 (348pt compact floating panel)
+/// Unified 3-theme floating menu bar dashboard:
+/// - `.classic`: 经典精密仪表盘 · 精修版
+/// - `.liquidKinetic`: 液态流光台 · C×A 融合版
+/// - `.tactileHardware`: 精密信号硬件台 · B 精修版 (Light: Reflective Silver-Sage LCD / Dark: Obsidian OLED)
 struct DashboardPanelView: View {
     @Bindable var appState: AppState
     @Bindable var uiState: DashboardPanelUIState
     let onOpenSettings: () -> Void
     let onPreferredHeightChange: (CGFloat) -> Void
 
-    // Midnight Slate Navy Dark Mode + Light Mode instrument tokens
-    private var downloadAccent: Color {
-        isDark
-            ? Color(red: 45.0 / 255.0, green: 212.0 / 255.0, blue: 191.0 / 255.0) // #2DD4BF Teal-Emerald
-            : Color(red: 0.06, green: 0.72, blue: 0.51)
-    }
-    private var uploadAccent: Color {
-        isDark
-            ? Color(red: 129.0 / 255.0, green: 140.0 / 255.0, blue: 248.0 / 255.0) // #818CF8 Indigo
-            : Color(red: 0.39, green: 0.40, blue: 0.95)
-    }
-    private var memoryAccent: Color {
-        isDark
-            ? Color(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0) // #38BDF8 Sky Blue
-            : Color(red: 0.05, green: 0.65, blue: 0.91)
-    }
-    private var primaryTextColor: Color {
-        isDark
-            ? Color(red: 241.0 / 255.0, green: 245.0 / 255.0, blue: 249.0 / 255.0) // #F1F5F9
-            : Color.primary
-    }
-    private var secondaryTextColor: Color {
-        isDark
-            ? Color(red: 147.0 / 255.0, green: 168.0 / 255.0, blue: 196.0 / 255.0) // #93A8C4
-            : Color.secondary
-    }
-    private var tertiaryTextColor: Color {
-        isDark
-            ? Color(red: 147.0 / 255.0, green: 168.0 / 255.0, blue: 196.0 / 255.0).opacity(0.72)
-            : Color(nsColor: .tertiaryLabelColor)
-    }
-    private var hairlineColor: Color {
-        isDark
-            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.11)
-            : Color.primary.opacity(0.09)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var tokens: PanelThemeTokens {
+        PanelThemeTokens.resolve(
+            theme: appState.panelTheme,
+            colorScheme: appState.resolvedColorScheme
+        )
     }
 
-    private var isDark: Bool {
-        appState.resolvedColorScheme == .dark
-    }
-
-    private var panelBackgroundTint: Color {
-        // Midnight Slate Navy (#111928 @ 93%) blocks white-window washout while keeping deep navy elegance.
-        isDark
-            ? Color(red: 17.0 / 255.0, green: 25.0 / 255.0, blue: 40.0 / 255.0).opacity(0.93)
-            : Color.white.opacity(0.36)
-    }
-
-    private var footerSurfaceTint: Color {
-        isDark
-            ? Color(red: 10.0 / 255.0, green: 16.0 / 255.0, blue: 28.0 / 255.0).opacity(0.45)
-            : Color.clear
-    }
-
-    private var innerSpecularRim: some View {
-        let shape = RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous)
-        return Group {
-            if isDark {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [
-                            Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.19),
-                            Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.08)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 1.0
-                )
-            } else {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [.black.opacity(0.09), .black.opacity(0.13)],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.5
-                )
-            }
-        }
-        .allowsHitTesting(false)
+    /// Strictly enforces the 0% Idle Energy Rule: every continuous TimelineView visualizer,
+    /// beacon, and orbital halo pauses whenever the panel is closed, disconnected, or Reduce Motion is on.
+    private var isVisualActive: Bool {
+        appState.isPanelVisible && appState.connectionState.isConnected && !reduceMotion
     }
 
     private var currentLayoutHeights: (groupsScrollHeight: CGFloat, panelHeight: CGFloat, isScrollable: Bool) {
         let ordered = appState.orderedGroups
         let fallbackGroups = ordered.isEmpty
-            ? 54.0
+            ? 56.0
             : ProxyGroupOrdering.naturalListHeight(groups: ordered, expandedTags: appState.expandedGroupTags)
         let effectiveGroups = uiState.measuredGroupsContentHeight > 1.0
             ? Double(uiState.measuredGroupsContentHeight)
@@ -166,99 +76,64 @@ struct DashboardPanelView: View {
     }
 
     var body: some View {
+        let activeTokens = tokens
         let layout = currentLayoutHeights
+        let panelShape = RoundedRectangle(cornerRadius: activeTokens.panelCornerRadius, style: .continuous)
 
         VStack(spacing: 0) {
-            // Top chrome (all banners + header + telemetry + groups header) — measured live for exact sizing.
-            VStack(spacing: 0) {
-                // 0. Missing Environment One-Click Setup Card
-                if appState.needsEnvironmentSetup {
-                    setupWizardBanner
-                    hairline
-                }
+            // Top chrome (all banners + theme header/controls/telemetry + groups header) — measured live
+            topChromeContainer(tokens: activeTokens)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { updateTopChromeHeight(geo.size.height) }
+                            .onChange(of: geo.size.height) { _, newHeight in
+                                updateTopChromeHeight(newHeight)
+                            }
+                    }
+                )
 
-                // 1. Disconnected Error Banner
-                if let errorMessage = appState.connectionState.errorMessage {
-                    errorBanner(message: errorMessage)
-                    hairline
-                }
-
-                // 1b. External sing-box TUN Conflict Warning Banner
-                if !appState.externalConflictPIDs.isEmpty {
-                    conflictBanner(pids: appState.externalConflictPIDs)
-                    hairline
-                }
-
-                // 1c. Daemon Busy Progress Strip
-                if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
-                    daemonProgressBanner(label: opLabel)
-                    hairline
-                }
-
-                // 2. Transient Toast
-                if let toast = appState.toastMessage {
-                    toastBanner(message: toast)
-                    hairline
-                }
-
-                // 3. Core Update Strip
-                if appState.hasCoreUpdate, let latest = appState.latestRelease {
-                    coreUpdateStrip(latest: latest)
-                    hairline
-                }
-
-                // 3b. App Self-Update Strip
-                if appState.hasAppUpdate, let appLatest = appState.latestAppUpdate {
-                    appUpdateStrip(latest: appLatest)
-                    hairline
-                }
-
-                // 4. Header: SING-BOX CORE + Status + Native Power Switch + Routing & Takeover Segmented Bars
-                headerSection
-                hairline
-
-                // 5. 3-Column Monospaced Telemetry + Smooth Dual-Channel Sparkline + Session / Quota Bar
-                telemetrySection
-                hairline
-
-                // 6a. Outbound Groups Title Bar
-                proxyGroupsHeader
-            }
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { updateTopChromeHeight(geo.size.height) }
-                        .onChange(of: geo.size.height) { _, newHeight in
-                            updateTopChromeHeight(newHeight)
-                        }
-                }
+            // Collapsible Proxy Groups List (exact measured height, anti-squish per-group blocks)
+            proxyGroupsList(
+                tokens: activeTokens,
+                scrollHeight: layout.groupsScrollHeight,
+                isScrollable: layout.isScrollable
             )
 
-            // 6b. Collapsible Proxy Groups List (exact measured height, capped to fit panel with zero clipping)
-            proxyGroupsList(scrollHeight: layout.groupsScrollHeight, isScrollable: layout.isScrollable)
-
-            // 7. Compact Footer — measured live
-            VStack(spacing: 0) {
-                hairline
-                footerSection
-            }
-            .background(footerSurfaceTint)
-            .background(
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { updateFooterHeight(geo.size.height) }
-                        .onChange(of: geo.size.height) { _, newHeight in
-                            updateFooterHeight(newHeight)
-                        }
-                }
-            )
+            // Compact / Floating / Engraved Footer — measured live
+            footerContainer(tokens: activeTokens)
+                .background(
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { updateFooterHeight(geo.size.height) }
+                            .onChange(of: geo.size.height) { _, newHeight in
+                                updateFooterHeight(newHeight)
+                            }
+                    }
+                )
         }
         .frame(width: FloatingPanelController.panelWidth)
         .frame(maxHeight: .infinity, alignment: .top)
-        .foregroundStyle(primaryTextColor)
-        .background(panelBackgroundTint)
-        .clipShape(RoundedRectangle(cornerRadius: FloatingPanelController.cornerRadius, style: .continuous))
-        .overlay(innerSpecularRim)
+        .foregroundStyle(activeTokens.primaryText)
+        .background {
+            panelBackdrop(tokens: activeTokens)
+        }
+        .clipShape(panelShape)
+        .overlay {
+            panelRimOverlay(tokens: activeTokens, shape: panelShape)
+        }
+        .overlay(alignment: .top) {
+            if let toast = appState.toastMessage {
+                FloatingToastPill(message: toast, tokens: activeTokens)
+                    .padding(.top, activeTokens.isLiquid ? 10 : 8)
+                    .padding(.horizontal, 14)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(
+            reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82),
+            value: appState.toastMessage
+        )
         .onAppear {
             onPreferredHeightChange(layout.panelHeight)
         }
@@ -271,8 +146,13 @@ struct DashboardPanelView: View {
         .onChange(of: appState.orderedGroups.count) { _, _ in
             onPreferredHeightChange(currentLayoutHeights.panelHeight)
         }
+        .onChange(of: appState.panelTheme) { _, _ in
+            onPreferredHeightChange(currentLayoutHeights.panelHeight)
+        }
         .environment(\.colorScheme, appState.resolvedColorScheme)
     }
+
+    // MARK: - Height Measurements
 
     private func updateTopChromeHeight(_ height: CGFloat) {
         guard height > 0, abs(uiState.measuredTopChromeHeight - height) > 0.5 else { return }
@@ -292,436 +172,453 @@ struct DashboardPanelView: View {
         onPreferredHeightChange(currentLayoutHeights.panelHeight)
     }
 
-    private var hairline: some View {
+    // MARK: - Panel Shell Backdrop & Rim
+
+    @ViewBuilder
+    private func panelBackdrop(tokens: PanelThemeTokens) -> some View {
+        ZStack(alignment: .top) {
+            tokens.panelSurfaceGradient
+
+            // Subtle static ambient aurora for Liquid Kinetic — dims smoothly when stopped or hidden (0% idle timer).
+            if tokens.isLiquid {
+                let auroraActive = appState.isPanelVisible && appState.isCoreEffectivelyRunning
+                ZStack {
+                    RadialGradient(
+                        colors: [
+                            tokens.downloadAccent.opacity(tokens.isDark ? 0.20 : 0.14),
+                            Color.clear
+                        ],
+                        center: UnitPoint(x: 0.18, y: 0.04),
+                        startRadius: 8,
+                        endRadius: 190
+                    )
+                    RadialGradient(
+                        colors: [
+                            tokens.uploadAccent.opacity(tokens.isDark ? 0.17 : 0.11),
+                            Color.clear
+                        ],
+                        center: UnitPoint(x: 0.86, y: 0.08),
+                        startRadius: 6,
+                        endRadius: 175
+                    )
+                }
+                .frame(height: 190)
+                .opacity(auroraActive ? 1.0 : 0.22)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.45), value: auroraActive)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func panelRimOverlay(tokens: PanelThemeTokens, shape: RoundedRectangle) -> some View {
+        Group {
+            switch tokens.theme {
+            case .classic:
+                shape.strokeBorder(
+                    tokens.rimGradient,
+                    lineWidth: tokens.isDark ? 1.0 : 0.6
+                )
+
+            case .liquidKinetic:
+                shape.strokeBorder(
+                    tokens.rimGradient,
+                    lineWidth: 1.0
+                )
+
+            case .tactileHardware:
+                ZStack {
+                    shape.strokeBorder(tokens.chassisBorder, lineWidth: 1.1)
+                    shape
+                        .inset(by: 1.0)
+                        .strokeBorder(tokens.rimGradient, lineWidth: 0.8)
+                }
+            }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func hairline(tokens: PanelThemeTokens) -> some View {
         Rectangle()
-            .fill(hairlineColor)
+            .fill(tokens.hairline)
             .frame(height: 0.5)
     }
 
-    // MARK: - Banners
+    // MARK: - Top Chrome Dispatch
 
-    private var setupWizardBanner: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Image(systemName: "wand.and.stars")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-                Text("检测到本机尚未初始化 sing-box 托管环境")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(2)
+    @ViewBuilder
+    private func topChromeContainer(tokens: PanelThemeTokens) -> some View {
+        switch tokens.theme {
+        case .classic:
+            VStack(spacing: 0) {
+                bannersStack(tokens: tokens, insetStyle: false)
+                classicHeaderAndControls(tokens: tokens)
+                hairline(tokens: tokens)
+                classicTelemetrySection(tokens: tokens)
+                hairline(tokens: tokens)
+                proxyGroupsHeader(tokens: tokens)
             }
-            HStack(spacing: 8) {
-                Button {
-                    Task { await appState.runOneClickSetupWizard() }
-                } label: {
-                    HStack(spacing: 5) {
-                        if appState.isRunningSetupWizard {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.7)
-                                .frame(width: 11, height: 11)
+
+        case .liquidKinetic:
+            VStack(spacing: 8) {
+                bannersStack(tokens: tokens, insetStyle: true)
+                liquidHeroChamber(tokens: tokens)
+                liquidControlsChamber(tokens: tokens)
+                liquidTelemetryChamber(tokens: tokens)
+                proxyGroupsHeader(tokens: tokens)
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+        case .tactileHardware:
+            VStack(spacing: 8) {
+                bannersStack(tokens: tokens, insetStyle: true)
+                hardwareFaceplateHeader(tokens: tokens)
+                hardwareSelectorBank(tokens: tokens)
+                hardwareDisplayBay(tokens: tokens)
+                proxyGroupsHeader(tokens: tokens)
+            }
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+        }
+    }
+
+    // MARK: - Unified Status & Update Banners (All 3 Themes)
+
+    private var hasAnyBanner: Bool {
+        appState.needsEnvironmentSetup
+            || appState.connectionState.errorMessage != nil
+            || !appState.externalConflictPIDs.isEmpty
+            || (appState.isDaemonBusy && appState.daemonOperationLabel != nil)
+            || (appState.hasCoreUpdate && appState.latestRelease != nil)
+            || (appState.hasAppUpdate && appState.latestAppUpdate != nil)
+    }
+
+    @ViewBuilder
+    private func bannersStack(tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        if hasAnyBanner {
+            VStack(spacing: insetStyle ? 6 : 0) {
+                if appState.needsEnvironmentSetup {
+                    setupWizardBanner(tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if let errorMessage = appState.connectionState.errorMessage {
+                    errorBanner(message: errorMessage, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if !appState.externalConflictPIDs.isEmpty {
+                    conflictBanner(pids: appState.externalConflictPIDs, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
+                    daemonProgressBanner(label: opLabel, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if appState.hasCoreUpdate, let latest = appState.latestRelease {
+                    coreUpdateStrip(latest: latest, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if appState.hasAppUpdate, let appLatest = appState.latestAppUpdate {
+                    appUpdateStrip(latest: appLatest, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+            }
+            .padding(.horizontal, insetStyle ? 10 : 0)
+        }
+    }
+
+    @ViewBuilder
+    private func bannerFrame<Content: View>(
+        tint: Color,
+        tokens: PanelThemeTokens,
+        insetStyle: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        if insetStyle {
+            let radius: CGFloat = tokens.isLiquid ? 11 : 8
+            let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+            content()
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(tint.opacity(tokens.isDark ? 0.14 : 0.10), in: shape)
+                .overlay(shape.strokeBorder(tint.opacity(tokens.isDark ? 0.34 : 0.28), lineWidth: 0.75))
+        } else {
+            content()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7.5)
+                .background(tint.opacity(tokens.isDark ? 0.13 : 0.09))
+        }
+    }
+
+    private func setupWizardBanner(tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        bannerFrame(tint: tokens.primaryAccent, tokens: tokens, insetStyle: insetStyle) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Image(systemName: "wand.and.stars")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.primaryAccent)
+                    Text("检测到本机尚未初始化 sing-box 托管环境")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.primaryText)
+                        .lineLimit(2)
+                }
+                HStack(spacing: 8) {
+                    Button {
+                        Task { await appState.runOneClickSetupWizard() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if appState.isRunningSetupWizard {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.7)
+                                    .frame(width: 11, height: 11)
+                            }
+                            Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                                .font(.system(size: 10.5, weight: .semibold))
                         }
-                        Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
-                            .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    .foregroundStyle(.white)
-                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .buttonStyle(
+                        ThemedPillButtonStyle(
+                            tokens: tokens,
+                            variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                            cornerRadius: 6,
+                            horizontalPadding: 9,
+                            height: 22
+                        )
+                    )
+                    .focusEffectDisabled()
+                    .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
+
+                    Spacer()
                 }
-                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func errorBanner(message: String, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        bannerFrame(tint: tokens.dangerAccent, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tokens.dangerAccent)
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(tokens.primaryText)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                Button("重连") {
+                    appState.reconnect()
+                }
+                .buttonStyle(
+                    ThemedPillButtonStyle(
+                        tokens: tokens,
+                        variant: .destructive,
+                        cornerRadius: 5,
+                        horizontalPadding: 8,
+                        height: 20
+                    )
+                )
+                .font(.system(size: 10.5, weight: .semibold))
                 .focusEffectDisabled()
-                .disabled(appState.isRunningSetupWizard || appState.isDaemonBusy)
-
-                Spacer()
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(Color.accentColor.opacity(0.09))
     }
 
-    private func errorBanner(message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.red)
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            Button("重连") {
-                appState.reconnect()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
-            .focusEffectDisabled()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(Color.red.opacity(0.11))
-    }
-
-    private func toastBanner(message: String) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "info.circle.fill")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            Text(message)
-                .font(.system(size: 11))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
-        .background(Color.primary.opacity(0.05))
-    }
-
-    private func conflictBanner(pids: [Int32]) -> some View {
+    private func conflictBanner(pids: [Int32], tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
         let pidText = pids.map(String.init).joined(separator: ", ")
-        return HStack(spacing: 8) {
-            Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.orange)
-            Text("检测到外部 sing-box 进程（PID \(pidText)），请先退出 GUI.for.SingBox 再由本机守护启动")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color.orange.opacity(0.13))
-    }
-
-    private func daemonProgressBanner(label: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView()
-                .controlSize(.mini)
-                .scaleEffect(0.75)
-                .frame(width: 12, height: 12)
-            Text(label)
-                .font(.system(size: 10.5, weight: .medium))
-                .foregroundStyle(.primary)
-                .lineLimit(2)
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(Color.accentColor.opacity(0.10))
-    }
-
-    private func coreUpdateStrip(latest: CoreReleaseInfo) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(Color.accentColor)
-                .frame(width: 6, height: 6)
-            Text("核心可更新")
-                .font(.system(size: 11, weight: .medium))
-            Text("v\(appState.coreVersion) → \(latest.tagName)")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if appState.helperInstalled {
-                Button {
-                    Task { await appState.performCoreUpdate(targetVersion: latest.tagName) }
-                } label: {
-                    Text(appState.isDaemonBusy ? "更新中…" : "一键更新")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-                .foregroundStyle(Color.accentColor)
-                .disabled(appState.isDaemonBusy)
+        return bannerFrame(tint: tokens.warnAccent, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 8) {
+                Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tokens.warnAccent)
+                Text("检测到外部 sing-box 进程（PID \(pidText)），请先退出 GUI.for.SingBox 再由本机守护启动")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(tokens.primaryText)
+                    .lineLimit(2)
+                Spacer(minLength: 4)
             }
-            Button {
-                appState.openLatestReleaseNotes()
-            } label: {
-                Text("说明 ↗")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .foregroundStyle(appState.helperInstalled ? Color.secondary : Color.accentColor)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6.5)
-        .background(Color.accentColor.opacity(0.10))
     }
 
-    private func appUpdateStrip(latest: AppUpdateInfo) -> some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(Color.orange)
-                .frame(width: 6, height: 6)
-            Text("应用可更新")
-                .font(.system(size: 11, weight: .medium))
-            Text("v\(appState.currentAppVersion) → \(latest.tagName)")
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 4)
-            if appState.isAppUpdating {
+    private func daemonProgressBanner(label: String, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        bannerFrame(tint: tokens.primaryAccent, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.mini)
-                    .scaleEffect(0.7)
+                    .scaleEffect(0.75)
                     .frame(width: 12, height: 12)
-            } else {
+                Text(label)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(tokens.primaryText)
+                    .lineLimit(2)
+                Spacer()
+            }
+        }
+    }
+
+    private func coreUpdateStrip(latest: CoreReleaseInfo, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        bannerFrame(tint: tokens.downloadAccent, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tokens.downloadAccent)
+                    .frame(width: 6, height: 6)
+                Text("核心可更新")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("v\(appState.coreVersion) → \(latest.tagName)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(tokens.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if appState.helperInstalled {
+                    Button {
+                        Task { await appState.performCoreUpdate(targetVersion: latest.tagName) }
+                    } label: {
+                        Text(appState.isDaemonBusy ? "更新中…" : "一键更新")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .buttonStyle(
+                        ThemedPillButtonStyle(
+                            tokens: tokens,
+                            variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                            cornerRadius: 4,
+                            horizontalPadding: 7,
+                            height: 19
+                        )
+                    )
+                    .focusEffectDisabled()
+                    .disabled(appState.isDaemonBusy)
+                }
                 Button {
-                    Task { await appState.performAppUpdate() }
+                    appState.openLatestReleaseNotes()
                 } label: {
-                    Text("更新应用")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.orange.opacity(0.16), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .contentShape(Rectangle())
+                    Text("说明 ↗")
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .foregroundStyle(.orange)
+                .foregroundStyle(appState.helperInstalled ? tokens.secondaryText : tokens.primaryAccent)
             }
-            Button {
-                NSWorkspace.shared.open(latest.htmlURL)
-            } label: {
-                Text("说明 ↗")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .focusEffectDisabled()
-            .foregroundStyle(Color.secondary)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6.5)
-        .background(Color.orange.opacity(0.10))
     }
 
-    // MARK: - Header, Routing & Takeover
-
-    private var headerSection: some View {
-        VStack(spacing: 9) {
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("SING-BOX CORE")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundStyle(secondaryTextColor)
-
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(statusDotColor)
-                            .frame(width: 7, height: 7)
-
-                        Text(statusLabel)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(primaryTextColor)
-
-                        Text(headerMetaSuffix)
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .foregroundStyle(secondaryTextColor)
-                            .lineLimit(1)
-
-                        Button {
-                            Task { await appState.checkCoreUpdate(force: true) }
-                        } label: {
-                            Group {
-                                if appState.isCheckingUpdates {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.6)
-                                } else {
-                                    Image(systemName: "arrow.triangle.2.circlepath")
-                                        .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(uiState.isHoveringUpdateCheck ? .primary : .tertiary)
-                                }
-                            }
-                            .frame(width: 16, height: 16)
-                            .background(
-                                Circle().fill(uiState.isHoveringUpdateCheck ? Color.primary.opacity(0.08) : Color.clear)
-                            )
-                            .contentShape(Circle())
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .onHover { hovering in
-                            uiState.isHoveringUpdateCheck = hovering
-                        }
-                        .help("检查 sing-box 核心版本更新")
+    private func appUpdateStrip(latest: AppUpdateInfo, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
+        bannerFrame(tint: tokens.warnAccent, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(tokens.warnAccent)
+                    .frame(width: 6, height: 6)
+                Text("应用可更新")
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                Text("v\(appState.currentAppVersion) → \(latest.tagName)")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(tokens.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                if appState.isAppUpdating {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.7)
+                        .frame(width: 12, height: 12)
+                } else {
+                    Button {
+                        Task { await appState.performAppUpdate() }
+                    } label: {
+                        Text("更新应用")
+                            .font(.system(size: 10, weight: .semibold))
                     }
-                }
-
-                Spacer()
-
-                // Compact native macOS pill switch (swaps cleanly to mini ProgressView while busy)
-                Group {
-                    if appState.isDaemonBusy {
-                        ProgressView()
-                            .controlSize(.mini)
-                            .scaleEffect(0.75)
-                            .frame(width: 32, height: 18)
-                    } else {
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { appState.isCoreEffectivelyRunning },
-                                set: { _ in appState.handlePowerToggle() }
-                            )
+                    .buttonStyle(
+                        ThemedPillButtonStyle(
+                            tokens: tokens,
+                            variant: .hardwareOrange,
+                            cornerRadius: 4,
+                            horizontalPadding: 7,
+                            height: 19
                         )
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .controlSize(.small)
-                        .tint(downloadAccent)
-                        .focusEffectDisabled()
-                        .help(powerButtonHelpText)
-                    }
+                    )
+                    .focusEffectDisabled()
                 }
-            }
-
-            // ROUTING segmented bar (规则 | 全局 | 直连)
-            HStack(spacing: 8) {
-                Text("ROUTING")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
-                    .foregroundStyle(secondaryTextColor)
-                    .frame(width: 48, alignment: .leading)
-
-                HStack(spacing: 2) {
-                    ForEach(appState.clashModes, id: \.self) { mode in
-                        let selected = mode.lowercased() == appState.currentClashMode.lowercased()
-                        let hovered = uiState.hoveredRoutingMode == mode && !selected
-                        Button {
-                            appState.setClashMode(mode)
-                        } label: {
-                            Text(shortModeTitle(mode))
-                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
-                                .background(
-                                    segmentFill(selected: selected, hovered: hovered),
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: isDark ? 0.75 : 0.5)
-                                )
-                                .shadow(
-                                    color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
-                                    radius: selected ? 1.5 : 0,
-                                    y: selected ? 0.5 : 0
-                                )
-                                .foregroundStyle(selected ? primaryTextColor : secondaryTextColor)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .disabled(!appState.connectionState.isConnected)
-                        .onHover { isOver in
-                            uiState.hoveredRoutingMode = isOver ? mode : (uiState.hoveredRoutingMode == mode ? nil : uiState.hoveredRoutingMode)
-                        }
-                    }
+                Button {
+                    NSWorkspace.shared.open(latest.htmlURL)
+                } label: {
+                    Text("说明 ↗")
+                        .font(.system(size: 10, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(2)
-                .background(segmentTrackBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
-            }
-
-            // Mutually exclusive Takeover Mode row: 接管 [TUN | 系统代理]
-            HStack(spacing: 8) {
-                Text("接管")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(secondaryTextColor)
-                    .frame(width: 48, alignment: .leading)
-
-                HStack(spacing: 2) {
-                    ForEach(TakeoverMode.allCases) { mode in
-                        let selected = appState.takeoverMode == mode
-                        let hovered = uiState.hoveredTakeoverMode == mode && !selected
-                        Button {
-                            Task { await appState.setTakeoverMode(mode) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(mode.displayName)
-                                    .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                                if mode == .systemProxy, let port = appState.mixedInboundPort, selected {
-                                    Text(":\(port)")
-                                        .font(.system(size: 9.5, design: .monospaced))
-                                        .foregroundStyle(secondaryTextColor)
-                                }
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 4)
-                            .background(
-                                segmentFill(selected: selected, hovered: hovered),
-                                in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                    .stroke(selected ? activeSegmentBorder : Color.clear, lineWidth: isDark ? 0.75 : 0.5)
-                            )
-                            .shadow(
-                                color: selected ? Color.black.opacity(isDark ? 0.25 : 0.08) : .clear,
-                                radius: selected ? 1.5 : 0,
-                                y: selected ? 0.5 : 0
-                            )
-                            .foregroundStyle(selected ? primaryTextColor : secondaryTextColor)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .focusEffectDisabled()
-                        .disabled(appState.isDaemonBusy || !appState.helperInstalled)
-                        .onHover { isOver in
-                            uiState.hoveredTakeoverMode = isOver ? mode : (uiState.hoveredTakeoverMode == mode ? nil : uiState.hoveredTakeoverMode)
-                        }
-                    }
-                }
-                .padding(2)
-                .background(segmentTrackBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
-                .opacity((appState.isDaemonBusy || !appState.helperInstalled) ? 0.55 : 1.0)
-                .help(appState.helperInstalled
-                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
-                      : "需先初始化本机守护服务才能切换接管模式")
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .foregroundStyle(tokens.secondaryText)
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
     }
 
-    private var segmentTrackBackground: Color {
-        isDark
-            ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.08)
-            : Color.primary.opacity(0.055)
-    }
+    // MARK: - Shared Segment Controls & Helpers
 
-    private var activeSegmentBorder: Color {
-        isDark
-            ? Color(red: 148.0 / 255.0, green: 197.0 / 255.0, blue: 255.0 / 255.0).opacity(0.20)
-            : Color.black.opacity(0.08)
-    }
-
-    private func segmentFill(selected: Bool, hovered: Bool) -> Color {
-        if selected {
-            return isDark
-                ? Color(red: 37.0 / 255.0, green: 54.0 / 255.0, blue: 83.0 / 255.0) // #253653
-                : Color(nsColor: .controlBackgroundColor)
+    private var routingSegmentItems: [ThemedSegmentItem<String>] {
+        appState.clashModes.map { mode in
+            ThemedSegmentItem(option: mode, title: shortModeTitle(mode))
         }
-        if hovered {
-            return isDark
-                ? Color(red: 148.0 / 255.0, green: 184.0 / 255.0, blue: 232.0 / 255.0).opacity(0.09)
-                : Color.primary.opacity(0.045)
+    }
+
+    private var selectedRoutingMode: String {
+        appState.clashModes.first(where: { $0.lowercased() == appState.currentClashMode.lowercased() })
+            ?? appState.currentClashMode
+    }
+
+    private var takeoverSegmentItems: [ThemedSegmentItem<TakeoverMode>] {
+        TakeoverMode.allCases.map { mode in
+            let suffix: String? = (mode == .systemProxy && appState.takeoverMode == .systemProxy)
+                ? appState.mixedInboundPort.map { ":\($0)" }
+                : nil
+            return ThemedSegmentItem(option: mode, title: mode.displayName, monospaceSuffix: suffix)
         }
-        return .clear
+    }
+
+    private var primaryHeroGroup: ProxyGroup? {
+        appState.orderedGroups.first(where: { !$0.isPureBuiltinGroup }) ?? appState.orderedGroups.first
+    }
+
+    private func statusDotColor(tokens: PanelThemeTokens) -> Color {
+        switch appState.connectionState {
+        case .connected: return tokens.goodAccent
+        case .connecting: return tokens.warnAccent
+        case .stopped: return tokens.stoppedAccent
+        case .disconnected: return tokens.dangerAccent
+        }
+    }
+
+    private var statusLabel: String {
+        switch appState.connectionState {
+        case .connected: return "运行中"
+        case .connecting: return "连接中"
+        case .stopped: return "已停止"
+        case .disconnected: return "未连接"
+        }
+    }
+
+    private var takeoverTagText: String {
+        appState.takeoverMode == .tun ? "TUN" : "PROXY"
+    }
+
+    private var headerMetaSuffix: String {
+        let versionText = appState.coreVersion == "—" ? "" : " · v\(appState.coreVersion)"
+        if appState.connectionState.isConnected {
+            return "· \(takeoverTagText)\(versionText)"
+        }
+        return versionText
     }
 
     private var powerButtonHelpText: String {
@@ -739,33 +636,6 @@ struct DashboardPanelView: View {
             : "重新连接本机 API"
     }
 
-    private var statusDotColor: Color {
-        switch appState.connectionState {
-        case .connected: return downloadAccent
-        case .connecting: return .orange
-        case .stopped: return .secondary
-        case .disconnected: return .red
-        }
-    }
-
-    private var statusLabel: String {
-        switch appState.connectionState {
-        case .connected: return "运行中"
-        case .connecting: return "连接中"
-        case .stopped: return "已停止"
-        case .disconnected: return "未连接"
-        }
-    }
-
-    private var headerMetaSuffix: String {
-        let modeText = appState.takeoverMode == .tun ? "TUN" : "PROXY"
-        let versionText = appState.coreVersion == "—" ? "" : " · v\(appState.coreVersion)"
-        if appState.connectionState.isConnected {
-            return "· \(modeText)\(versionText)"
-        }
-        return versionText
-    }
-
     private func shortModeTitle(_ mode: String) -> String {
         switch mode.lowercased() {
         case "rule": return "规则"
@@ -775,181 +645,657 @@ struct DashboardPanelView: View {
         }
     }
 
-    // MARK: - Telemetry & Sparkline
+    private func checkUpdateIconButton(tokens: PanelThemeTokens) -> some View {
+        Button {
+            Task { await appState.checkCoreUpdate(force: true) }
+        } label: {
+            Group {
+                if appState.isCheckingUpdates {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.58)
+                } else {
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(uiState.isHoveringUpdateCheck ? tokens.primaryText : tokens.tertiaryText)
+                }
+            }
+            .frame(width: 18, height: 18)
+            .background {
+                if tokens.isHardware {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(uiState.isHoveringUpdateCheck ? tokens.cardHoverBackground : tokens.cardBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(tokens.chassisBorder, lineWidth: 0.7)
+                        )
+                } else if tokens.isLiquid {
+                    Circle()
+                        .fill(uiState.isHoveringUpdateCheck ? tokens.activeSegmentBackground : tokens.cardBackground)
+                        .overlay(Circle().strokeBorder(tokens.cardBorder, lineWidth: 0.6))
+                } else {
+                    Circle()
+                        .fill(uiState.isHoveringUpdateCheck ? tokens.primaryText.opacity(0.08) : Color.clear)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .onHover { hovering in
+            uiState.isHoveringUpdateCheck = hovering
+        }
+        .help("检查 sing-box 核心版本更新")
+    }
 
-    private var telemetrySection: some View {
+    // MARK: - Theme 1: Classic (经典精密仪表盘 · 精修版)
+
+    private func classicHeaderAndControls(tokens: PanelThemeTokens) -> some View {
         VStack(spacing: 9) {
-            // 3-Column Monospaced Readout strictly aligned with the panel's 14pt outer horizontal axis
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("SING-BOX CORE")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundStyle(tokens.secondaryText)
+
+                    HStack(spacing: 4) {
+                        StatusBeaconDot(
+                            color: statusDotColor(tokens: tokens),
+                            isActive: isVisualActive,
+                            size: 7,
+                            isVisible: appState.isPanelVisible
+                        )
+                        .frame(width: 14, height: 14)
+
+                        Text(statusLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tokens.primaryText)
+
+                        Text(headerMetaSuffix)
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+
+                        checkUpdateIconButton(tokens: tokens)
+                    }
+                }
+
+                Spacer()
+
+                ThemedPowerControl(
+                    isRunning: appState.isCoreEffectivelyRunning,
+                    isBusy: appState.isDaemonBusy,
+                    isVisible: appState.isPanelVisible,
+                    tokens: tokens
+                ) {
+                    appState.handlePowerToggle()
+                }
+                .help(powerButtonHelpText)
+            }
+
+            HStack(spacing: 8) {
+                Text("ROUTING")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 48, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: routingSegmentItems,
+                    selected: selectedRoutingMode,
+                    tokens: tokens,
+                    isDisabled: !appState.connectionState.isConnected,
+                    height: 26
+                ) { mode in
+                    appState.setClashMode(mode)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("接管")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 48, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: takeoverSegmentItems,
+                    selected: appState.takeoverMode,
+                    tokens: tokens,
+                    isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                    height: 26
+                ) { mode in
+                    Task { await appState.setTakeoverMode(mode) }
+                }
+                .help(appState.helperInstalled
+                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
+                      : "需先初始化本机守护服务才能切换接管模式")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+    }
+
+    private func classicTelemetrySection(tokens: PanelThemeTokens) -> some View {
+        VStack(spacing: 9) {
             HStack(spacing: 0) {
                 telemetryColumn(
                     title: "DOWNLOAD",
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
-                    accent: downloadAccent,
+                    accent: tokens.downloadAccent,
+                    tokens: tokens,
                     leadingInset: 0,
                     trailingInset: 8
                 )
-                Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
+                Rectangle().fill(tokens.hairline).frame(width: 0.5, height: 28)
                 telemetryColumn(
                     title: "UPLOAD",
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
-                    accent: uploadAccent,
+                    accent: tokens.uploadAccent,
+                    tokens: tokens,
                     leadingInset: 10,
                     trailingInset: 8
                 )
-                Rectangle().fill(hairlineColor).frame(width: 0.5, height: 28)
+                Rectangle().fill(tokens.hairline).frame(width: 0.5, height: 28)
                 telemetryColumn(
                     title: "MEMORY",
                     formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
-                    accent: memoryAccent,
+                    accent: tokens.memoryAccent,
+                    tokens: tokens,
                     leadingInset: 10,
                     trailingInset: 0
                 )
             }
 
-            // Frameless smooth Bezier dual-channel sparkline (right-aligned 42 slots)
-            DualChannelSparkline(
+            LuminousSparklineView(
                 samples: appState.speedHistory,
                 maxSlots: 42,
-                downloadColor: downloadAccent,
-                uploadColor: uploadAccent,
-                isDark: isDark
+                isActive: isVisualActive,
+                tokens: tokens
             )
-            .frame(height: 42)
+            .frame(height: 46)
 
-            // Session Traffic / Multi-Source VPS Subscription Quota Stack
-            // 两条均受设置开关控制，可独立开关；两者都保留时会话流量在上、配额在下（间距 7pt）
-            let quotas = appState.availableQuotaSnapshots
-            let showQuotas = appState.showQuotaBars && !quotas.isEmpty
-            let showSession = appState.showSessionTraffic
-            if showQuotas || showSession {
-                VStack(spacing: 7) {
-                    if showSession {
-                        sessionTrafficBar
-                    }
-                    if showQuotas {
-                        multiSubscriptionQuotaStack(snapshots: quotas)
-                    }
-                }
-            }
+            sessionAndQuotaStack(tokens: tokens, usesDisplayPalette: false)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
 
-    private func quotaBarColor(for ratio: Double) -> Color {
-        if ratio > 0.90 {
-            return isDark
-                ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
-                : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
-        }
-        if ratio >= 0.70 {
-            return isDark
-                ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
-                : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
-        }
-        return downloadAccent
-    }
+    // MARK: - Theme 2: Liquid Kinetic (液态流光台 · C×A 融合版)
 
-    private func multiSubscriptionQuotaStack(snapshots: [SubscriptionQuotaSnapshot]) -> some View {
-        VStack(spacing: 6) {
-            ForEach(snapshots) { snapshot in
-                if let quota = snapshot.quota {
-                    singleCompactQuotaRow(name: snapshot.sourceName, quota: quota)
-                }
-            }
-        }
-    }
+    private func liquidHeroChamber(tokens: PanelThemeTokens) -> some View {
+        ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 10) {
+            VStack(spacing: 9) {
+                HStack(alignment: .center, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        // Top kicker pills: status capsule + TUN/PROXY glass pill + version + update button
+                        HStack(spacing: 5) {
+                            HStack(spacing: 4) {
+                                StatusBeaconDot(
+                                    color: statusDotColor(tokens: tokens),
+                                    isActive: isVisualActive,
+                                    size: 5.5,
+                                    isVisible: appState.isPanelVisible
+                                )
+                                .frame(width: 11, height: 11)
+                                Text(statusLabel)
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(tokens.primaryText)
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(tokens.segmentWellBackground, in: Capsule(style: .continuous))
+                            .overlay(Capsule(style: .continuous).strokeBorder(tokens.cardBorder, lineWidth: 0.6))
 
-    private func singleCompactQuotaRow(name: String, quota: SubscriptionQuotaInfo) -> some View {
-        let ratio = min(1.0, max(0.0, quota.usageRatio))
-        let percent = Int(round(ratio * 100.0))
-        let barColor = quotaBarColor(for: ratio)
-        let expirySuffix: String
-        if let days = quota.remainingDays() {
-            expirySuffix = days > 0 ? " · 剩 \(days) 天" : " · 已到期"
-        } else {
-            expirySuffix = ""
-        }
+                            if appState.connectionState.isConnected {
+                                Text(takeoverTagText)
+                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(tokens.downloadAccent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(tokens.downloadAccent.opacity(tokens.isDark ? 0.14 : 0.10), in: Capsule(style: .continuous))
+                            }
 
-        return VStack(spacing: 3.5) {
-            HStack(spacing: 4) {
-                Text("\(name)\(expirySuffix)")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(secondaryTextColor)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Text("\(SubscriptionQuotaInfo.formatCompactGigabytes(quota.usedBytes)) / \(SubscriptionQuotaInfo.formatCompactGigabytes(quota.totalBytes)) (\(percent)%)")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .monospacedDigit()
-                    .foregroundStyle(secondaryTextColor)
-                    .lineLimit(1)
-            }
+                            if appState.coreVersion != "—" {
+                                Text("v\(appState.coreVersion)")
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(tokens.secondaryText)
+                                    .lineLimit(1)
+                            }
 
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(isDark ? 0.11 : 0.07))
-                    if ratio > 0 {
-                        Capsule()
-                            .fill(barColor.opacity(0.90))
-                            .frame(width: min(geo.size.width, max(4, geo.size.width * ratio)))
-                    }
-                }
-            }
-            .frame(height: 3.5)
-        }
-    }
-
-    private var sessionTrafficBar: some View {
-        let downBytes = max(0, appState.downlinkTotalBytes)
-        let upBytes = max(0, appState.uplinkTotalBytes)
-        let total = Double(downBytes + upBytes)
-        let downRatio = total > 0 ? Double(downBytes) / total : 0.0
-
-        return VStack(spacing: 4) {
-            HStack {
-                Text("本次会话")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-            }
-
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.07))
-                    if downBytes > 0 && upBytes > 0 {
-                        let available = max(0, geo.size.width - 1)
-                        let downWidth = min(max(4, available * downRatio), max(4, available - 4))
-                        let upWidth = max(4, available - downWidth)
-                        HStack(spacing: 1) {
-                            Capsule()
-                                .fill(downloadAccent.opacity(0.85))
-                                .frame(width: downWidth)
-                            Capsule()
-                                .fill(uploadAccent.opacity(0.85))
-                                .frame(width: upWidth)
+                            checkUpdateIconButton(tokens: tokens)
                         }
-                    } else if downBytes > 0 {
-                        Capsule()
-                            .fill(downloadAccent.opacity(0.85))
-                            .frame(width: geo.size.width)
-                    } else if upBytes > 0 {
-                        Capsule()
-                            .fill(uploadAccent.opacity(0.85))
-                            .frame(width: geo.size.width)
+
+                        // Primary Hero focal line: active primary node + latency (or stopped fallback)
+                        liquidHeroPrimaryReadout(tokens: tokens)
                     }
+
+                    Spacer(minLength: 4)
+
+                    ThemedPowerControl(
+                        isRunning: appState.isCoreEffectivelyRunning,
+                        isBusy: appState.isDaemonBusy,
+                        isVisible: appState.isPanelVisible,
+                        tokens: tokens
+                    ) {
+                        appState.handlePowerToggle()
+                    }
+                    .help(powerButtonHelpText)
+                }
+
+                // Embedded full-width live optical fiber throughput ribbon
+                OpticalFiberRibbonView(
+                    downlinkBytesPerSecond: appState.smoothedSpeed.downlinkBytesPerSecond,
+                    uplinkBytesPerSecond: appState.smoothedSpeed.uplinkBytesPerSecond,
+                    isActive: isVisualActive,
+                    tokens: tokens,
+                    height: 9
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    @ViewBuilder
+    private func liquidHeroPrimaryReadout(tokens: PanelThemeTokens) -> some View {
+        if appState.connectionState.isConnected, let group = primaryHeroGroup {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(group.selected)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(tokens.primaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+
+                if let delay = group.selectedDelay {
+                    Text("\(delay) ms")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(tokens.latencyColor(for: delay))
+                        .fixedSize(horizontal: true, vertical: false)
+                } else {
+                    Text(group.tag)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(tokens.tertiaryText)
+                        .lineLimit(1)
                 }
             }
-            .frame(height: 3.5)
+        } else {
+            let fallbackText: String = {
+                switch appState.connectionState {
+                case .stopped: return "核心服务已停止"
+                case .connecting: return "正在连接 sing-box…"
+                case .disconnected: return "未连接到核心服务"
+                case .connected: return "sing-box 已就绪"
+                }
+            }()
+            Text(fallbackText)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(tokens.secondaryText)
+                .lineLimit(1)
         }
     }
+
+    private func liquidControlsChamber(tokens: PanelThemeTokens) -> some View {
+        ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 9) {
+            VStack(spacing: 7) {
+                HStack(spacing: 8) {
+                    Text("ROUTING")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.6)
+                        .foregroundStyle(tokens.secondaryText)
+                        .frame(width: 48, alignment: .leading)
+
+                    ThemedSegmentedControl(
+                        items: routingSegmentItems,
+                        selected: selectedRoutingMode,
+                        tokens: tokens,
+                        isDisabled: !appState.connectionState.isConnected,
+                        height: 26
+                    ) { mode in
+                        appState.setClashMode(mode)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("接管")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(tokens.secondaryText)
+                        .frame(width: 48, alignment: .leading)
+
+                    ThemedSegmentedControl(
+                        items: takeoverSegmentItems,
+                        selected: appState.takeoverMode,
+                        tokens: tokens,
+                        isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                        height: 26
+                    ) { mode in
+                        Task { await appState.setTakeoverMode(mode) }
+                    }
+                    .help(appState.helperInstalled
+                          ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
+                          : "需先初始化本机守护服务才能切换接管模式")
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private func liquidTelemetryChamber(tokens: PanelThemeTokens) -> some View {
+        ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 10) {
+            VStack(spacing: 9) {
+                HStack(spacing: 8) {
+                    liquidMetricCell(
+                        title: "DOWNLOAD",
+                        formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
+                        accent: tokens.downloadAccent,
+                        tokens: tokens
+                    )
+                    liquidMetricCell(
+                        title: "UPLOAD",
+                        formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
+                        accent: tokens.uploadAccent,
+                        tokens: tokens
+                    )
+                    liquidMetricCell(
+                        title: "MEMORY",
+                        formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
+                        accent: tokens.memoryAccent,
+                        tokens: tokens
+                    )
+                }
+
+                LuminousSparklineView(
+                    samples: appState.speedHistory,
+                    maxSlots: 42,
+                    isActive: isVisualActive,
+                    tokens: tokens
+                )
+                .frame(height: 48)
+
+                sessionAndQuotaStack(tokens: tokens, usesDisplayPalette: false)
+            }
+        }
+        .padding(.horizontal, 10)
+    }
+
+    private func liquidMetricCell(
+        title: String,
+        formatted: String,
+        accent: Color,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        let parts = splitMetricValueAndUnit(formatted)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Capsule(style: .continuous)
+                    .fill(accent)
+                    .frame(width: 9, height: 2.5)
+                    .shadow(color: accent.opacity(0.6), radius: 2)
+                Text(title)
+                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.5)
+                    .foregroundStyle(tokens.secondaryText)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(parts.number)
+                    .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(tokens.primaryText)
+                if !parts.unit.isEmpty {
+                    Text(parts.unit)
+                        .font(.system(size: 9, weight: .regular, design: .monospaced))
+                        .foregroundStyle(tokens.secondaryText)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.80)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Theme 3: Tactile Hardware (精密信号硬件台 · B 精修版)
+
+    private func hardwareFaceplateHeader(tokens: PanelThemeTokens) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    let revText = appState.coreVersion == "—" ? "STANDBY" : "REV v\(appState.coreVersion)"
+                    Text("SB-CORE // \(revText)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .tracking(0.7)
+                        .foregroundStyle(tokens.secondaryText)
+                        .lineLimit(1)
+
+                    checkUpdateIconButton(tokens: tokens)
+                }
+
+                HStack(spacing: 6) {
+                    // Machined status LED
+                    Circle()
+                        .fill(statusDotColor(tokens: tokens))
+                        .frame(width: 7, height: 7)
+                        .shadow(
+                            color: appState.connectionState.isConnected
+                                ? statusDotColor(tokens: tokens).opacity(tokens.isDark ? 0.85 : 0.55)
+                                : .clear,
+                            radius: 3
+                        )
+
+                    Text(statusLabel)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.primaryText)
+
+                    Text(takeoverTagText)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.hardwareOrange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(tokens.recessedWell, in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .strokeBorder(tokens.chassisBorder, lineWidth: 0.7)
+                        )
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            ThemedPowerControl(
+                isRunning: appState.isCoreEffectivelyRunning,
+                isBusy: appState.isDaemonBusy,
+                isVisible: appState.isPanelVisible,
+                tokens: tokens
+            ) {
+                appState.handlePowerToggle()
+            }
+            .help(powerButtonHelpText)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    private func hardwareSelectorBank(tokens: PanelThemeTokens) -> some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("ROUTE")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 42, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: routingSegmentItems,
+                    selected: selectedRoutingMode,
+                    tokens: tokens,
+                    isDisabled: !appState.connectionState.isConnected,
+                    height: 27
+                ) { mode in
+                    appState.setClashMode(mode)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Text("LINK")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 42, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: takeoverSegmentItems,
+                    selected: appState.takeoverMode,
+                    tokens: tokens,
+                    isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                    height: 27
+                ) { mode in
+                    Task { await appState.setTakeoverMode(mode) }
+                }
+                .help(appState.helperInstalled
+                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
+                      : "需先初始化本机守护服务才能切换接管模式")
+            }
+        }
+        .padding(.horizontal, 12)
+    }
+
+    /// Unified Recessed Instrument Display Bay:
+    /// Light Mode = Silver-Sage Reflective LCD (#DDE0D8 -> #E4E6DF -> #DADCD4, ZERO black hole)
+    /// Dark Mode = Obsidian OLED (#08090B)
+    private func hardwareDisplayBay(tokens: PanelThemeTokens) -> some View {
+        let bayShape = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let quotas = appState.availableQuotaSnapshots
+        let showQuotas = appState.showQuotaBars && !quotas.isEmpty
+        let showSession = appState.showSessionTraffic
+
+        return VStack(spacing: 8) {
+            // RX DOWN | TX UP | MEM monospaced instrument readouts
+            HStack(spacing: 0) {
+                hardwareDisplayMetric(
+                    label: "RX DOWN",
+                    formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
+                    accent: tokens.downloadAccent,
+                    tokens: tokens
+                )
+                Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
+                hardwareDisplayMetric(
+                    label: "TX UP",
+                    formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
+                    accent: tokens.uploadAccent,
+                    tokens: tokens
+                )
+                .padding(.leading, 8)
+                Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
+                hardwareDisplayMetric(
+                    label: "MEM",
+                    formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
+                    accent: tokens.memoryAccent,
+                    tokens: tokens
+                )
+                .padding(.leading, 8)
+            }
+
+            // 32-Slot Hardware Spectrum Scope + Braun Signal Orange peak-hold envelope
+            HardwareSpectrumScopeView(
+                samples: appState.speedHistory,
+                maxSlots: 32,
+                isActive: isVisualActive,
+                tokens: tokens
+            )
+            .frame(height: 54)
+
+            if showSession || showQuotas {
+                // Subtle dashed LCD/OLED divider
+                Canvas { ctx, size in
+                    var path = Path()
+                    path.move(to: CGPoint(x: 0, y: size.height * 0.5))
+                    path.addLine(to: CGPoint(x: size.width, y: size.height * 0.5))
+                    ctx.stroke(
+                        path,
+                        with: .color(tokens.displayUnlitCell),
+                        style: StrokeStyle(lineWidth: 0.8, dash: [3, 3])
+                    )
+                }
+                .frame(height: 2)
+
+                // 24-cell segmented hardware gauges for Session & Multi-VPS Quotas
+                sessionAndQuotaStack(tokens: tokens, usesDisplayPalette: true)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(tokens.displaySurfaceGradient, in: bayShape)
+        .overlay(
+            Group {
+                if !tokens.isDark {
+                    bayShape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.22), Color.clear, Color.black.opacity(0.025)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                }
+            }
+            .allowsHitTesting(false)
+        )
+        .overlay(bayShape.strokeBorder(tokens.displayBorder, lineWidth: 1.0))
+        .overlay(
+            bayShape
+                .inset(by: 0.9)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.black.opacity(tokens.isDark ? 0.52 : 0.13), Color.clear],
+                        startPoint: .top,
+                        endPoint: .center
+                    ),
+                    lineWidth: 1.0
+                )
+                .allowsHitTesting(false)
+        )
+        .padding(.horizontal, 10)
+    }
+
+    private func hardwareDisplayMetric(
+        label: String,
+        formatted: String,
+        accent: Color,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        let parts = splitMetricValueAndUnit(formatted)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 4, height: 6)
+                Text(label)
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .tracking(0.5)
+                    .foregroundStyle(tokens.displayMutedText)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(parts.number)
+                    .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(tokens.displayPrimaryText)
+                if !parts.unit.isEmpty {
+                    Text(parts.unit)
+                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(tokens.displayMutedText)
+                }
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.80)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 6)
+    }
+
+    // MARK: - Shared Telemetry Column & Session / Quota Bars
 
     private func telemetryColumn(
         title: String,
         formatted: String,
         accent: Color,
+        tokens: PanelThemeTokens,
         leadingInset: CGFloat,
         trailingInset: CGFloat
     ) -> some View {
@@ -962,17 +1308,17 @@ struct DashboardPanelView: View {
                 Text(title)
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .tracking(0.5)
-                    .foregroundStyle(secondaryTextColor)
+                    .foregroundStyle(tokens.secondaryText)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(parts.number)
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(primaryTextColor)
+                    .foregroundStyle(tokens.primaryText)
                 if !parts.unit.isEmpty {
                     Text(parts.unit)
                         .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(secondaryTextColor)
+                        .foregroundStyle(tokens.secondaryText)
                 }
             }
             .lineLimit(1)
@@ -992,34 +1338,205 @@ struct DashboardPanelView: View {
         return (text, "")
     }
 
-    // MARK: - Proxy Groups
+    @ViewBuilder
+    private func sessionAndQuotaStack(tokens: PanelThemeTokens, usesDisplayPalette: Bool) -> some View {
+        let quotas = appState.availableQuotaSnapshots
+        let showQuotas = appState.showQuotaBars && !quotas.isEmpty
+        let showSession = appState.showSessionTraffic
 
-    private var proxyGroupsHeader: some View {
-        let ordered = appState.orderedGroups
-        return HStack {
-            Text("OUTBOUND GROUPS")
-                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                .tracking(0.6)
-                .foregroundStyle(secondaryTextColor)
-            Spacer()
-            Text("\(ordered.count) 组 · \(appState.connectionsOut) 连接")
-                .font(.system(size: 10, design: .monospaced))
-                .foregroundStyle(tertiaryTextColor)
+        if showSession || showQuotas {
+            VStack(spacing: 7) {
+                if showSession {
+                    sessionTrafficRow(tokens: tokens, usesDisplayPalette: usesDisplayPalette)
+                }
+                if showQuotas {
+                    VStack(spacing: 6) {
+                        ForEach(quotas) { snapshot in
+                            if let quota = snapshot.quota {
+                                singleCompactQuotaRow(
+                                    name: snapshot.sourceName,
+                                    quota: quota,
+                                    tokens: tokens,
+                                    usesDisplayPalette: usesDisplayPalette
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
-        .padding(.horizontal, 14)
-        .padding(.top, 9)
-        .padding(.bottom, 6)
     }
 
-    private func proxyGroupsList(scrollHeight: CGFloat, isScrollable: Bool) -> some View {
+    private func sessionTrafficRow(tokens: PanelThemeTokens, usesDisplayPalette: Bool) -> some View {
+        let downBytes = max(0, appState.downlinkTotalBytes)
+        let upBytes = max(0, appState.uplinkTotalBytes)
+        let total = Double(downBytes + upBytes)
+        let downRatio = total > 0 ? Double(downBytes) / total : 0.0
+        let upRatio = total > 0 ? Double(upBytes) / total : 0.0
+        let labelColor = usesDisplayPalette ? tokens.displayMutedText : tokens.secondaryText
+
+        return VStack(spacing: 4) {
+            HStack {
+                Text(usesDisplayPalette ? "SESSION" : "本次会话")
+                    .font(
+                        usesDisplayPalette
+                            ? .system(size: 9, weight: .bold, design: .monospaced)
+                            : .system(size: 10.5, weight: .medium)
+                    )
+                    .foregroundStyle(labelColor)
+                Spacer()
+                Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
+                    .font(.system(size: usesDisplayPalette ? 9.5 : 10.5, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(usesDisplayPalette ? tokens.displayPrimaryText : tokens.secondaryText)
+            }
+
+            ThemedMeterBar(
+                primaryRatio: downRatio,
+                secondaryRatio: upRatio,
+                primaryColor: tokens.downloadAccent.opacity(0.90),
+                secondaryColor: tokens.uploadAccent.opacity(0.90),
+                tokens: tokens,
+                height: usesDisplayPalette ? 6 : 4,
+                segmentCount: 24,
+                usesDisplaySurfacePalette: usesDisplayPalette
+            )
+        }
+    }
+
+    private func singleCompactQuotaRow(
+        name: String,
+        quota: SubscriptionQuotaInfo,
+        tokens: PanelThemeTokens,
+        usesDisplayPalette: Bool
+    ) -> some View {
+        let ratio = min(1.0, max(0.0, quota.usageRatio))
+        let percent = Int(round(ratio * 100.0))
+        let expirySuffix: String
+        if let days = quota.remainingDays() {
+            expirySuffix = days > 0 ? " · 剩 \(days) 天" : " · 已到期"
+        } else {
+            expirySuffix = ""
+        }
+        let labelColor = usesDisplayPalette ? tokens.displayMutedText : tokens.secondaryText
+
+        return VStack(spacing: 3.5) {
+            HStack(spacing: 4) {
+                Text("\(name)\(expirySuffix)")
+                    .font(
+                        usesDisplayPalette
+                            ? .system(size: 9.5, weight: .semibold, design: .monospaced)
+                            : .system(size: 10.5, weight: .medium)
+                    )
+                    .foregroundStyle(labelColor)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text("\(SubscriptionQuotaInfo.formatCompactGigabytes(quota.usedBytes)) / \(SubscriptionQuotaInfo.formatCompactGigabytes(quota.totalBytes)) (\(percent)%)")
+                    .font(.system(size: usesDisplayPalette ? 9.5 : 10.5, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(usesDisplayPalette ? tokens.displayPrimaryText : tokens.secondaryText)
+                    .lineLimit(1)
+            }
+
+            ThemedMeterBar(
+                value: ratio,
+                tokens: tokens,
+                height: usesDisplayPalette ? 6 : 4,
+                segmentCount: 24,
+                usesDisplaySurfacePalette: usesDisplayPalette
+            )
+        }
+    }
+
+    // MARK: - Outbound Groups Header + 「全部测速」
+
+    private var canTriggerTestAll: Bool {
+        guard appState.connectionState.isConnected else { return false }
+        return appState.orderedGroups.contains { $0.canURLTest && !appState.testingGroupTags.contains($0.tag) }
+    }
+
+    private func proxyGroupsHeader(tokens: PanelThemeTokens) -> some View {
         let ordered = appState.orderedGroups
+        let isAnyTesting = !appState.testingGroupTags.isEmpty
+        let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : "OUTBOUND GROUPS"
+        let countText = tokens.isHardware
+            ? "\(ordered.count) CH · \(appState.connectionsOut) CONN"
+            : "\(ordered.count) 组 · \(appState.connectionsOut) 连接"
+
+        return HStack(spacing: 6) {
+            Text(titleText)
+                .font(.system(size: 9.5, weight: tokens.isHardware ? .bold : .semibold, design: .monospaced))
+                .tracking(0.6)
+                .foregroundStyle(tokens.secondaryText)
+                .lineLimit(1)
+
+            Spacer(minLength: 4)
+
+            Text(countText)
+                .font(.system(size: 9.5, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(tokens.tertiaryText)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                appState.urlTestAllGroups()
+            } label: {
+                HStack(spacing: 3.5) {
+                    if isAnyTesting {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.52)
+                            .frame(width: 9, height: 9)
+                    } else {
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(tokens.isHardware ? tokens.hardwareOrange : tokens.downloadAccent)
+                    }
+                    Text("全部测速")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+            }
+            .buttonStyle(
+                ThemedPillButtonStyle(
+                    tokens: tokens,
+                    variant: .standard,
+                    isHovered: uiState.isHoveringTestAll,
+                    cornerRadius: tokens.isLiquid ? 6 : 5,
+                    horizontalPadding: 6,
+                    height: 19
+                )
+            )
+            .focusEffectDisabled()
+            .disabled(!canTriggerTestAll)
+            .opacity(canTriggerTestAll ? 1.0 : 0.48)
+            .onHover { over in
+                uiState.isHoveringTestAll = over
+            }
+            .help("对所有可测速节点组执行一键延迟测速")
+        }
+        .padding(.horizontal, tokens.theme == .classic ? 14 : 12)
+        .padding(.top, tokens.theme == .classic ? 9 : 2)
+        .padding(.bottom, tokens.theme == .classic ? 6 : 0)
+    }
+
+    // MARK: - Outbound Groups List (Anti-Squish ScrollView)
+
+    private func proxyGroupsList(
+        tokens: PanelThemeTokens,
+        scrollHeight: CGFloat,
+        isScrollable: Bool
+    ) -> some View {
+        let ordered = appState.orderedGroups
+        let isCardLayout = tokens.isLiquid || tokens.isHardware
+
         return Group {
             if ordered.isEmpty {
                 HStack {
                     Spacer()
                     Text(emptyGroupsPlaceholderText)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(tokens.secondaryText)
                     Spacer()
                 }
                 .padding(.vertical, 20)
@@ -1034,14 +1551,19 @@ struct DashboardPanelView: View {
                 )
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
-                    VStack(spacing: 0) {
+                    VStack(spacing: isCardLayout ? 6 : 0) {
                         ForEach(Array(ordered.enumerated()), id: \.element.id) { index, group in
-                            proxyGroupBlock(group)
-                            if index < ordered.count - 1 {
-                                hairline
+                            proxyGroupBlock(group, tokens: tokens)
+                                // Critical anti-squish guard: expanding one group NEVER compresses sibling groups!
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if !isCardLayout && index < ordered.count - 1 {
+                                hairline(tokens: tokens)
                             }
                         }
                     }
+                    .padding(.horizontal, isCardLayout ? 10 : 0)
+                    .padding(.bottom, isCardLayout ? 8 : 0)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(
                         GeometryReader { geo in
@@ -1083,95 +1605,67 @@ struct DashboardPanelView: View {
         return "暂无可展示节点组"
     }
 
-    private func proxyGroupBlock(_ group: ProxyGroup) -> some View {
+    @ViewBuilder
+    private func proxyGroupBlock(_ group: ProxyGroup, tokens: PanelThemeTokens) -> some View {
         let isExpanded = appState.expandedGroupTags.contains(group.tag)
         let isTesting = appState.testingGroupTags.contains(group.tag)
         let isHovered = uiState.hoveredGroupTag == group.tag
 
-        return VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button {
-                    appState.toggleGroupExpanded(group.tag)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 10)
+        switch tokens.theme {
+        case .classic:
+            classicGroupBlock(
+                group: group,
+                isExpanded: isExpanded,
+                isTesting: isTesting,
+                isHovered: isHovered,
+                tokens: tokens
+            )
 
-                        Text(group.tag)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(primaryTextColor)
-                            .lineLimit(1)
+        case .liquidKinetic:
+            liquidGroupCard(
+                group: group,
+                isExpanded: isExpanded,
+                isTesting: isTesting,
+                isHovered: isHovered,
+                tokens: tokens
+            )
 
-                        if group.isSelectedNestedGroup {
-                            Text("→ \(group.selected)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(tertiaryTextColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        } else {
-                            Text(group.selected)
-                                .font(.system(size: 11))
-                                .foregroundStyle(secondaryTextColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
+        case .tactileHardware:
+            hardwareGroupModule(
+                group: group,
+                isExpanded: isExpanded,
+                isTesting: isTesting,
+                isHovered: isHovered,
+                tokens: tokens
+            )
+        }
+    }
 
-                        Spacer(minLength: 4)
-
-                        if let delay = group.selectedDelay {
-                            Text("\(delay) ms")
-                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                .monospacedDigit()
-                                .foregroundStyle(latencyColor(delay))
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .focusEffectDisabled()
-
-                // Fixed trailing PING column (36pt) so all rows align vertically even when PING is hidden.
-                if group.canURLTest {
-                    Button {
-                        appState.urlTest(groupTag: group.tag)
-                    } label: {
-                        if isTesting {
-                            ProgressView()
-                                .controlSize(.mini)
-                                .scaleEffect(0.62)
-                                .frame(width: 24, height: 14)
-                        } else {
-                            Text("PING")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .foregroundStyle(isDark ? primaryTextColor : secondaryTextColor)
-                        }
-                    }
-                    .buttonStyle(
-                        PanelPillButtonStyle(
-                            isHovered: uiState.hoveredPingGroupTag == group.tag,
-                            isDark: isDark,
-                            cornerRadius: 4,
-                            horizontalPadding: 5,
-                            height: 18
-                        )
-                    )
-                    .frame(width: 36, alignment: .trailing)
-                    .focusEffectDisabled()
-                    .disabled(isTesting || !appState.connectionState.isConnected)
-                    .onHover { over in
-                        uiState.hoveredPingGroupTag = over ? group.tag : (uiState.hoveredPingGroupTag == group.tag ? nil : uiState.hoveredPingGroupTag)
-                    }
-                    .help("对该节点组执行 URLTest 延迟测速")
-                } else {
-                    Color.clear
-                        .frame(width: 36, height: 18)
-                }
-            }
+    private func classicGroupBlock(
+        group: ProxyGroup,
+        isExpanded: Bool,
+        isTesting: Bool,
+        isHovered: Bool,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        VStack(spacing: 0) {
+            groupHeaderRow(
+                group: group,
+                isExpanded: isExpanded,
+                isTesting: isTesting,
+                tokens: tokens
+            )
             .padding(.horizontal, 14)
             .padding(.vertical, 7.5)
-            .background(isHovered ? Color.primary.opacity(isDark ? 0.05 : 0.035) : Color.clear)
+            .background(isHovered ? tokens.primaryText.opacity(tokens.isDark ? 0.05 : 0.035) : Color.clear)
+            .overlay {
+                PingSweepOverlay(
+                    isTesting: isTesting,
+                    isVisible: appState.isPanelVisible,
+                    tokens: tokens,
+                    cornerRadius: 0
+                )
+            }
             .onHover { over in
                 uiState.hoveredGroupTag = over ? group.tag : (uiState.hoveredGroupTag == group.tag ? nil : uiState.hoveredGroupTag)
             }
@@ -1179,7 +1673,7 @@ struct DashboardPanelView: View {
             if isExpanded {
                 VStack(spacing: 2) {
                     ForEach(group.items) { item in
-                        nodeRow(group: group, item: item)
+                        nodeRow(group: group, item: item, tokens: tokens)
                     }
                 }
                 .padding(.horizontal, 10)
@@ -1188,24 +1682,224 @@ struct DashboardPanelView: View {
         }
     }
 
-    private func nodeRow(group: ProxyGroup, item: ProxyGroupItem) -> some View {
+    private func liquidGroupCard(
+        group: ProxyGroup,
+        isExpanded: Bool,
+        isTesting: Bool,
+        isHovered: Bool,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        ThemedSurfaceCard(
+            tokens: tokens,
+            horizontalPadding: 10,
+            verticalPadding: 8,
+            isHovered: isHovered && !isExpanded
+        ) {
+            VStack(spacing: 0) {
+                groupHeaderRow(
+                    group: group,
+                    isExpanded: isExpanded,
+                    isTesting: isTesting,
+                    tokens: tokens
+                )
+
+                if isExpanded {
+                    hairline(tokens: tokens)
+                        .padding(.vertical, 6)
+
+                    VStack(spacing: 2.5) {
+                        ForEach(group.items) { item in
+                            nodeRow(group: group, item: item, tokens: tokens)
+                        }
+                    }
+                }
+            }
+        }
+        .overlay {
+            PingSweepOverlay(
+                isTesting: isTesting,
+                isVisible: appState.isPanelVisible,
+                tokens: tokens,
+                cornerRadius: tokens.cardCornerRadius
+            )
+        }
+        .onHover { over in
+            uiState.hoveredGroupTag = over ? group.tag : (uiState.hoveredGroupTag == group.tag ? nil : uiState.hoveredGroupTag)
+        }
+    }
+
+    private func hardwareGroupModule(
+        group: ProxyGroup,
+        isExpanded: Bool,
+        isTesting: Bool,
+        isHovered: Bool,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        let drawerShape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        return ThemedSurfaceCard(
+            tokens: tokens,
+            horizontalPadding: 10,
+            verticalPadding: 7.5,
+            isHovered: isHovered && !isExpanded
+        ) {
+            VStack(spacing: 0) {
+                groupHeaderRow(
+                    group: group,
+                    isExpanded: isExpanded,
+                    isTesting: isTesting,
+                    tokens: tokens
+                )
+
+                if isExpanded {
+                    VStack(spacing: 2) {
+                        ForEach(group.items) { item in
+                            nodeRow(group: group, item: item, tokens: tokens)
+                        }
+                    }
+                    .padding(5)
+                    .background(tokens.recessedWell, in: drawerShape)
+                    .overlay(drawerShape.strokeBorder(tokens.chassisBorder, lineWidth: 0.75))
+                    .padding(.top, 7)
+                }
+            }
+        }
+        .overlay {
+            PingSweepOverlay(
+                isTesting: isTesting,
+                isVisible: appState.isPanelVisible,
+                tokens: tokens,
+                cornerRadius: tokens.cardCornerRadius
+            )
+        }
+        .onHover { over in
+            uiState.hoveredGroupTag = over ? group.tag : (uiState.hoveredGroupTag == group.tag ? nil : uiState.hoveredGroupTag)
+        }
+    }
+
+    private func groupHeaderRow(
+        group: ProxyGroup,
+        isExpanded: Bool,
+        isTesting: Bool,
+        tokens: PanelThemeTokens
+    ) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                if reduceMotion {
+                    appState.toggleGroupExpanded(group.tag)
+                } else {
+                    withAnimation(.spring(response: 0.26, dampingFraction: 0.84)) {
+                        appState.toggleGroupExpanded(group.tag)
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(tokens.secondaryText)
+                        .frame(width: 10)
+
+                    Text(group.tag)
+                        .font(
+                            tokens.isHardware
+                                ? .system(size: 11.5, weight: .bold, design: .monospaced)
+                                : .system(size: 12, weight: .semibold)
+                        )
+                        .foregroundStyle(tokens.primaryText)
+                        .lineLimit(1)
+
+                    if group.isSelectedNestedGroup {
+                        Text("→ \(group.selected)")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(tokens.tertiaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text(group.selected)
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if let delay = group.selectedDelay {
+                        Text("\(delay) ms")
+                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.latencyColor(for: delay))
+                            .frame(minWidth: 40, alignment: .trailing)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .focusEffectDisabled()
+
+            // Fixed trailing PING column so rows stay razor-aligned across testable and builtin groups
+            if group.canURLTest {
+                Button {
+                    appState.urlTest(groupTag: group.tag)
+                } label: {
+                    if isTesting {
+                        ProgressView()
+                            .controlSize(.mini)
+                            .scaleEffect(0.58)
+                            .frame(width: 24, height: 14)
+                    } else {
+                        Text("PING")
+                            .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    }
+                }
+                .buttonStyle(
+                    ThemedPillButtonStyle(
+                        tokens: tokens,
+                        variant: tokens.isHardware ? .hardwareOrange : .standard,
+                        isHovered: uiState.hoveredPingGroupTag == group.tag,
+                        cornerRadius: tokens.isLiquid ? 5 : 4,
+                        horizontalPadding: 6,
+                        height: 18
+                    )
+                )
+                .frame(minWidth: 38, alignment: .trailing)
+                .focusEffectDisabled()
+                .disabled(isTesting || !appState.connectionState.isConnected)
+                .onHover { over in
+                    uiState.hoveredPingGroupTag = over ? group.tag : (uiState.hoveredPingGroupTag == group.tag ? nil : uiState.hoveredPingGroupTag)
+                }
+                .help("对该节点组执行 URLTest 延迟测速")
+            } else {
+                Color.clear
+                    .frame(width: 38, height: 18)
+            }
+        }
+    }
+
+    // MARK: - Outbound Node Row (Theme-Specific Active Indicators & Latency Meter)
+
+    private func nodeRow(group: ProxyGroup, item: ProxyGroupItem, tokens: PanelThemeTokens) -> some View {
         let isSelected = item.tag == group.selected
         let nodeKey = "\(group.tag)::\(item.tag)"
         let isHovered = group.selectable && uiState.hoveredNodeKey == nodeKey
+        let rowShape = RoundedRectangle(cornerRadius: tokens.isLiquid ? 7 : 5, style: .continuous)
 
         return Button {
             guard group.selectable else { return }
             appState.selectOutbound(groupTag: group.tag, outboundTag: item.tag)
         } label: {
             HStack(spacing: 7) {
-                Circle()
-                    .fill(isSelected ? downloadAccent : Color.clear)
-                    .overlay(Circle().stroke(isSelected ? downloadAccent : Color.primary.opacity(0.22), lineWidth: 1))
-                    .frame(width: 6.5, height: 6.5)
+                // Theme-specific active selection marker
+                nodeSelectionMarker(isSelected: isSelected, tokens: tokens)
 
                 Text(item.isNestedGroup ? "→ \(item.tag)" : item.tag)
-                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(isSelected ? primaryTextColor : secondaryTextColor)
+                    .font(
+                        tokens.isHardware
+                            ? .system(size: 11, weight: isSelected ? .semibold : .regular, design: .monospaced)
+                            : .system(size: 11.5, weight: isSelected ? .semibold : .regular)
+                    )
+                    .foregroundStyle(isSelected ? tokens.primaryText : tokens.secondaryText)
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -1214,39 +1908,28 @@ struct DashboardPanelView: View {
                 if item.isBuiltinNonProxy {
                     Text(builtinOutboundLabel(item.type))
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 44, alignment: .trailing)
+                        .foregroundStyle(tokens.tertiaryText)
+                        .frame(minWidth: 40, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: false)
                 } else if item.urlTestDelay > 0 {
-                    // Calibrated inline latency bar (faster = longer bar) + full-opacity latency readout
-                    let ratio = LatencyRating.barFraction(for: item.urlTestDelay)
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(isDark ? 0.12 : 0.08))
-                        Capsule()
-                            .fill(latencyColor(item.urlTestDelay))
-                            .frame(width: 28 * ratio)
-                    }
-                    .frame(width: 28, height: 3)
+                    nodeLatencyIndicator(delay: item.urlTestDelay, tokens: tokens)
 
                     Text("\(item.urlTestDelay) ms")
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .monospacedDigit()
-                        .foregroundStyle(latencyColor(item.urlTestDelay))
-                        .frame(width: 44, alignment: .trailing)
+                        .foregroundStyle(tokens.latencyColor(for: item.urlTestDelay))
+                        .frame(minWidth: 40, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: false)
                 } else {
                     Text("—")
                         .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .frame(width: 44, alignment: .trailing)
+                        .foregroundStyle(tokens.tertiaryText)
+                        .frame(minWidth: 40, alignment: .trailing)
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 5)
-            .background(
-                isSelected
-                    ? downloadAccent.opacity(isDark ? 0.15 : 0.10)
-                    : (isHovered ? Color.primary.opacity(isDark ? 0.06 : 0.045) : Color.clear),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-            )
+            .background(nodeRowBackground(isSelected: isSelected, isHovered: isHovered, tokens: tokens), in: rowShape)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1259,6 +1942,86 @@ struct DashboardPanelView: View {
         }
     }
 
+    @ViewBuilder
+    private func nodeSelectionMarker(isSelected: Bool, tokens: PanelThemeTokens) -> some View {
+        switch tokens.theme {
+        case .classic:
+            Circle()
+                .fill(isSelected ? tokens.downloadAccent : Color.clear)
+                .overlay(
+                    Circle().stroke(
+                        isSelected ? tokens.downloadAccent : tokens.primaryText.opacity(0.22),
+                        lineWidth: 1
+                    )
+                )
+                .frame(width: 6.5, height: 6.5)
+
+        case .liquidKinetic:
+            // Left cyan -> violet gradient active bar
+            RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                .fill(
+                    isSelected
+                        ? AnyShapeStyle(
+                            LinearGradient(
+                                colors: [tokens.downloadAccent, tokens.uploadAccent],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                        : AnyShapeStyle(tokens.primaryText.opacity(0.14))
+                )
+                .frame(width: 3, height: isSelected ? 14 : 6)
+                .shadow(color: isSelected ? tokens.downloadAccent.opacity(0.55) : .clear, radius: 2.5)
+
+        case .tactileHardware:
+            // Left Signal Orange active bar
+            RoundedRectangle(cornerRadius: 1, style: .continuous)
+                .fill(isSelected ? tokens.hardwareOrange : tokens.displayUnlitCell)
+                .frame(width: 3, height: isSelected ? 13 : 6)
+                .shadow(color: isSelected ? tokens.hardwareOrange.opacity(0.65) : .clear, radius: 2)
+        }
+    }
+
+    @ViewBuilder
+    private func nodeLatencyIndicator(delay: Int32, tokens: PanelThemeTokens) -> some View {
+        let ratio = LatencyRating.barFraction(for: delay)
+        let color = tokens.latencyColor(for: delay)
+
+        if tokens.isHardware {
+            // 5-tick mini hardware latency meter
+            let litTicks = max(1, min(5, Int((ratio * 5.0).rounded(.toNearestOrAwayFromZero))))
+            HStack(spacing: 1.5) {
+                ForEach(0..<5, id: \.self) { tick in
+                    RoundedRectangle(cornerRadius: 0.75, style: .continuous)
+                        .fill(tick < litTicks ? color : tokens.displayUnlitCell)
+                        .frame(width: 3.5, height: 5 + CGFloat(tick) * 0.9)
+                }
+            }
+            .frame(width: 24, alignment: .trailing)
+        } else {
+            ZStack(alignment: .leading) {
+                Capsule().fill(tokens.primaryText.opacity(tokens.isDark ? 0.12 : 0.08))
+                Capsule()
+                    .fill(color)
+                    .frame(width: 26 * ratio)
+            }
+            .frame(width: 26, height: 3)
+        }
+    }
+
+    private func nodeRowBackground(isSelected: Bool, isHovered: Bool, tokens: PanelThemeTokens) -> Color {
+        if isSelected {
+            if tokens.isHardware {
+                return tokens.hardwareOrange.opacity(tokens.isDark ? 0.16 : 0.11)
+            }
+            return tokens.downloadAccent.opacity(tokens.isDark ? 0.15 : 0.10)
+        }
+        if isHovered {
+            return tokens.primaryText.opacity(tokens.isDark ? 0.06 : 0.045)
+        }
+        return .clear
+    }
+
     private func builtinOutboundLabel(_ type: String) -> String {
         switch type.lowercased() {
         case "direct": return "直连"
@@ -1268,35 +2031,57 @@ struct DashboardPanelView: View {
         }
     }
 
-    private func latencyColor(_ ms: Int32) -> Color {
-        switch LatencyRating.tier(for: ms) {
-        case .good:
-            // < 250 ms: Teal-Emerald (#2DD4BF Dark / Emerald Light)
-            return downloadAccent
-        case .normal:
-            // 250 ... 500 ms: Warm Amber (#FCD34D Dark / #D97706 Light)
-            return isDark
-                ? Color(red: 252.0 / 255.0, green: 211.0 / 255.0, blue: 77.0 / 255.0)
-                : Color(red: 217.0 / 255.0, green: 119.0 / 255.0, blue: 6.0 / 255.0)
-        case .slow:
-            // > 500 ms or timeout: High-Contrast Coral-Red (#FDA4AF Dark / #DC2626 Light)
-            return isDark
-                ? Color(red: 253.0 / 255.0, green: 164.0 / 255.0, blue: 175.0 / 255.0)
-                : Color(red: 220.0 / 255.0, green: 38.0 / 255.0, blue: 38.0 / 255.0)
+    // MARK: - Footer (Classic / Floating Glass / Engraved Hardware Plate)
+
+    @ViewBuilder
+    private func footerContainer(tokens: PanelThemeTokens) -> some View {
+        switch tokens.theme {
+        case .classic:
+            VStack(spacing: 0) {
+                hairline(tokens: tokens)
+                footerActionRow(tokens: tokens)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+            }
+            .background(tokens.footerBackground)
+
+        case .liquidKinetic:
+            ThemedSurfaceCard(tokens: tokens, cornerRadius: 12, horizontalPadding: 10, verticalPadding: 7.5) {
+                footerActionRow(tokens: tokens)
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+
+        case .tactileHardware:
+            VStack(spacing: 0) {
+                Rectangle()
+                    .fill(tokens.chassisBorder)
+                    .frame(height: 0.9)
+                footerActionRow(tokens: tokens)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8.5)
+            }
+            .background(tokens.footerBackground)
         }
     }
 
-    // MARK: - Compact Footer
+    private func footerActionRow(tokens: PanelThemeTokens) -> some View {
+        let dashTitle = tokens.isHardware ? "DASH ↗" : "Dashboard ↗"
+        let envTitle: String = {
+            if uiState.copiedProxyEnv {
+                return tokens.isHardware ? "OK ✓" : "✓ 已复制"
+            }
+            return tokens.isHardware ? "ENV" : "Proxy Env"
+        }()
 
-    private var footerSection: some View {
-        HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             HStack(spacing: 5) {
                 Circle()
-                    .fill(statusDotColor)
+                    .fill(statusDotColor(tokens: tokens))
                     .frame(width: 5.5, height: 5.5)
                 Text(appState.endpointHostPortDisplay)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(secondaryTextColor)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(tokens.secondaryText)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
@@ -1307,16 +2092,19 @@ struct DashboardPanelView: View {
             Button {
                 appState.openOfficialDashboard()
             } label: {
-                Text("Dashboard ↗")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(primaryTextColor)
-                    .fixedSize(horizontal: true, vertical: false)
+                Text(dashTitle)
+                    .font(
+                        tokens.isHardware
+                            ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                            : .system(size: 10.5, weight: .medium)
+                    )
             }
             .buttonStyle(
-                PanelPillButtonStyle(
+                ThemedPillButtonStyle(
+                    tokens: tokens,
+                    variant: .standard,
                     isHovered: uiState.hoveredFooterAction == "dashboard",
-                    isDark: isDark,
-                    cornerRadius: 5,
+                    cornerRadius: tokens.isLiquid ? 6 : 5,
                     horizontalPadding: 7,
                     height: 22
                 )
@@ -1329,17 +2117,21 @@ struct DashboardPanelView: View {
 
             Button {
                 appState.copyProxyEnvToPasteboard()
+                uiState.triggerCopiedProxyEnvFeedback()
             } label: {
-                Text("Proxy Env")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(primaryTextColor)
-                    .fixedSize(horizontal: true, vertical: false)
+                Text(envTitle)
+                    .font(
+                        tokens.isHardware
+                            ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                            : .system(size: 10.5, weight: uiState.copiedProxyEnv ? .semibold : .medium)
+                    )
             }
             .buttonStyle(
-                PanelPillButtonStyle(
+                ThemedPillButtonStyle(
+                    tokens: tokens,
+                    variant: uiState.copiedProxyEnv ? .prominent : .standard,
                     isHovered: uiState.hoveredFooterAction == "proxyenv",
-                    isDark: isDark,
-                    cornerRadius: 5,
+                    cornerRadius: tokens.isLiquid ? 6 : 5,
                     horizontalPadding: 7,
                     height: 22
                 )
@@ -1354,15 +2146,15 @@ struct DashboardPanelView: View {
                 onOpenSettings()
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(primaryTextColor)
+                    .font(.system(size: 11, weight: .medium))
                     .frame(width: 14)
             }
             .buttonStyle(
-                PanelPillButtonStyle(
+                ThemedPillButtonStyle(
+                    tokens: tokens,
+                    variant: .standard,
                     isHovered: uiState.hoveredFooterAction == "settings",
-                    isDark: isDark,
-                    cornerRadius: 5,
+                    cornerRadius: tokens.isLiquid ? 6 : 5,
                     horizontalPadding: 5,
                     height: 22
                 )
@@ -1372,163 +2164,6 @@ struct DashboardPanelView: View {
                 uiState.hoveredFooterAction = over ? "settings" : (uiState.hoveredFooterAction == "settings" ? nil : uiState.hoveredFooterAction)
             }
             .help("打开设置（⌘,）")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-    }
-}
-
-// MARK: - Smooth Frameless Dual-Channel Sparkline Canvas
-
-struct DualChannelSparkline: View {
-    let samples: [SpeedSample]
-    let maxSlots: Int
-    let downloadColor: Color
-    let uploadColor: Color
-    let isDark: Bool
-
-    var body: some View {
-        Canvas { context, size in
-            let insetY: CGFloat = 4
-            let plotW = max(1, size.width)
-            let plotH = max(1, size.height - insetY * 2)
-            let bottomY = insetY + plotH
-
-            // Delicate 50% dashed midline
-            var midLine = Path()
-            midLine.move(to: CGPoint(x: 0, y: insetY + plotH * 0.5))
-            midLine.addLine(to: CGPoint(x: plotW, y: insetY + plotH * 0.5))
-            context.stroke(
-                midLine,
-                with: .color(.primary.opacity(isDark ? 0.10 : 0.075)),
-                style: StrokeStyle(lineWidth: 0.5, dash: [2.5, 3])
-            )
-
-            // Crisp bottom baseline hairline
-            var baseLine = Path()
-            baseLine.move(to: CGPoint(x: 0, y: bottomY))
-            baseLine.addLine(to: CGPoint(x: plotW, y: bottomY))
-            context.stroke(
-                baseLine,
-                with: .color(.primary.opacity(isDark ? 0.14 : 0.10)),
-                style: StrokeStyle(lineWidth: 0.5)
-            )
-
-            guard samples.count >= 2 else { return }
-
-            let rawMax = samples.reduce(0.0) { acc, item in
-                max(acc, max(item.downlinkBytesPerSecond, item.uplinkBytesPerSecond))
-            }
-            // 12% top headroom so peaks never kiss the top edge
-            let maxRate = max(1024.0, rawMax * 1.12)
-
-            // Right-aligned fixed-slot X layout so cold-start 2–5 points never stretch across full width
-            let slotCount = max(2, maxSlots)
-            let visibleSamples = samples.count > slotCount ? Array(samples.suffix(slotCount)) : samples
-            let stepX = plotW / CGFloat(slotCount - 1)
-            let startSlot = slotCount - visibleSamples.count
-
-            func points(for value: (SpeedSample) -> Double) -> [CGPoint] {
-                visibleSamples.enumerated().map { index, sample in
-                    let x = CGFloat(startSlot + index) * stepX
-                    let norm = min(1.0, max(0.0, value(sample) / maxRate))
-                    let y = bottomY - CGFloat(norm) * plotH
-                    return CGPoint(x: x, y: y)
-                }
-            }
-
-            func smoothPath(from pts: [CGPoint]) -> Path {
-                var path = Path()
-                guard let first = pts.first else { return path }
-                path.move(to: first)
-                guard pts.count >= 2 else { return path }
-                if pts.count == 2 {
-                    path.addLine(to: pts[1])
-                    return path
-                }
-
-                // Monotone cubic Hermite interpolation (Fritsch-Carlson) for smooth, zero-overshoot instrument curves.
-                let n = pts.count
-                var dx = [CGFloat](repeating: 0, count: n - 1)
-                var dy = [CGFloat](repeating: 0, count: n - 1)
-                var slopes = [CGFloat](repeating: 0, count: n - 1)
-                for i in 0..<(n - 1) {
-                    dx[i] = max(0.001, pts[i + 1].x - pts[i].x)
-                    dy[i] = pts[i + 1].y - pts[i].y
-                    slopes[i] = dy[i] / dx[i]
-                }
-
-                var tangents = [CGFloat](repeating: 0, count: n)
-                tangents[0] = slopes[0]
-                tangents[n - 1] = slopes[n - 2]
-                for i in 1..<(n - 1) {
-                    if slopes[i - 1] * slopes[i] <= 0 {
-                        tangents[i] = 0
-                    } else {
-                        tangents[i] = (slopes[i - 1] + slopes[i]) * 0.5
-                    }
-                }
-
-                // Limit tangents to preserve monotonicity & prevent vertical overshoot
-                for i in 0..<(n - 1) {
-                    if abs(slopes[i]) < 0.0001 {
-                        tangents[i] = 0
-                        tangents[i + 1] = 0
-                    } else {
-                        let a = tangents[i] / slopes[i]
-                        let b = tangents[i + 1] / slopes[i]
-                        let mag = hypot(a, b)
-                        if mag > 3.0 {
-                            let scale = 3.0 / mag
-                            tangents[i] = scale * a * slopes[i]
-                            tangents[i + 1] = scale * b * slopes[i]
-                        }
-                    }
-                }
-
-                for i in 0..<(n - 1) {
-                    let p0 = pts[i]
-                    let p1 = pts[i + 1]
-                    let h = dx[i]
-                    let c1y = min(bottomY, max(insetY, p0.y + tangents[i] * h / 3.0))
-                    let c2y = min(bottomY, max(insetY, p1.y - tangents[i + 1] * h / 3.0))
-                    let c1 = CGPoint(x: p0.x + h / 3.0, y: c1y)
-                    let c2 = CGPoint(x: p1.x - h / 3.0, y: c2y)
-                    path.addCurve(to: p1, control1: c1, control2: c2)
-                }
-                return path
-            }
-
-            let downPts = points { $0.downlinkBytesPerSecond }
-            let downLine = smoothPath(from: downPts)
-            if let firstX = downPts.first?.x, let lastX = downPts.last?.x {
-                var downFill = downLine
-                downFill.addLine(to: CGPoint(x: lastX, y: bottomY))
-                downFill.addLine(to: CGPoint(x: firstX, y: bottomY))
-                downFill.closeSubpath()
-
-                context.fill(
-                    downFill,
-                    with: .linearGradient(
-                        Gradient(colors: [downloadColor.opacity(0.24), downloadColor.opacity(0.01)]),
-                        startPoint: CGPoint(x: 0, y: insetY),
-                        endPoint: CGPoint(x: 0, y: bottomY)
-                    )
-                )
-            }
-            context.stroke(
-                downLine,
-                with: .color(downloadColor),
-                style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round)
-            )
-
-            let upPts = points { $0.uplinkBytesPerSecond }
-            let upLine = smoothPath(from: upPts)
-            context.stroke(
-                upLine,
-                with: .color(uploadColor.opacity(0.88)),
-                style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
-            )
         }
     }
 }

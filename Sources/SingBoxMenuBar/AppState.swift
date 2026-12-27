@@ -58,6 +58,7 @@ final class AppState {
     var apiBaseURLString: String
     var showMenuBarSpeed: Bool
     var appearanceMode: AppearanceMode
+    var panelTheme: PanelTheme
     var systemColorScheme: ColorScheme = .light
     var showUpdateBadge: Bool
     var groupOrder: [String]
@@ -156,6 +157,7 @@ final class AppState {
     // Callbacks for AppKit status bar & window appearance refresh
     var onStatusBarNeedsUpdate: (() -> Void)?
     var onAppearanceModeChanged: ((AppearanceMode) -> Void)?
+    var onPanelThemeChanged: ((PanelTheme) -> Void)?
 
     init(
         settings: AppSettings = AppSettings(),
@@ -179,6 +181,7 @@ final class AppState {
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
         self.appearanceMode = settings.appearanceMode
+        self.panelTheme = settings.panelTheme
         self.systemColorScheme = Self.currentSystemColorScheme()
         self.showUpdateBadge = settings.showUpdateBadge
         self.groupOrder = settings.groupOrder
@@ -1466,6 +1469,19 @@ final class AppState {
         }
     }
 
+    /// URL-tests every visible group that supports testing (skipping groups already testing),
+    /// so the UI can offer a single “测速全部” action. No-op without a toast when disconnected
+    /// or when no visible group is testable.
+    func urlTestAllGroups() {
+        guard connectionState.isConnected, client != nil else { return }
+        let targets = orderedGroups.filter { $0.canURLTest && !testingGroupTags.contains($0.tag) }
+        guard !targets.isEmpty else { return }
+        showToast("正在对全部节点组测速…")
+        for group in targets {
+            urlTest(groupTag: group.tag)
+        }
+    }
+
     func setClashMode(_ mode: String) {
         guard let activeClient = client else { return }
         let previous = currentClashMode
@@ -1636,6 +1652,13 @@ final class AppState {
         appearanceMode = mode
         settings.appearanceMode = mode
         onAppearanceModeChanged?(mode)
+    }
+
+    func updatePanelTheme(_ theme: PanelTheme) {
+        guard panelTheme != theme else { return }
+        panelTheme = theme
+        settings.panelTheme = theme
+        onPanelThemeChanged?(theme)
     }
 
     func updateShowUpdateBadge(_ enabled: Bool) {
