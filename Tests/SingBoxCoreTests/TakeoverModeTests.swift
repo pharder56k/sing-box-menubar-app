@@ -110,6 +110,11 @@ private func makeTakeoverSandbox(
     let backupsDir = rootDir.appendingPathComponent("backups", isDirectory: true)
     try fm.createDirectory(at: binDir, withIntermediateDirectories: true)
     try fm.createDirectory(at: backupsDir, withIntermediateDirectories: true)
+    // Stage 5 fix: pin owner-only perms on every sandbox dir so a parallel test
+    // process can never inherit a read-only parent and fail with NSCocoa 513.
+    for dir in [rootDir, binDir, backupsDir] {
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+    }
 
     let binaryURL = binDir.appendingPathComponent("sing-box")
     try Data(makeMockTakeoverSingBoxScript(crashWhenRunningDerivedConfig: crashOnDerivedRun).utf8).write(to: binaryURL)
