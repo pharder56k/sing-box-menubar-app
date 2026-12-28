@@ -1,0 +1,184 @@
+import Foundation
+
+public struct CloudSyncCoordinator: Sendable {
+    public init() {}
+
+    static let manifestName = "manifest.json"
+    static let appProfilePlain = "app-profile.json"
+    static let appProfileEncrypted = "app-profile.sbmbsync"
+    static let coreConfigPlain = "sing-box-config.json"
+    static let coreConfigEncrypted = "sing-box-config.sbmbsync"
+
+    static var manifestEncoder: JSONEncoder {
+        let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .prettyPrinted]; e.dateEncodingStrategy = .iso8601
+        return e
+    }
+    static var manifestDecoder: JSONDecoder {
+        let d = JSONDecoder(); d.dateDecodingStrategy = .iso8601; return d
+    }
+    static var profileEncoder: JSONEncoder {
+        let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .prettyPrinted]; return e
+    }
+
+    public func inspect(
+        backend: any CloudSyncBackend,
+        backendKind: SyncBackendKind = .disabled,
+        lastSyncedRevision: Int,
+        localAppProfileHash: String,
+        localCoreConfigHash: String
+    ) async throws -> CloudSyncInspection {
+        let checkedAt = Date()
+        guard let data = try await backend.readFile(named: Self.manifestName) else {
+            return CloudSyncInspection(backend: backendKind, remoteManifest: nil, comparison: .noRemote,
+                                       hasRemoteAppProfileUpdate: false, hasRemoteCoreConfigUpdate: false, checkedAt: checkedAt)
+        }
+        let remote: SyncManifest
+        do { remote = try Self.manifestDecoder.decode(SyncManifest.self, from: data) }
+        catch { throw CloudSyncError.invalidManifest }
+        if remote.schemaVersion > 1 { throw CloudSyncError.incompatibleVersion(remote.schemaVersion) }
+
+        let appHash = remote.appProfileSHA256 ?? ""
+        let coreHash = remote.coreConfigSHA256 ?? ""
+        let hasAppUpdate = !appHash.isEmpty && appHash != localAppProfileHash
+        let hasCoreUpdate = !coreHash.isEmpty && coreHash != localCoreConfigHash
+
+        let comparison: SyncComparisonState
+        if remote.revision == lastSyncedRevision {
+            // Same baseline revision: any hash drift means local changes (=localNewer) unless remote
+            // was advanced by another device which bumps revision; keep simple: if hashes differ from
+            // local and revision equal to lastSynced, treat as inSync when hashes match, else localNewer.
+            // However if local hashes are empty (never synced locally tracked) fall back to inSync when revision matches.
+            if appHash == localAppProfileHash && coreHash == localCoreConfigHash {
+                comparison = .inSync
+            } else if localAppProfileHash.isEmpty && localCoreConfigHash.isEmpty {
+                comparison = .inSync
+            } else {
+                comparison = .localNewer
+            }
+        } else if remote.revision > lastSyncedRevision {
+            // Remote advanced. If local also diverged from last synced hashes we cannot know baseline
+            // hashes here; caller passes current local hashes. If remote revision > last and hashes
+            // differ, it's remoteNewer (common case). Diverged is used by push conflict path.
+            comparison = .remoteNewer
+        } else {
+            comparison = .localNewer
+        }
+        return CloudSyncInspection(backend: backendKind, remoteManifest: remote, comparison: comparison,
+                                   hasRemoteAppProfileUpdate: hasAppUpdate, hasRemoteCoreConfigUpdate: hasCoreUpdate,
+                                   checkedAt: checkedAt)
+    }
+
+    // Convenience matching spec signature (without backendKind)
+    public func inspect(
+        backend: any CloudSyncBackend,
+        lastSyncedRevision: Int,
+        localAppProfileHash: String,
+        localCoreConfigHash: String
+    ) async throws -> CloudSyncInspection {
+        try await inspect(backend: backend, backendKind: .disabled, lastSyncedRevision: lastSyncedRevision,
+                          localAppProfileHash: localAppProfileHash, localCoreConfigHash: localCoreConfigHash)
+    }
+
+    public func push(
+        backend: any CloudSyncBackend,
+        deviceName: String,
+        passphrase: String?,
+        encrypt: Bool,
+        appProfile: SyncAppProfileSnapshot?,
+        coreConfigData: Data?,
+        expectedBaseRevision: Int,
+        forceOverwrite: Bool = false
+    ) async throws -> SyncManifest {
+        // Conflict check first
+        var remoteRevision = 0
+        if let data = try await backend.readFile(named: Self.manifestName) {
+            do {
+                let remote = try Self.manifestDecoder.decode(SyncManifest.self, from: data)
+                if remote.schemaVersion > 1 { throw CloudSyncError.incompatibleVersion(remote.schemaVersion) }
+                remoteRevision = remote.revision
+                if !forceOverwrite && remote.revision > expectedBaseRevision {
+                    throw CloudSyncError.conflictDetected(remoteDevice: remote.deviceName,
+                                                           remoteUpdatedAt: remote.updatedAt,
+                                                           remoteRevision: remote.revision)
+                }
+            } catch let e as CloudSyncError { throw e }
+            catch { throw CloudSyncError.invalidManifest }
+        }
+        if encrypt {
+            guard let pass = passphrase, !pass.isEmpty else { throw CloudSyncError.missingPassphrase }
+        }
+
+        var appFile: String?; var appHash: String?
+        var coreFile: String?; var coreHash: String?
+
+        // Write data files BEFORE manifest (atomic commit point)
+        if let appProfile {
+            let plain = try Self.profileEncoder.encode(appProfile)
+            appHash = SyncCrypto.sha256Hex(plain)
+            if encrypt {
+                appFile = Self.appProfileEncrypted
+                try await backend.writeFile(named: appFile!, data: try SyncCrypto.encrypt(plain, passphrase: passphrase ?? ""))
+                try await backend.deleteFile(named: Self.appProfilePlain)
+            } else {
+                appFile = Self.appProfilePlain
+                try await backend.writeFile(named: appFile!, data: plain)
+                try await backend.deleteFile(named: Self.appProfileEncrypted)
+            }
+        }
+        if let coreConfigData {
+            // Validate JSON object
+            guard let obj = try? JSONSerialization.jsonObject(with: coreConfigData), obj is NSDictionary else {
+                throw CloudSyncError.invalidData("核心配置不是合法的 JSON 对象")
+            }
+            coreHash = SyncCrypto.sha256Hex(coreConfigData)
+            if encrypt {
+                coreFile = Self.coreConfigEncrypted
+                try await backend.writeFile(named: coreFile!, data: try SyncCrypto.encrypt(coreConfigData, passphrase: passphrase ?? ""))
+                try await backend.deleteFile(named: Self.coreConfigPlain)
+            } else {
+                coreFile = Self.coreConfigPlain
+                try await backend.writeFile(named: coreFile!, data: coreConfigData)
+                try await backend.deleteFile(named: Self.coreConfigEncrypted)
+            }
+        }
+
+        let newRevision = max(remoteRevision, expectedBaseRevision) + 1
+        let manifest = SyncManifest(revision: newRevision, updatedAt: Date(), deviceName: deviceName,
+                                    encrypted: encrypt, appProfileFile: appFile, appProfileSHA256: appHash,
+                                    coreConfigFile: coreFile, coreConfigSHA256: coreHash)
+        let mdata = try Self.manifestEncoder.encode(manifest)
+        try await backend.writeFile(named: Self.manifestName, data: mdata)
+        return manifest
+    }
+
+    public func pullAppProfile(backend: any CloudSyncBackend, manifest: SyncManifest, passphrase: String?) async throws -> SyncAppProfileSnapshot {
+        guard let file = manifest.appProfileFile else { throw CloudSyncError.remoteFileMissing(Self.appProfilePlain) }
+        guard let data = try await backend.readFile(named: file) else { throw CloudSyncError.remoteFileMissing(file) }
+        let plain: Data
+        if manifest.encrypted {
+            guard let pass = passphrase, !pass.isEmpty else { throw CloudSyncError.missingPassphrase }
+            plain = try SyncCrypto.decrypt(data, passphrase: pass)
+        } else { plain = data }
+        if let expected = manifest.appProfileSHA256, !expected.isEmpty {
+            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: "App 配置") }
+        }
+        return try JSONDecoder().decode(SyncAppProfileSnapshot.self, from: plain)
+    }
+
+    public func pullCoreConfig(backend: any CloudSyncBackend, manifest: SyncManifest, passphrase: String?) async throws -> Data {
+        guard let file = manifest.coreConfigFile else { throw CloudSyncError.remoteFileMissing(Self.coreConfigPlain) }
+        guard let data = try await backend.readFile(named: file) else { throw CloudSyncError.remoteFileMissing(file) }
+        let plain: Data
+        if manifest.encrypted {
+            guard let pass = passphrase, !pass.isEmpty else { throw CloudSyncError.missingPassphrase }
+            plain = try SyncCrypto.decrypt(data, passphrase: pass)
+        } else { plain = data }
+        if let expected = manifest.coreConfigSHA256, !expected.isEmpty {
+            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: "核心配置") }
+        }
+        guard let obj = try? JSONSerialization.jsonObject(with: plain), obj is NSDictionary else {
+            throw CloudSyncError.invalidData("核心配置不是合法的 JSON 对象")
+        }
+        return plain
+    }
+}
