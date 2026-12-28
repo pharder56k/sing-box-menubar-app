@@ -9,6 +9,13 @@ public struct CloudSyncCoordinator: Sendable {
     static let coreConfigPlain = "sing-box-config.json"
     static let coreConfigEncrypted = "sing-box-config.sbmbsync"
 
+    static func versionedPayloadName(base: String, revision: Int) -> String {
+        let suffix = String(UUID().uuidString.prefix(8)).lowercased()
+        let ext = (base as NSString).pathExtension
+        let stem = (base as NSString).deletingPathExtension
+        return ext.isEmpty ? "\(stem)-r\(revision)-\(suffix)" : "\(stem)-r\(revision)-\(suffix).\(ext)"
+    }
+
     static var manifestEncoder: JSONEncoder {
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .prettyPrinted]; e.dateEncodingStrategy = .iso8601
         return e
@@ -131,6 +138,32 @@ public struct CloudSyncCoordinator: Sendable {
                           localAppProfileHash: localAppProfileHash, localCoreConfigHash: localCoreConfigHash)
     }
 
+    public static func sanitizeCoreConfigForSync(_ rawConfigData: Data) throws -> Data {
+        let value: Any
+        do {
+            value = try JSONSerialization.jsonObject(with: rawConfigData)
+        } catch {
+            throw CloudSyncError.invalidData(L10n.t("sync_error.core_config_invalid_json"))
+        }
+        guard var root = value as? [String: Any] else {
+            throw CloudSyncError.invalidData(L10n.t("sync_error.core_config_invalid_json"))
+        }
+        if let services = root["services"] as? [Any] {
+            let shared = services.filter { item in
+                guard let dict = item as? [String: Any] else { return true }
+                return (dict["type"] as? String) != "api"
+            }
+            if shared.isEmpty { root.removeValue(forKey: "services") }
+            else { root["services"] = shared }
+        }
+        if var experimental = root["experimental"] as? [String: Any] {
+            experimental.removeValue(forKey: "clash_api")
+            if experimental.isEmpty { root.removeValue(forKey: "experimental") }
+            else { root["experimental"] = experimental }
+        }
+        return try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
     public func push(
         backend: any CloudSyncBackend,
         deviceName: String,
@@ -142,6 +175,9 @@ public struct CloudSyncCoordinator: Sendable {
         forceOverwrite: Bool = false,
         preserveExistingRemoteCoreConfig: Bool = false
     ) async throws -> SyncManifest {
+        if coreConfigData != nil && !encrypt {
+            throw CloudSyncError.encryptionRequiredForCoreConfig
+        }
         // Conflict check first
         var remoteRevision = 0
         var existingRemoteManifest: SyncManifest?
@@ -166,36 +202,33 @@ public struct CloudSyncCoordinator: Sendable {
         var appFile: String?; var appHash: String?
         var coreFile: String?; var coreHash: String?; var coreNormalizedHash: String?
 
-        // Write data files BEFORE manifest (atomic commit point)
+        // Write immutable payload files BEFORE manifest (atomic commit point).
+        // Old payloads are cleaned only after the new manifest is committed.
+        var obsoletePayloads: [String] = []
+        if let existing = existingRemoteManifest {
+            obsoletePayloads += [existing.appProfileFile, existing.coreConfigFile].compactMap { $0 }
+        }
         if let appProfile {
             let plain = try Self.profileEncoder.encode(appProfile)
             appHash = SyncCrypto.sha256Hex(plain)
             if encrypt {
-                appFile = Self.appProfileEncrypted
+                appFile = Self.versionedPayloadName(base: Self.appProfileEncrypted, revision: max(remoteRevision, expectedBaseRevision) + 1)
                 try await backend.writeFile(named: appFile!, data: try SyncCrypto.encrypt(plain, passphrase: passphrase ?? ""))
-                try await backend.deleteFile(named: Self.appProfilePlain)
             } else {
-                appFile = Self.appProfilePlain
+                appFile = Self.versionedPayloadName(base: Self.appProfilePlain, revision: max(remoteRevision, expectedBaseRevision) + 1)
                 try await backend.writeFile(named: appFile!, data: plain)
-                try await backend.deleteFile(named: Self.appProfileEncrypted)
             }
         }
         if let coreConfigData {
+            let sanitizedCoreConfigData = try Self.sanitizeCoreConfigForSync(coreConfigData)
             // Validate JSON object
-            guard let obj = try? JSONSerialization.jsonObject(with: coreConfigData), obj is NSDictionary else {
+            guard let obj = try? JSONSerialization.jsonObject(with: sanitizedCoreConfigData), obj is NSDictionary else {
                 throw CloudSyncError.invalidData(L10n.t("sync_error.core_config_invalid_json"))
             }
-            coreHash = SyncCrypto.sha256Hex(coreConfigData)
-            coreNormalizedHash = Self.normalizedCoreConfigHash(from: coreConfigData)
-            if encrypt {
-                coreFile = Self.coreConfigEncrypted
-                try await backend.writeFile(named: coreFile!, data: try SyncCrypto.encrypt(coreConfigData, passphrase: passphrase ?? ""))
-                try await backend.deleteFile(named: Self.coreConfigPlain)
-            } else {
-                coreFile = Self.coreConfigPlain
-                try await backend.writeFile(named: coreFile!, data: coreConfigData)
-                try await backend.deleteFile(named: Self.coreConfigEncrypted)
-            }
+            coreHash = SyncCrypto.sha256Hex(sanitizedCoreConfigData)
+            coreNormalizedHash = Self.normalizedCoreConfigHash(from: sanitizedCoreConfigData)
+            coreFile = Self.versionedPayloadName(base: Self.coreConfigEncrypted, revision: max(remoteRevision, expectedBaseRevision) + 1)
+            try await backend.writeFile(named: coreFile!, data: try SyncCrypto.encrypt(sanitizedCoreConfigData, passphrase: passphrase ?? ""))
         } else if preserveExistingRemoteCoreConfig,
                   let existingRemote = existingRemoteManifest,
                   existingRemote.encrypted == encrypt {
@@ -210,7 +243,16 @@ public struct CloudSyncCoordinator: Sendable {
                                     coreConfigFile: coreFile, coreConfigSHA256: coreHash,
                                     coreConfigNormalizedSHA256: coreNormalizedHash)
         let mdata = try Self.manifestEncoder.encode(manifest)
-        try await backend.writeFile(named: Self.manifestName, data: mdata)
+        try await backend.commitManifest(data: mdata, expectedRevision: existingRemoteManifest?.revision)
+        for oldFile in Set(obsoletePayloads).subtracting([appFile, coreFile].compactMap { $0 }) {
+            try? await backend.deleteFile(named: oldFile)
+        }
+        // Remove pre-versioned legacy names only after a successful manifest commit.
+        for legacy in [Self.appProfilePlain, Self.appProfileEncrypted, Self.coreConfigPlain, Self.coreConfigEncrypted] {
+            if legacy != appFile && legacy != coreFile && legacy != existingRemoteManifest?.appProfileFile && legacy != existingRemoteManifest?.coreConfigFile {
+                try? await backend.deleteFile(named: legacy)
+            }
+        }
         return manifest
     }
 

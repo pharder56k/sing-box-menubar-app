@@ -93,11 +93,12 @@ public extension HelperManaging {
         return try unwrapStatus(from: response)
     }
 
-    func installAppUpdate(stagedAppPath: String, expectedVersion: String) async throws -> HelperResponse {
+    func installAppUpdate(stagedAppPath: String? = nil, stagedDMGPath: String? = nil, expectedVersion: String) async throws -> HelperResponse {
         let response = try await send(
             HelperRequest(
                 command: .installAppUpdate,
                 stagedAppPath: stagedAppPath,
+                stagedDMGPath: stagedDMGPath,
                 expectedVersion: expectedVersion
             ),
             timeout: 120

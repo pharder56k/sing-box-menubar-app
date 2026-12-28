@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public protocol CloudSyncBackend: Sendable {
@@ -5,6 +6,18 @@ public protocol CloudSyncBackend: Sendable {
     func readFile(named name: String) async throws -> Data?
     func writeFile(named name: String, data: Data) async throws
     func deleteFile(named name: String) async throws
+    func commitManifest(data: Data, expectedRevision: Int?) async throws
+}
+
+public extension CloudSyncBackend {
+    func commitManifest(data: Data, expectedRevision: Int?) async throws {
+        let currentData = try await readFile(named: CloudSyncCoordinator.manifestName)
+        let current: SyncManifest? = try currentData.map { try CloudSyncCoordinator.manifestDecoder.decode(SyncManifest.self, from: $0) }
+        guard current?.revision == expectedRevision else {
+            throw CloudSyncError.conflictDetected(remoteDevice: current?.deviceName ?? "unknown", remoteUpdatedAt: current?.updatedAt ?? Date(), remoteRevision: current?.revision ?? 0)
+        }
+        try await writeFile(named: CloudSyncCoordinator.manifestName, data: data)
+    }
 }
 
 enum SyncFilenameValidator {
@@ -87,6 +100,33 @@ public struct ICloudDriveSyncBackend: CloudSyncBackend {
         let fm = FileManager.default
         guard fm.fileExists(atPath: url.path) else { return }
         try fm.removeItem(at: url)
+    }
+
+    public func commitManifest(data: Data, expectedRevision: Int?) async throws {
+        let dir = expandedURL
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let lockURL = dir.appendingPathComponent(".manifest.lock")
+        var lockFD: Int32 = -1
+        for _ in 0..<20 {
+            lockFD = Darwin.open(lockURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            if lockFD >= 0 { break }
+            if errno == EEXIST,
+               let attrs = try? FileManager.default.attributesOfItem(atPath: lockURL.path),
+               let modified = attrs[.modificationDate] as? Date,
+               Date().timeIntervalSince(modified) > 30 {
+                try? FileManager.default.removeItem(at: lockURL)
+                continue
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard lockFD >= 0 else { throw CloudSyncError.conflictDetected(remoteDevice: "iCloud Drive", remoteUpdatedAt: Date(), remoteRevision: expectedRevision ?? 0) }
+        defer { _ = Darwin.close(lockFD); try? FileManager.default.removeItem(at: lockURL) }
+        let currentData = try await readFile(named: CloudSyncCoordinator.manifestName)
+        let current: SyncManifest? = try currentData.map { try CloudSyncCoordinator.manifestDecoder.decode(SyncManifest.self, from: $0) }
+        guard current?.revision == expectedRevision else {
+            throw CloudSyncError.conflictDetected(remoteDevice: current?.deviceName ?? "unknown", remoteUpdatedAt: current?.updatedAt ?? Date(), remoteRevision: current?.revision ?? 0)
+        }
+        try await writeFile(named: CloudSyncCoordinator.manifestName, data: data)
     }
 }
 
@@ -184,6 +224,33 @@ public struct WebDAVSyncBackend: CloudSyncBackend {
         if resp.statusCode == 404 { return nil }
         guard (200...299).contains(resp.statusCode) else { throw CloudSyncError.httpStatus(resp.statusCode) }
         return data
+    }
+
+    public func commitManifest(data: Data, expectedRevision: Int?) async throws {
+        let manifestURL = try url(for: CloudSyncCoordinator.manifestName)
+        let get = makeRequest(url: manifestURL, method: "GET")
+        let (currentData, currentResponse) = try await send(get)
+        try checkAuth(currentResponse.statusCode)
+        let currentManifest: SyncManifest?
+        if currentResponse.statusCode == 404 { currentManifest = nil }
+        else if (200...299).contains(currentResponse.statusCode) {
+            currentManifest = try CloudSyncCoordinator.manifestDecoder.decode(SyncManifest.self, from: currentData)
+        } else { throw CloudSyncError.httpStatus(currentResponse.statusCode) }
+        guard currentManifest?.revision == expectedRevision else {
+            throw CloudSyncError.conflictDetected(remoteDevice: currentManifest?.deviceName ?? "unknown", remoteUpdatedAt: currentManifest?.updatedAt ?? Date(), remoteRevision: currentManifest?.revision ?? 0)
+        }
+        var put = makeRequest(url: manifestURL, method: "PUT")
+        put.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        put.httpBody = data
+        if let etag = currentResponse.value(forHTTPHeaderField: "ETag") { put.setValue(etag, forHTTPHeaderField: "If-Match") }
+        else if currentManifest == nil { put.setValue("*", forHTTPHeaderField: "If-None-Match") }
+        else { put.setValue("\"sbmb-rev-\(currentManifest!.revision)\"", forHTTPHeaderField: "If-Match") }
+        let (_, response) = try await send(put)
+        try checkAuth(response.statusCode)
+        if response.statusCode == 412 {
+            throw CloudSyncError.conflictDetected(remoteDevice: currentManifest?.deviceName ?? "unknown", remoteUpdatedAt: currentManifest?.updatedAt ?? Date(), remoteRevision: currentManifest?.revision ?? 0)
+        }
+        guard (200...299).contains(response.statusCode) else { throw CloudSyncError.httpStatus(response.statusCode) }
     }
 
     public func writeFile(named name: String, data: Data) async throws {

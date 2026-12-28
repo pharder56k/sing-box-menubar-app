@@ -733,6 +733,7 @@
 "sync_error.auth_failed" = "WebDAV 账号或密码错误，认证失败";
 "sync_error.conflict_detected" = "检测到冲突：另一台设备「%@」已同步更新（修订 %ld，时间 %@），已阻止覆盖。请先检查更新后再同步。";
 "sync_error.core_config_invalid_json" = "核心配置不是合法的 JSON 对象";
+"sync_error.encryption_required_for_core_config" = "同步 sing-box 核心配置前必须启用加密";
 "sync_error.decryption_failed" = "解密失败：口令可能不正确，或同步文件已损坏";
 "sync_error.dir_not_writable" = "同步目录不可写：%@";
 "sync_error.field_app_profile" = "App 配置";

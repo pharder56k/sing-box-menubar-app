@@ -733,6 +733,7 @@
 "sync_error.auth_failed" = "WebDAV authentication failed; check username and password";
 "sync_error.conflict_detected" = "Conflict detected: \"%@\" pushed Rev #%ld at %@. Overwrite blocked; inspect updates first.";
 "sync_error.core_config_invalid_json" = "Core config is not a valid JSON object";
+"sync_error.encryption_required_for_core_config" = "Encryption must be enabled before syncing sing-box core config";
 "sync_error.decryption_failed" = "Decryption failed: wrong passphrase or corrupted sync file";
 "sync_error.dir_not_writable" = "Sync directory is not writable: %@";
 "sync_error.field_app_profile" = "app preferences";

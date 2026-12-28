@@ -268,6 +268,49 @@ struct AppUpdateTests {
         }
     }
 
+    @Test("Official digest verifier accepts matching DMG and rejects tampering; path validator requires a regular DMG")
+    func officialDMGChecks() throws {
+        let bytes = Data("trusted release image".utf8)
+        let digest = SyncCrypto.sha256Hex(bytes)
+        #expect(HelperDaemonEngine.verifyOfficialDMGDigest(data: bytes, officialDigest: digest))
+        #expect(!HelperDaemonEngine.verifyOfficialDMGDigest(data: Data("modified".utf8), officialDigest: digest))
+        #expect(!HelperDaemonEngine.verifyOfficialDMGDigest(data: bytes, officialDigest: String(repeating: "0", count: 64)))
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("sb-dmg-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let updates = home.appendingPathComponent("Library/Application Support/SingBoxMenuBar/Updates", isDirectory: true)
+        try FileManager.default.createDirectory(at: updates, withIntermediateDirectories: true)
+        let dmg = updates.appendingPathComponent("release.dmg")
+        try bytes.write(to: dmg)
+        #expect(try HelperDaemonEngine.validateStagedDMGLocation(path: dmg.path, homeDirectory: home.path) == dmg)
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedDMGLocation(path: updates.appendingPathComponent("nested/release.dmg").path, homeDirectory: home.path)
+        }
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedDMGLocation(path: updates.appendingPathComponent("missing.dmg").path, homeDirectory: home.path)
+        }
+        let symlink = updates.appendingPathComponent("link.dmg")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: dmg)
+        #expect(throws: StagedAppPathError.self) {
+            _ = try HelperDaemonEngine.validateStagedDMGLocation(path: symlink.path, homeDirectory: home.path)
+        }
+    }
+
+    @Test("Interrupted app swap restores an old bundle when current path is missing")
+    func interruptedSwapRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-swap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        let backups = root.appendingPathComponent("app-backups", isDirectory: true)
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        let old = try makeAppBundle(in: apps, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8", name: ".SingBoxMenuBar.app.old.test")
+        let current = apps.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let state = ["currentAppPath": current.path, "oldAppPath": old.path, "backupAppPath": backups.appendingPathComponent("SingBoxMenuBar-previous.app").path]
+        try JSONSerialization.data(withJSONObject: state).write(to: backups.appendingPathComponent("app-swap-state.json"))
+        HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: apps, backupDir: backups)
+        #expect(FileManager.default.fileExists(atPath: current.appendingPathComponent("Contents/Info.plist").path))
+        #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("app-swap-state.json").path))
+    }
+
     // MARK: - Repeated / second self-update regression (0.4.1 -> 0.4.2 -> 0.4.3)
 
     /// Regression: Foundation's `Bundle(path:)` caches `Info.plist` by path for the life of
@@ -388,9 +431,9 @@ struct AppUpdateTests {
 
     // MARK: - Helper version gating (outdated-daemon upgrade)
 
-    @Test("Helper version: 0.4.4/0.5.1/0.6.7 daemon needs upgrade to bundled 0.6.8; current/newer do not")
+    @Test("Helper version: 0.4.4/0.5.1/0.6.8 daemon needs upgrade to bundled 0.6.9; current/newer do not")
     func helperVersionNeedsUpgrade() {
-        #expect(HelperConstants.helperVersion == "0.6.8")
+        #expect(HelperConstants.helperVersion == "0.6.9")
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.0"))
@@ -408,8 +451,10 @@ struct AppUpdateTests {
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.5.1"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.7"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.7"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.8"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.8"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.8"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.8"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.9"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.9"))
         #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.7.0"))
         // Uninstalled daemon is not an "upgrade" candidate.
         #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: nil))
@@ -418,11 +463,21 @@ struct AppUpdateTests {
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: ""))
     }
 
+    @Test("Versioned payload names never collide across concurrent revisions")
+    func versionedPayloadNames() {
+        let first = CloudSyncCoordinator.versionedPayloadName(base: "sing-box-config.sbmbsync", revision: 4)
+        let second = CloudSyncCoordinator.versionedPayloadName(base: "sing-box-config.sbmbsync", revision: 4)
+        #expect(first != second)
+        #expect(first.contains("-r4-"))
+        #expect(first.hasSuffix(".sbmbsync"))
+    }
+
     @Test("Helper protocol: install-app-update request validates and round-trips")
     func helperProtocolInstallAppUpdate() throws {
         let request = HelperRequest(
             command: .installAppUpdate,
             stagedAppPath: "/Users/test/Library/Application Support/SingBoxMenuBar/Updates/Staged/SingBoxMenuBar.app",
+            stagedDMGPath: "/Users/test/Library/Application Support/SingBoxMenuBar/Updates/release.dmg",
             expectedVersion: "0.5.0"
         )
         #expect(request.validate() == .success(.installAppUpdate))
@@ -435,6 +490,7 @@ struct AppUpdateTests {
         let data = try HelperWireCodec.encodeLine(request)
         let decoded = try HelperWireCodec.decodeLine(HelperRequest.self, from: data)
         #expect(decoded.stagedAppPath == request.stagedAppPath)
+        #expect(decoded.stagedDMGPath == request.stagedDMGPath)
         #expect(decoded.expectedVersion == "0.5.0")
 
         // Response carries the optional resume/restart flags and stays Codable-compatible

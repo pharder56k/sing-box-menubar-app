@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -41,6 +42,46 @@ public struct HelperDaemonConfig: Sendable {
         self.healthGraceSeconds = max(0.05, healthGraceSeconds)
         self.stopTimeoutSeconds = max(0.5, stopTimeoutSeconds)
         self.syncStagingDir = syncStagingDir
+    }
+}
+
+public protocol AppReleaseDigestFetching: Sendable {
+    func officialDigest(version: String) async throws -> String
+}
+
+public struct GitHubAppReleaseDigestFetcher: AppReleaseDigestFetching {
+    public init() {}
+
+    public func officialDigest(version: String) async throws -> String {
+        guard HelperRequest.isValidVersionTag(version) else { throw CloudSyncError.invalidData("invalid version") }
+        let endpoint = URL(string: "https://api.github.com/repos/pharder56k/sing-box-menubar-app/releases/tags/v\(version)")!
+        var request = URLRequest(url: endpoint)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("sing-box-menubar-helper/\(HelperConstants.helperVersion)", forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              object["tag_name"] as? String == "v\(version)",
+              object["draft"] as? Bool != true, object["prerelease"] as? Bool != true,
+              let assets = object["assets"] as? [[String: Any]] else { throw CloudSyncError.invalidManifest }
+        let expectedName = "SingBoxMenuBar-\(version).dmg"
+        guard let asset = assets.first(where: { ($0["name"] as? String) == expectedName }) else {
+            throw CloudSyncError.invalidManifest
+        }
+        let apiDigest = (asset["digest"] as? String).map { $0.lowercased().replacingOccurrences(of: "sha256:", with: "") }
+        let checksumURL = URL(string: "https://github.com/pharder56k/sing-box-menubar-app/releases/download/v\(version)/\(expectedName).sha256")!
+        var checksumRequest = URLRequest(url: checksumURL)
+        checksumRequest.setValue("sing-box-menubar-helper/\(HelperConstants.helperVersion)", forHTTPHeaderField: "User-Agent")
+        let (checksumData, checksumResponse) = try await URLSession.shared.data(for: checksumRequest)
+        let checksumDigest: String? = {
+            guard let response = checksumResponse as? HTTPURLResponse,
+                  (200...299).contains(response.statusCode), let text = String(data: checksumData, encoding: .utf8) else { return nil }
+            return text.split(whereSeparator: \.isWhitespace).first.map(String.init)?.lowercased()
+        }()
+        if let apiDigest, let checksumDigest, apiDigest != checksumDigest { throw CloudSyncError.hashMismatch(field: expectedName) }
+        guard let digest = apiDigest ?? checksumDigest, digest.count == 64,
+              digest.allSatisfy({ $0.isHexDigit }) else { throw CloudSyncError.invalidManifest }
+        return digest
     }
 }
 
@@ -177,6 +218,7 @@ public actor HelperDaemonEngine {
     private let processDetector: any ExternalProcessDetecting
     private let systemProxyManager: any SystemProxyManaging
     private let tunDNSManager: any TunDNSManaging
+    private let appReleaseDigestFetcher: any AppReleaseDigestFetching
 
     private var managedProcess: Process?
     private var takeoverMode: TakeoverMode
@@ -192,14 +234,18 @@ public actor HelperDaemonEngine {
         config: HelperDaemonConfig,
         releaseFetcher: any CoreReleaseFetching = GitHubCoreReleaseFetcher(),
         processDetector: any ExternalProcessDetecting = SystemSingBoxProcessDetector(),
-        systemProxyManager: any SystemProxyManaging = NetworkSetupSystemProxyManager(),
-        tunDNSManager: (any TunDNSManaging)? = nil
+        systemProxyManager: (any SystemProxyManaging)? = nil,
+        tunDNSManager: (any TunDNSManaging)? = nil,
+        appReleaseDigestFetcher: any AppReleaseDigestFetching = GitHubAppReleaseDigestFetcher()
     ) {
         self.config = config
         self.releaseFetcher = releaseFetcher
         self.processDetector = processDetector
-        self.systemProxyManager = systemProxyManager
+        self.systemProxyManager = systemProxyManager ?? NetworkSetupSystemProxyManager(coreDir: config.coreDir)
+        self.appReleaseDigestFetcher = appReleaseDigestFetcher
         self.takeoverMode = TakeoverConfigDeriver.loadState(in: config.coreDir).takeoverMode
+        try? self.systemProxyManager.recoverIfNeeded()
+        Self.recoverInterruptedAppSwapIfNeeded()
         if let tunDNSManager {
             self.tunDNSManager = tunDNSManager
         } else {
@@ -214,12 +260,12 @@ public actor HelperDaemonEngine {
         // TUN start will re-adopt from the then-current values.
         if self.takeoverMode == .systemProxy, self.tunDNSManager.hasBackup() {
             let restored = self.tunDNSManager.restore()
-            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.count) interface(s) from leftover backup\n", stderr)
+            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.restoredServices.count) interface(s), \(restored.failedServices.count) pending\n", stderr)
         } else if self.tunDNSManager.hasBackup() {
             // TUN mode but no core running at engine birth: same reasoning —
             // restore leaked DNS before anything else. Best-effort, logged.
             let restored = self.tunDNSManager.restore()
-            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.count) interface(s) from leftover backup (core stopped)\n", stderr)
+            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.restoredServices.count) interface(s), \(restored.failedServices.count) pending (core stopped)\n", stderr)
         }
     }
 
@@ -245,9 +291,9 @@ public actor HelperDaemonEngine {
     /// - Returns: a `steps` token to append, or nil.
     private func restoreTunDNSIfAdopted() -> String? {
         guard tunDNSAdopted || tunDNSManager.hasBackup() else { return nil }
-        let restored = tunDNSManager.restore()
-        tunDNSAdopted = false
-        return restored.isEmpty ? nil : "tun_dns_restored:\(restored.joined(separator: ","))"
+        let result = tunDNSManager.restore()
+        tunDNSAdopted = !result.isComplete || tunDNSManager.hasBackup()
+        return result.restoredServices.isEmpty ? nil : "tun_dns_restored:\(result.restoredServices.joined(separator: ","))"
     }
 
     // MARK: - RPC Dispatcher
@@ -297,6 +343,7 @@ public actor HelperDaemonEngine {
             case .installAppUpdate:
                 return await installAppUpdate(
                     stagedAppPath: request.stagedAppPath,
+                    stagedDMGPath: request.stagedDMGPath,
                     expectedVersion: request.expectedVersion
                 )
             case .exportConfig:
@@ -1519,6 +1566,8 @@ public actor HelperDaemonEngine {
                     }
                     candidateRoot["services"] = candidateNonAPIServices + localAPIServices
                     steps.append("preserved_local_api_service")
+                } else if candidateRoot["services"] == nil {
+                    candidateRoot["services"] = existingServices
                 }
             }
 
@@ -2129,13 +2178,15 @@ public actor HelperDaemonEngine {
 
     // MARK: - App Self-Update (install-app-update)
 
-    public func installAppUpdate(stagedAppPath: String?, expectedVersion: String?) async -> HelperResponse {
+    public func installAppUpdate(stagedAppPath: String?, stagedDMGPath: String? = nil, expectedVersion: String?) async -> HelperResponse {
         let fm = FileManager.default
         var steps: [String] = []
 
-        let trimmedPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedAppPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedDMGPath = (stagedDMGPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedVersion = (expectedVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedPath.isEmpty, !trimmedVersion.isEmpty else {
+        guard !trimmedAppPath.isEmpty || !trimmedDMGPath.isEmpty, !trimmedVersion.isEmpty,
+              HelperRequest.isValidVersionTag(trimmedVersion) else {
             return .failure(
                 code: .invalidArgument,
                 message: L10n.t("helper_daemon.install_app_missing_args"),
@@ -2143,45 +2194,75 @@ public actor HelperDaemonEngine {
             )
         }
 
-        // 1. Resolve the allowed UID's home directory and validate the staged app location strictly.
-        let homeDir = Self.homeDirectory(forUID: config.allowedUID)
-        let stagedAppURL: URL
-        do {
-            stagedAppURL = try Self.validateStagedAppLocation(stagedAppPath: trimmedPath, homeDirectory: homeDir)
-        } catch {
-            return .failure(
-                code: .stagedAppRejected,
-                message: error.localizedDescription,
-                status: currentStatus()
-            )
-        }
-
-        // 2. Validate bundle identity + version equality + strictly-newer-than-installed (pure, testable).
         let currentAppURL = URL(fileURLWithPath: "/Applications/SingBoxMenuBar.app", isDirectory: true)
+        let rootStagingDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-staging/\(UUID().uuidString)", isDirectory: true)
+        let stagedAppURL = URL(fileURLWithPath: "/Applications/.SingBoxMenuBar.app.staging", isDirectory: true)
         do {
-            _ = try Self.validateStagedAppBundle(
-                stagedAppURL: stagedAppURL,
-                expectedVersion: trimmedVersion,
-                currentAppURL: currentAppURL
-            )
+            guard !trimmedDMGPath.isEmpty else { throw StagedAppPathError.unsafePath("official DMG path required") }
+            let userHome = Self.homeDirectory(forUID: config.allowedUID)
+            let dmgURL = try Self.validateStagedDMGLocation(path: trimmedDMGPath, homeDirectory: userHome)
+            let inputFD = Darwin.open(dmgURL.path, O_RDONLY | O_NOFOLLOW)
+            guard inputFD >= 0 else { throw StagedAppPathError.unsafePath(trimmedDMGPath) }
+            defer { _ = Darwin.close(inputFD) }
+            var sourceStat = stat()
+            guard Darwin.fstat(inputFD, &sourceStat) == 0, (sourceStat.st_mode & S_IFMT) == S_IFREG,
+                  sourceStat.st_size > 0, sourceStat.st_size <= 2_000_000_000 else { throw StagedAppPathError.unsafePath(trimmedDMGPath) }
+            try fm.createDirectory(at: rootStagingDir, withIntermediateDirectories: true)
+            _ = Darwin.chown(rootStagingDir.path, 0, 0)
+            _ = Darwin.chmod(rootStagingDir.path, 0o700)
+            let rootDMGURL = rootStagingDir.appendingPathComponent("release.dmg")
+            let outputFD = Darwin.open(rootDMGURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+            guard outputFD >= 0 else { throw StagedAppPathError.unsafePath(rootDMGURL.path) }
+            defer { _ = Darwin.close(outputFD) }
+            if geteuid() == 0, Darwin.fchown(outputFD, 0, 0) != 0 { throw StagedAppPathError.unsafePath("cannot set root ownership") }
+            var buffer = [UInt8](repeating: 0, count: 1024 * 1024)
+            var copied: Int64 = 0
+            while true {
+                let bytesRead = buffer.withUnsafeMutableBytes { raw in
+                    Darwin.read(inputFD, raw.baseAddress!, raw.count)
+                }
+                if bytesRead == 0 { break }
+                if bytesRead < 0 { if errno == EINTR { continue }; throw StagedAppPathError.unsafePath("DMG read failed") }
+                copied += Int64(bytesRead)
+                guard copied <= 2_000_000_000 else { throw StagedAppPathError.unsafePath("DMG exceeds size limit") }
+                var offset = 0
+                while offset < bytesRead {
+                    let written = buffer.withUnsafeBytes { raw in
+                        Darwin.write(outputFD, raw.baseAddress!.advanced(by: offset), bytesRead - offset)
+                    }
+                    if written < 0 { if errno == EINTR { continue }; throw StagedAppPathError.unsafePath("DMG staging write failed") }
+                    offset += written
+                }
+            }
+            guard Darwin.fchmod(outputFD, 0o600) == 0 else { throw StagedAppPathError.unsafePath("cannot protect staged DMG") }
+            let officialDigest = try await appReleaseDigestFetcher.officialDigest(version: trimmedVersion)
+            guard sha256OfFile(at: rootDMGURL)?.caseInsensitiveCompare(officialDigest) == .orderedSame else {
+                throw CloudSyncError.hashMismatch(field: "official DMG")
+            }
+            let mountPoint = rootStagingDir.appendingPathComponent("mount", isDirectory: true)
+            try fm.createDirectory(at: mountPoint, withIntermediateDirectories: false)
+            _ = Darwin.chmod(mountPoint.path, 0o700)
+            let attach = try ProcessRunner.run(executable: "/usr/bin/hdiutil", arguments: ["attach", rootDMGURL.path, "-readonly", "-nobrowse", "-noautoopen", "-mountpoint", mountPoint.path])
+            guard attach.exitCode == 0 else { throw StagedAppPathError.unsafePath(attach.truncatedCombinedOutput()) }
+            defer {
+                _ = try? ProcessRunner.run(executable: "/usr/bin/hdiutil", arguments: ["detach", mountPoint.path])
+                try? fm.removeItem(at: rootStagingDir)
+            }
+            let appCandidates = (try? fm.contentsOfDirectory(at: mountPoint, includingPropertiesForKeys: nil)) ?? []
+            guard let mountedApp = appCandidates.first(where: { $0.lastPathComponent == "SingBoxMenuBar.app" }) else {
+                throw StagedAppPathError.bundleInfoMissing(mountPoint.path)
+            }
+            try dittoCopyRootOwned(from: mountedApp, to: stagedAppURL)
+            _ = try Self.validateStagedAppBundle(stagedAppURL: stagedAppURL, expectedVersion: trimmedVersion, currentAppURL: currentAppURL)
+            let codesignCheck = try ProcessRunner.run(executable: "/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", stagedAppURL.path])
+            guard codesignCheck.exitCode == 0 else { throw StagedAppPathError.unsafePath(codesignCheck.truncatedCombinedOutput()) }
         } catch {
+            try? fm.removeItem(at: rootStagingDir)
+            try? fm.removeItem(at: stagedAppURL)
             return .failure(code: .stagedAppRejected, message: error.localizedDescription, status: currentStatus())
         }
 
-        // 2b. Verify code signature.
-        let codesignCheck = try? ProcessRunner.run(
-            executable: "/usr/bin/codesign",
-            arguments: ["--verify", "--deep", "--strict", stagedAppURL.path]
-        )
-        guard codesignCheck?.exitCode == 0 else {
-            return .failure(
-                code: .stagedAppRejected,
-                message: L10n.f("helper_daemon.staged_app_codesign_failed", codesignCheck?.truncatedCombinedOutput() ?? L10n.t("helper_daemon.codesign_unavailable")),
-                status: currentStatus()
-            )
-        }
-
-        // 4. Determine whether the bundled helper differs from the installed one.
+        // The only source for privileged installation is now root-owned staging.
         let newHelperURL = stagedAppURL.appendingPathComponent("Contents/MacOS/SingBoxHelper")
         guard fm.isExecutableFile(atPath: newHelperURL.path) else {
             return .failure(
@@ -2290,6 +2371,15 @@ public actor HelperDaemonEngine {
             )
         }
 
+        if let installedInfo = AppUpdateService.readBundleInfo(atAppURL: currentAppURL),
+           installedInfo.identifier == AppUpdateService.bundleIdentifier {
+            let fm = FileManager.default
+            let oldApps = ((try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Applications", isDirectory: true), includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+            for old in oldApps { try? fm.removeItem(at: old) }
+            try? fm.removeItem(at: URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups/app-swap-state.json"))
+        }
+
         // 9. Replace the helper binary only when it changed; back up the old helper first.
         var helperBackupURL: URL?
         if helperChanged {
@@ -2344,6 +2434,28 @@ public actor HelperDaemonEngine {
     }
 
     // MARK: - App Update Pure Validation Helpers (unit-testable)
+
+    public static func verifyOfficialDMGDigest(data: Data, officialDigest: String) -> Bool {
+        let normalized = officialDigest.lowercased().replacingOccurrences(of: "sha256:", with: "")
+        guard normalized.count == 64, normalized.allSatisfy({ $0.isHexDigit }) else { return false }
+        return GitHubCoreReleaseFetcher.sha256Hex(of: data).caseInsensitiveCompare(normalized) == .orderedSame
+    }
+
+    public static func validateStagedDMGLocation(path: String, homeDirectory: String) throws -> URL {
+        let root = URL(fileURLWithPath: homeDirectory).appendingPathComponent("Library/Application Support/SingBoxMenuBar/Updates", isDirectory: true).standardizedFileURL.path + "/"
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        var st = stat()
+        let rootURL = URL(fileURLWithPath: root, isDirectory: true).standardizedFileURL
+        var rootStat = stat()
+        guard url.path.hasPrefix(root), Darwin.lstat(rootURL.path, &rootStat) == 0,
+              (rootStat.st_mode & S_IFMT) == S_IFDIR,
+              Darwin.lstat(url.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0, st.st_size <= 2_000_000_000,
+              url.pathExtension.lowercased() == "dmg" else {
+            throw StagedAppPathError.unsafePath(path)
+        }
+        return url
+    }
 
     public static func homeDirectory(forUID uid: uid_t) -> String {
         var pwd = passwd()
@@ -2448,8 +2560,19 @@ public actor HelperDaemonEngine {
     // MARK: - App Update Filesystem Internals
 
     private func sha256OfFile(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return GitHubCoreReleaseFetcher.sha256Hex(of: data)
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        do {
+            while true {
+                let chunk = try handle.read(upToCount: 1024 * 1024) ?? Data()
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        } catch {
+            return nil
+        }
     }
 
     private func dittoCopyRootOwned(from source: URL, to destination: URL) throws {
@@ -2555,6 +2678,14 @@ public actor HelperDaemonEngine {
 
         if fm.fileExists(atPath: currentPath) {
             let oldPath = parentDir.appendingPathComponent(".SingBoxMenuBar.app.old.\(UUID().uuidString)").path
+            let backupDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)
+            try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+            _ = Darwin.chown(backupDir.path, 0, 0)
+            _ = Darwin.chmod(backupDir.path, 0o700)
+            let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
+            let state: [String: String] = ["currentAppPath": currentPath, "oldAppPath": oldPath,
+                                           "backupAppPath": backupDir.appendingPathComponent("SingBoxMenuBar-previous.app").path]
+            try SecureFileWriter.atomicWrite(data: JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), to: stateURL, mode: 0o600)
             guard Darwin.rename(currentPath, oldPath) == 0 else {
                 throw NSError(
                     domain: "SingBoxHelper",
@@ -2570,7 +2701,12 @@ public actor HelperDaemonEngine {
                     userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.replace_app_failed", String(cString: strerror(errno)))]
                 )
             }
+            guard let info = AppUpdateService.readBundleInfo(atAppURL: URL(fileURLWithPath: currentPath)),
+                  info.identifier == AppUpdateService.bundleIdentifier else {
+                throw StagedAppPathError.bundleInfoMissing(currentPath)
+            }
             try? fm.removeItem(atPath: oldPath)
+            try? fm.removeItem(at: URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups/app-swap-state.json"))
         } else {
             guard Darwin.rename(newPath, currentPath) == 0 else {
                 throw NSError(
@@ -2579,6 +2715,32 @@ public actor HelperDaemonEngine {
                     userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.install_app_failed", String(cString: strerror(errno)))]
                 )
             }
+        }
+    }
+
+    public static func recoverInterruptedAppSwapIfNeeded(applicationsDir: URL = URL(fileURLWithPath: "/Applications", isDirectory: true),
+                                                         backupDir: URL = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)) {
+        let fm = FileManager.default
+        let current = applicationsDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        if fm.fileExists(atPath: current.path),
+           let info = AppUpdateService.readBundleInfo(atAppURL: current),
+           info.identifier == AppUpdateService.bundleIdentifier {
+            let oldApps = ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+            for old in oldApps { try? fm.removeItem(at: old) }
+            try? fm.removeItem(at: backupDir.appendingPathComponent("app-swap-state.json"))
+            return
+        }
+        let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
+        let state = (try? Data(contentsOf: stateURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
+        let candidates = [state["oldAppPath"], state["backupAppPath"]].compactMap { $0 }.map(URL.init(fileURLWithPath:))
+            + ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+        for candidate in candidates where fm.fileExists(atPath: candidate.path) {
+            guard let info = AppUpdateService.readBundleInfo(atAppURL: candidate), info.identifier == AppUpdateService.bundleIdentifier else { continue }
+            if Darwin.rename(candidate.path, current.path) == 0 { break }
+        }
+        if fm.fileExists(atPath: current.path), AppUpdateService.readBundleInfo(atAppURL: current) != nil {
+            try? fm.removeItem(at: stateURL)
         }
     }
 

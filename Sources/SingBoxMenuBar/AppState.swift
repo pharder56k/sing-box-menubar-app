@@ -1629,6 +1629,12 @@ final class AppState {
     }
 
     func updateSyncEncryptionEnabled(_ enabled: Bool) {
+        guard enabled || !syncIncludeCoreConfig else {
+            syncEncryptionEnabled = true
+            settings.syncEncryptionEnabled = true
+            cloudSyncError = L10n.t("sync_error.encryption_required_for_core_config")
+            return
+        }
         syncEncryptionEnabled = enabled
         settings.syncEncryptionEnabled = enabled
         cloudSyncError = nil
@@ -1643,6 +1649,10 @@ final class AppState {
     func updateSyncIncludeCoreConfig(_ enabled: Bool) {
         syncIncludeCoreConfig = enabled
         settings.syncIncludeCoreConfig = enabled
+        if enabled && !syncEncryptionEnabled {
+            syncEncryptionEnabled = true
+            settings.syncEncryptionEnabled = true
+        }
         if !enabled {
             pendingRemoteCoreSync = nil
             autoPushCoreConfigTask?.cancel()
@@ -3665,8 +3675,11 @@ final class AppState {
             // Install via the LaunchDaemon helper. Fall back to manual drag-install only in manual mode;
             // automatic idle mode MUST NEVER pop Finder and instead degrades silently with a circuit breaker.
             do {
+                let supportsDigestVerifiedUpdates = helperStatus?.helperVersion == HelperConstants.helperVersion
+                    || (SemanticVersion(parsing: helperStatus?.helperVersion ?? "") ?? SemanticVersion(major: 0, minor: 0, patch: 0)) >= SemanticVersion(major: 0, minor: 6, patch: 9)
                 let response = try await helperClient.installAppUpdate(
                     stagedAppPath: stagedAppURL.path,
+                    stagedDMGPath: supportsDigestVerifiedUpdates ? appUpdateService.stagedDMGURL(for: stagedAppURL).path : nil,
                     expectedVersion: info.version
                 )
                 let wasCoreRunning = response.wasCoreRunning ?? false

@@ -27,13 +27,24 @@ public protocol TunDNSManaging: Sendable {
     /// failures, then delete the backup file and flush the DNS cache.
     /// No-op when no backup exists.
     /// - Returns: service names that were restored (for logging).
-    func restore() -> [String]
+    func restore() -> TunDNSRestoreResult
 
     /// Whether a backup file currently exists (i.e. DNS is adopted).
     func hasBackup() -> Bool
 
     /// The persisted backup, if any (used for lightweight status reporting).
     func loadBackup() -> TunDNSBackup?
+}
+
+public struct TunDNSRestoreResult: Equatable, Sendable {
+    public let restoredServices: [String]
+    public let failedServices: [String]
+    public var isComplete: Bool { failedServices.isEmpty }
+
+    public init(restoredServices: [String], failedServices: [String]) {
+        self.restoredServices = restoredServices
+        self.failedServices = failedServices
+    }
 }
 
 public extension TunDNSManaging {
@@ -376,21 +387,19 @@ public struct TunDNSManager: TunDNSManaging {
     /// pointed at the managed server after upgrade. Restoring all entries
     /// (empty originals via `Empty`) undoes the old adoption automatically.
     @discardableResult
-    public func restore() -> [String] {
+    public func restore() -> TunDNSRestoreResult {
         guard FileManager.default.fileExists(atPath: backupFileURL.path) else {
-            return []
+            return TunDNSRestoreResult(restoredServices: [], failedServices: [])
         }
         guard let backup = loadBackup() else {
-            // Corrupt backup: leave the file in place for manual inspection
-            // rather than deleting the only record of the original values…
-            // but a corrupt file cannot be restored from, so remove it to
-            // avoid blocking future adoptions forever; log loudly.
-            logger("TUN DNS: corrupt backup cannot be restored; removing backup file")
-            deleteBackup()
-            return []
+            // Keep an unreadable backup for manual recovery; it may be the only
+            // surviving record of original system DNS settings.
+            logger("TUN DNS: corrupt backup cannot be restored; preserving backup file")
+            return TunDNSRestoreResult(restoredServices: [], failedServices: ["<unreadable-backup>"])
         }
 
         var restored: [String] = []
+        var failed: [TunDNSBackupEntry] = []
         for entry in backup.entries {
             do {
                 if entry.originalServers.isEmpty {
@@ -401,13 +410,20 @@ public struct TunDNSManager: TunDNSManaging {
                 restored.append(entry.service)
                 logger("TUN DNS: restored '\(entry.service)' -> \(entry.originalServers.isEmpty ? "Empty(DHCP)" : entry.originalServers.joined(separator: ","))")
             } catch {
+                failed.append(entry)
                 logger("TUN DNS: failed to restore '\(entry.service)': \(error.localizedDescription)")
             }
         }
 
-        deleteBackup()
+        if failed.isEmpty {
+            deleteBackup()
+        } else {
+            var remaining = backup
+            remaining.entries = failed
+            try? saveBackup(remaining)
+        }
         flushDNSCache()
-        return restored
+        return TunDNSRestoreResult(restoredServices: restored, failedServices: failed.map(\.service))
     }
 
     // MARK: networksetup plumbing

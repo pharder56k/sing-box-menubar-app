@@ -21,6 +21,11 @@ public enum SystemProxyError: Error, LocalizedError, Equatable, Sendable {
 public protocol SystemProxyManaging: Sendable {
     func enableLoopbackProxy(host: String, port: Int, bypassDomains: [String]) throws
     func disableAll() throws
+    func recoverIfNeeded() throws
+}
+
+public extension SystemProxyManaging {
+    func recoverIfNeeded() throws {}
 }
 
 public extension SystemProxyManaging {
@@ -45,8 +50,64 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
     ]
 
     public static let networksetupExecutable = "/usr/sbin/networksetup"
+    public var coreDir: URL
+    public var commandRunner: any TunDNSCommandRunning
 
-    public init() {}
+    public init(coreDir: URL = URL(fileURLWithPath: HelperConstants.defaultCoreDir, isDirectory: true),
+                commandRunner: any TunDNSCommandRunning = RealTunDNSCommandRunner()) {
+        self.coreDir = coreDir
+        self.commandRunner = commandRunner
+    }
+
+    public var backupFileURL: URL { coreDir.appendingPathComponent("system-proxy-backup.json") }
+
+    private struct ProxyServiceSnapshot: Codable, Sendable {
+        var service: String
+        var webEnabled: Bool
+        var webHost: String
+        var webPort: Int
+        var secureEnabled: Bool
+        var secureHost: String
+        var securePort: Int
+        var socksEnabled: Bool
+        var socksHost: String
+        var socksPort: Int
+        var bypassDomains: [String]
+    }
+
+    private struct ProxySnapshot: Codable, Sendable { var version: Int = 1; var services: [ProxyServiceSnapshot] }
+
+    private func output(_ args: [String]) throws -> String {
+        let result = try commandRunner.run(executable: Self.networksetupExecutable, arguments: args)
+        guard result.exitCode == 0 else { throw SystemProxyError.commandFailed(result.truncatedCombinedOutput(maxBytes: 1024)) }
+        return result.stdout
+    }
+
+    private func snapshot(_ service: String) throws -> ProxyServiceSnapshot {
+        func proxy(_ flag: String) throws -> (Bool, String, Int) {
+            let text = try output([flag, service])
+            let lines = text.split(whereSeparator: \.isNewline).map(String.init)
+            let enabled = lines.contains { $0.localizedCaseInsensitiveContains("Enabled: Yes") }
+            let hostLine = lines.first(where: { $0.localizedCaseInsensitiveContains("Server:") }) ?? ""
+            let portLine = lines.first(where: { $0.localizedCaseInsensitiveContains("Port:") }) ?? ""
+            let host = hostLine.range(of: "Server:", options: .caseInsensitive).map { String(hostLine[$0.upperBound...]).trimmingCharacters(in: .whitespaces) } ?? ""
+            let port = portLine.range(of: "Port:", options: .caseInsensitive).flatMap { Int(portLine[$0.upperBound...].trimmingCharacters(in: .whitespaces)) } ?? 0
+            return (enabled, host, port)
+        }
+        let web = try proxy("-getwebproxy")
+        let secure = try proxy("-getsecurewebproxy")
+        let socks = try proxy("-getsocksfirewallproxy")
+        let bypassText = try output(["-getproxybypassdomains", service])
+        let bypass = bypassText.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty && !$0.localizedCaseInsensitiveContains("There aren't") }
+        return ProxyServiceSnapshot(service: service, webEnabled: web.0, webHost: web.1, webPort: web.2,
+                                    secureEnabled: secure.0, secureHost: secure.1, securePort: secure.2,
+                                    socksEnabled: socks.0, socksHost: socks.1, socksPort: socks.2, bypassDomains: bypass)
+    }
+
+    private func saveSnapshot(_ snapshot: ProxySnapshot) throws {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        try SecureFileWriter.atomicWrite(data: encoder.encode(snapshot), to: backupFileURL, mode: 0o600)
+    }
 
     public static func parseActiveNetworkServices(from output: String) -> [String] {
         var services: [String] = []
@@ -62,31 +123,11 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
     }
 
     private func listActiveServices() throws -> [String] {
-        let output = try ProcessRunner.run(
-            executable: Self.networksetupExecutable,
-            arguments: ["-listallnetworkservices"]
-        )
-        guard output.exitCode == 0 else {
-            throw SystemProxyError.commandFailed(
-                output.truncatedCombinedOutput(maxBytes: 1024).isEmpty
-                    ? "networksetup -listallnetworkservices exit \(output.exitCode)"
-                    : output.truncatedCombinedOutput(maxBytes: 1024)
-            )
-        }
-        return Self.parseActiveNetworkServices(from: output.stdout)
+        Self.parseActiveNetworkServices(from: try output(["-listallnetworkservices"]))
     }
 
     private func runNetworkSetup(_ arguments: [String]) throws {
-        let output = try ProcessRunner.run(
-            executable: Self.networksetupExecutable,
-            arguments: arguments
-        )
-        guard output.exitCode == 0 else {
-            let detail = output.truncatedCombinedOutput(maxBytes: 1024)
-            throw SystemProxyError.commandFailed(
-                detail.isEmpty ? "networksetup \(arguments.first ?? "") exit \(output.exitCode)" : detail
-            )
-        }
+        _ = try output(arguments)
     }
 
     public func enableLoopbackProxy(host: String, port: Int, bypassDomains: [String]) throws {
@@ -98,6 +139,10 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
             throw SystemProxyError.invalidPort(port)
         }
 
+        if !FileManager.default.fileExists(atPath: backupFileURL.path) {
+            let original = try listActiveServices().map { try snapshot($0) }
+            try saveSnapshot(ProxySnapshot(services: original))
+        }
         let services = try listActiveServices()
         let portString = String(port)
         let bypass = bypassDomains.isEmpty ? Self.defaultBypassDomains : bypassDomains
@@ -127,21 +172,27 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
     }
 
     public func disableAll() throws {
-        let services = try listActiveServices()
-        var errors: [String] = []
-        for service in services {
-            for flag in ["-setwebproxystate", "-setsecurewebproxystate", "-setsocksfirewallproxystate"] {
-                do {
-                    try runNetworkSetup([flag, service, "off"])
-                } catch {
-                    errors.append("\(service) \(flag): \(error.localizedDescription)")
-                }
-            }
+        guard let data = try? Data(contentsOf: backupFileURL),
+              let snapshot = try? JSONDecoder().decode(ProxySnapshot.self, from: data) else { return }
+        var pending: [ProxyServiceSnapshot] = []
+        for saved in snapshot.services {
+            do {
+                let active = try listActiveServices()
+                guard active.contains(saved.service) else { throw SystemProxyError.commandFailed("service unavailable") }
+                try runNetworkSetup(["-setwebproxy", saved.service, saved.webHost, String(saved.webPort)])
+                try runNetworkSetup(["-setwebproxystate", saved.service, saved.webEnabled ? "on" : "off"])
+                try runNetworkSetup(["-setsecurewebproxy", saved.service, saved.secureHost, String(saved.securePort)])
+                try runNetworkSetup(["-setsecurewebproxystate", saved.service, saved.secureEnabled ? "on" : "off"])
+                try runNetworkSetup(["-setsocksfirewallproxy", saved.service, saved.socksHost, String(saved.socksPort)])
+                try runNetworkSetup(["-setsocksfirewallproxystate", saved.service, saved.socksEnabled ? "on" : "off"])
+                try runNetworkSetup(["-setproxybypassdomains", saved.service] + saved.bypassDomains)
+            } catch { pending.append(saved) }
         }
-        if !errors.isEmpty && errors.count == services.count * 3 {
-            throw SystemProxyError.commandFailed(errors.joined(separator: "; "))
-        }
+        if pending.isEmpty { try? FileManager.default.removeItem(at: backupFileURL) }
+        else { try saveSnapshot(ProxySnapshot(services: pending)) }
     }
+
+    public func recoverIfNeeded() throws { try disableAll() }
 }
 
 // MARK: - Persistent Helper State & Derived Runtime Config

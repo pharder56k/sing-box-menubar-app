@@ -182,6 +182,7 @@ public enum CloudSyncError: Error, LocalizedError, Equatable, Sendable {
     case networkError(String)
     case httpStatus(Int)
     case missingPassphrase
+    case encryptionRequiredForCoreConfig
     case decryptionFailed
     case incompatibleVersion(Int)
     case invalidManifest
@@ -204,6 +205,7 @@ public enum CloudSyncError: Error, LocalizedError, Equatable, Sendable {
         case .networkError(let m): return L10n.f("sync_error.network", m)
         case .httpStatus(let c): return L10n.f("sync_error.http_status", c)
         case .missingPassphrase: return L10n.t("sync_error.missing_passphrase")
+        case .encryptionRequiredForCoreConfig: return L10n.t("sync_error.encryption_required_for_core_config")
         case .decryptionFailed: return L10n.t("sync_error.decryption_failed")
         case .incompatibleVersion(let v): return L10n.f("sync_error.incompatible_version", v)
         case .invalidManifest: return L10n.t("sync_error.invalid_manifest")

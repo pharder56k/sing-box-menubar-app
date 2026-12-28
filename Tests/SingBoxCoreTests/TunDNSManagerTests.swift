@@ -111,13 +111,13 @@ final class StubTunDNSManager: TunDNSManaging, @unchecked Sendable {
         return adoptResult
     }
 
-    func restore() -> [String] {
+    func restore() -> TunDNSRestoreResult {
         lock.lock()
         defer { lock.unlock() }
         _restoreCount += 1
         let wasPresent = _backupPresent
         _backupPresent = false
-        return wasPresent ? adoptResult : []
+        return TunDNSRestoreResult(restoredServices: wasPresent ? adoptResult : [], failedServices: [])
     }
 
     func hasBackup() -> Bool {
@@ -302,7 +302,7 @@ struct TunDNSManagerTests {
         _ = try manager.adoptForTUN()
 
         let restored = manager.restore()
-        #expect(Set(restored) == ["Wi-Fi", "Ethernet"])
+        #expect(Set(restored.restoredServices) == ["Wi-Fi", "Ethernet"])
         #expect(runner.dns(for: "Wi-Fi") == ["192.168.1.1", "10.8.8.1"])
         #expect(runner.dns(for: "Ethernet") == [])
         #expect(runner.setDNSCalls(for: "Ethernet").last?.last == "Empty")
@@ -330,7 +330,7 @@ struct TunDNSManagerTests {
         #expect(backup.entries == [TunDNSBackupEntry(service: "Wi-Fi", originalServers: ["10.8.8.1"])])
     }
 
-    @Test("Restore continues past a failing service and still cleans the backup")
+    @Test("Restore continues past a failing service and retains only failed backup entries")
     func restoreContinuesPastFailure() throws {
         let coreDir = try tempCoreDir()
         defer { try? FileManager.default.removeItem(at: coreDir) }
@@ -343,10 +343,14 @@ struct TunDNSManagerTests {
 
         runner.failSetServices = ["Wi-Fi"]
         let restored = manager.restore()
-        #expect(restored == ["Ethernet"])
+        #expect(restored.restoredServices == ["Ethernet"])
+        #expect(restored.failedServices == ["Wi-Fi"])
+        #expect(!restored.isComplete)
         #expect(runner.dns(for: "Ethernet") == ["192.168.1.1"])
         #expect(runner.dns(for: "Wi-Fi") == ["223.5.5.5"]) // failed, left as-is
-        #expect(!FileManager.default.fileExists(atPath: TunDNSManager.backupFileURL(in: coreDir).path))
+        let remaining = try #require(manager.loadBackup())
+        #expect(remaining.entries == [TunDNSBackupEntry(service: "Wi-Fi", originalServers: ["10.8.8.1"])])
+        #expect(((try FileManager.default.attributesOfItem(atPath: TunDNSManager.backupFileURL(in: coreDir).path)[.posixPermissions]) as? NSNumber)?.uint16Value == 0o600)
     }
 
     // MARK: Service-name exclusion filter (virtual / tunnel / bridge services)
@@ -433,7 +437,7 @@ struct TunDNSManagerTests {
         try encoder.encode(legacy).write(to: TunDNSManager.backupFileURL(in: coreDir))
 
         let restored = manager.restore()
-        #expect(Set(restored) == ["Wi-Fi", "Tailscale", "Thunderbolt Bridge"])
+        #expect(Set(restored.restoredServices) == ["Wi-Fi", "Tailscale", "Thunderbolt Bridge"])
         #expect(runner.dns(for: "Wi-Fi") == ["10.8.8.1"])
         #expect(runner.dns(for: "Tailscale") == [])
         #expect(runner.dns(for: "Thunderbolt Bridge") == [])
@@ -451,7 +455,7 @@ struct TunDNSManagerTests {
             dnsByService: ["Ethernet": ["223.5.5.5"]]
         )
         let manager = TunDNSManager(coreDir: coreDir, commandRunner: runner)
-        #expect(manager.restore().isEmpty)
+        #expect(manager.restore().restoredServices.isEmpty)
         let adopted = try manager.adoptForTUN()
         #expect(adopted.isEmpty)
         #expect(!manager.hasBackup())

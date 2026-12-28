@@ -54,6 +54,32 @@ private final class MockSystemProxyManager: SystemProxyManaging, @unchecked Send
     }
 }
 
+private final class ProxySnapshotRunner: TunDNSCommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [[String]] = []
+    var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
+
+    func run(executable: String, arguments: [String]) throws -> ProcessRunOutput {
+        lock.lock(); _calls.append(arguments); lock.unlock()
+        let text: String
+        switch arguments.first {
+        case "-listallnetworkservices":
+            text = "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet"
+        case "-getwebproxy":
+            text = "Enabled: Yes\nServer: proxy.example\nPort: 8080"
+        case "-getsecurewebproxy":
+            text = "Enabled: No\nServer: secure.example\nPort: 8443"
+        case "-getsocksfirewallproxy":
+            text = "Enabled: Yes\nServer: socks.example\nPort: 1080"
+        case "-getproxybypassdomains":
+            text = "intranet.local\n*.corp.example"
+        default:
+            text = ""
+        }
+        return ProcessRunOutput(exitCode: 0, stdout: text, stderr: "")
+    }
+}
+
 private func makeMockTakeoverSingBoxScript(
     version: String = "1.14.8",
     crashWhenRunningDerivedConfig: Bool = false
@@ -369,6 +395,24 @@ struct TakeoverModeTests {
         #expect(TakeoverConfigDeriver.loadState(in: rootDir).takeoverMode == .tun)
 
         await engine.shutdown()
+    }
+
+    @Test("System proxy takeover restores original proxies and bypass domains from a 0600 snapshot")
+    func restoresOriginalSystemProxySnapshot() throws {
+        let coreDir = FileManager.default.temporaryDirectory.appendingPathComponent("sb-proxy-\\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: coreDir) }
+        let runner = ProxySnapshotRunner()
+        let manager = NetworkSetupSystemProxyManager(coreDir: coreDir, commandRunner: runner)
+        try manager.enableLoopbackProxy(host: "127.0.0.1", port: 20122, bypassDomains: ["localhost"])
+        let attrs = try FileManager.default.attributesOfItem(atPath: manager.backupFileURL.path)
+        #expect((attrs[.posixPermissions] as? NSNumber)?.uint16Value == 0o600)
+        try manager.disableAll()
+        #expect(!FileManager.default.fileExists(atPath: manager.backupFileURL.path))
+        #expect(runner.calls.contains(["-setwebproxy", "Wi-Fi", "proxy.example", "8080"]))
+        #expect(runner.calls.contains(["-setwebproxystate", "Wi-Fi", "on"]))
+        #expect(runner.calls.contains(["-setsecurewebproxy", "Wi-Fi", "secure.example", "8443"]))
+        #expect(runner.calls.contains(["-setsocksfirewallproxy", "Wi-Fi", "socks.example", "1080"]))
+        #expect(runner.calls.contains(["-setproxybypassdomains", "Wi-Fi", "intranet.local", "*.corp.example"]))
     }
 
     @Test("NetworkSetupSystemProxyManager skips header line and disabled (*) network services")
