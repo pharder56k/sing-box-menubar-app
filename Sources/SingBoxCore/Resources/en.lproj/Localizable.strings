@@ -414,11 +414,18 @@
 "panel.banner.update_now" = "Update";
 "panel.banner.updating" = "Updating…";
 "panel.banner.verify_and_apply" = "Verify & Apply";
-"panel.footer.copied" = "✓ Copied";
+"panel.footer.copied" = "Copied ✓";
+"panel.footer.dashboard" = "Dashboard ↗";
 "panel.footer.dashboard.help" = "Open sing-box Web Dashboard";
+"panel.footer.endpoint_help" = "Local Control API: %@";
+"panel.footer.proxy_env" = "Proxy Env";
 "panel.footer.proxy_env.help" = "Copy terminal proxy env command";
 "panel.footer.settings.help" = "Open Settings (⌘,)";
-"panel.groups.count" = "%ld Groups · %ld Conn";
+"panel.footer.status.connected" = "Local Ready";
+"panel.footer.status.connecting" = "Connecting…";
+"panel.footer.status.disconnected" = "Disconnected";
+"panel.footer.status.stopped" = "Stopped";
+"panel.groups.count" = "%ld groups · %ld conns";
 "panel.groups.empty_all_hidden" = "All groups are hidden in Settings";
 "panel.groups.empty_disconnected" = "Connect to sing-box API to view groups";
 "panel.groups.empty_none" = "No proxy groups available";
@@ -431,6 +438,9 @@
 "panel.hero.disconnected" = "Core Disconnected";
 "panel.hero.ready" = "sing-box Ready";
 "panel.hero.stopped" = "Core Stopped";
+"panel.metric.download" = "Down";
+"panel.metric.memory" = "Memory";
+"panel.metric.upload" = "Up";
 "panel.outbound.block" = "Block";
 "panel.outbound.direct" = "Direct";
 "panel.power.help.busy" = "Daemon operation in progress…";
@@ -443,11 +453,9 @@
 "panel.power.stop" = "Stop Core";
 "panel.quota.days_left" = " · %ldd left";
 "panel.quota.expired" = " · Expired";
-"panel.routing_label" = "Routing";
 "panel.session_traffic" = "Session";
 "panel.takeover.help.disabled" = "Set up the local daemon first to switch traffic mode";
 "panel.takeover.help.enabled" = "Switch exclusively between TUN and macOS system proxy (auto-cleaned to prevent disconnects)";
-"panel.takeover_label" = "Traffic";
 
 /* proxy_error */
 "proxy_error.command_failed" = "Failed to configure macOS system proxy: %@";

@@ -706,16 +706,17 @@ struct DashboardPanelView: View {
         }
     }
 
-    private var takeoverTagText: String {
-        appState.takeoverMode == .tun ? "TUN" : "PROXY"
+    private var coreVersionBadgeText: String? {
+        appState.coreVersion == "—" ? nil : "v\(appState.coreVersion)"
     }
 
-    private var headerMetaSuffix: String {
-        let versionText = appState.coreVersion == "—" ? "" : " · v\(appState.coreVersion)"
-        if appState.connectionState.isConnected {
-            return "· \(takeoverTagText)\(versionText)"
+    private var footerStatusLabel: String {
+        switch appState.connectionState {
+        case .connected: return L10n.t("panel.footer.status.connected")
+        case .connecting: return L10n.t("panel.footer.status.connecting")
+        case .stopped: return L10n.t("panel.footer.status.stopped")
+        case .disconnected: return L10n.t("panel.footer.status.disconnected")
         }
-        return versionText
     }
 
     private var powerButtonHelpText: String {
@@ -803,10 +804,12 @@ struct DashboardPanelView: View {
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
 
-                    Text(headerMetaSuffix)
-                        .font(.system(size: 11, weight: .regular, design: .monospaced))
-                        .foregroundStyle(tokens.secondaryText)
-                        .lineLimit(1)
+                    if let versionText = coreVersionBadgeText {
+                        Text("· \(versionText)")
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+                    }
 
                     checkUpdateIconButton(tokens: tokens)
                 }
@@ -824,12 +827,7 @@ struct DashboardPanelView: View {
                 .help(powerButtonHelpText)
             }
 
-            HStack(spacing: 8) {
-                Text(L10n.t("panel.routing_label"))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 46, alignment: .leading)
-
+            VStack(spacing: 7) {
                 ThemedSegmentedControl(
                     items: routingSegmentItems,
                     selected: selectedRoutingMode,
@@ -839,13 +837,6 @@ struct DashboardPanelView: View {
                 ) { mode in
                     appState.setClashMode(mode)
                 }
-            }
-
-            HStack(spacing: 8) {
-                Text(L10n.t("panel.takeover_label"))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 46, alignment: .leading)
 
                 ThemedSegmentedControl(
                     items: takeoverSegmentItems,
@@ -869,7 +860,8 @@ struct DashboardPanelView: View {
         VStack(spacing: 9) {
             HStack(spacing: 0) {
                 telemetryColumn(
-                    title: "DOWNLOAD",
+                    symbol: "↓",
+                    title: L10n.t("panel.metric.download"),
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
                     accent: tokens.downloadAccent,
                     tokens: tokens,
@@ -878,7 +870,8 @@ struct DashboardPanelView: View {
                 )
                 Rectangle().fill(tokens.hairline).frame(width: 0.5, height: 28)
                 telemetryColumn(
-                    title: "UPLOAD",
+                    symbol: "↑",
+                    title: L10n.t("panel.metric.upload"),
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
                     accent: tokens.uploadAccent,
                     tokens: tokens,
@@ -887,7 +880,8 @@ struct DashboardPanelView: View {
                 )
                 Rectangle().fill(tokens.hairline).frame(width: 0.5, height: 28)
                 telemetryColumn(
-                    title: "MEMORY",
+                    symbol: nil,
+                    title: L10n.t("panel.metric.memory"),
                     formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
                     accent: tokens.memoryAccent,
                     tokens: tokens,
@@ -917,7 +911,7 @@ struct DashboardPanelView: View {
             VStack(spacing: 9) {
                 HStack(alignment: .center, spacing: 8) {
                     VStack(alignment: .leading, spacing: 5) {
-                        // Top kicker pills: status capsule + TUN/PROXY glass pill + version + update button
+                        // Top kicker pills: status capsule + version + update button
                         HStack(spacing: 5) {
                             HStack(spacing: 4) {
                                 StatusBeaconDot(
@@ -936,17 +930,8 @@ struct DashboardPanelView: View {
                             .background(tokens.segmentWellBackground, in: Capsule(style: .continuous))
                             .overlay(Capsule(style: .continuous).strokeBorder(tokens.cardBorder, lineWidth: 0.6))
 
-                            if appState.connectionState.isConnected {
-                                Text(takeoverTagText)
-                                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(tokens.downloadAccent)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2.5)
-                                    .background(tokens.downloadAccent.opacity(tokens.isDark ? 0.14 : 0.10), in: Capsule(style: .continuous))
-                            }
-
-                            if appState.coreVersion != "—" {
-                                Text("v\(appState.coreVersion)")
+                            if let versionText = coreVersionBadgeText {
+                                Text(versionText)
                                     .font(.system(size: 9.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(tokens.secondaryText)
                                     .lineLimit(1)
@@ -1028,42 +1013,28 @@ struct DashboardPanelView: View {
     private func liquidControlsChamber(tokens: PanelThemeTokens) -> some View {
         ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 9) {
             VStack(spacing: 7) {
-                HStack(spacing: 8) {
-                    Text(L10n.t("panel.routing_label"))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 46, alignment: .leading)
-
-                    ThemedSegmentedControl(
-                        items: routingSegmentItems,
-                        selected: selectedRoutingMode,
-                        tokens: tokens,
-                        isDisabled: !appState.connectionState.isConnected,
-                        height: 26
-                    ) { mode in
-                        appState.setClashMode(mode)
-                    }
+                ThemedSegmentedControl(
+                    items: routingSegmentItems,
+                    selected: selectedRoutingMode,
+                    tokens: tokens,
+                    isDisabled: !appState.connectionState.isConnected,
+                    height: 26
+                ) { mode in
+                    appState.setClashMode(mode)
                 }
 
-                HStack(spacing: 8) {
-                    Text(L10n.t("panel.takeover_label"))
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 46, alignment: .leading)
-
-                    ThemedSegmentedControl(
-                        items: takeoverSegmentItems,
-                        selected: appState.takeoverMode,
-                        tokens: tokens,
-                        isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
-                        height: 26
-                    ) { mode in
-                        Task { await appState.setTakeoverMode(mode) }
-                    }
-                    .help(appState.helperInstalled
-                          ? L10n.t("panel.takeover.help.enabled")
-                          : L10n.t("panel.takeover.help.disabled"))
+                ThemedSegmentedControl(
+                    items: takeoverSegmentItems,
+                    selected: appState.takeoverMode,
+                    tokens: tokens,
+                    isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                    height: 26
+                ) { mode in
+                    Task { await appState.setTakeoverMode(mode) }
                 }
+                .help(appState.helperInstalled
+                      ? L10n.t("panel.takeover.help.enabled")
+                      : L10n.t("panel.takeover.help.disabled"))
             }
         }
         .padding(.horizontal, 10)
@@ -1074,19 +1045,22 @@ struct DashboardPanelView: View {
             VStack(spacing: 9) {
                 HStack(spacing: 8) {
                     liquidMetricCell(
-                        title: "DOWNLOAD",
+                        symbol: "↓",
+                        title: L10n.t("panel.metric.download"),
                         formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
                         accent: tokens.downloadAccent,
                         tokens: tokens
                     )
                     liquidMetricCell(
-                        title: "UPLOAD",
+                        symbol: "↑",
+                        title: L10n.t("panel.metric.upload"),
                         formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
                         accent: tokens.uploadAccent,
                         tokens: tokens
                     )
                     liquidMetricCell(
-                        title: "MEMORY",
+                        symbol: nil,
+                        title: L10n.t("panel.metric.memory"),
                         formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
                         accent: tokens.memoryAccent,
                         tokens: tokens
@@ -1108,6 +1082,7 @@ struct DashboardPanelView: View {
     }
 
     private func liquidMetricCell(
+        symbol: String?,
         title: String,
         formatted: String,
         accent: Color,
@@ -1116,13 +1091,19 @@ struct DashboardPanelView: View {
         let parts = splitMetricValueAndUnit(formatted)
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 4) {
-                Capsule(style: .continuous)
-                    .fill(accent)
-                    .frame(width: 9, height: 2.5)
-                    .shadow(color: accent.opacity(0.6), radius: 2)
+                if let symbol {
+                    Text(symbol)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                        .shadow(color: accent.opacity(0.45), radius: 2)
+                } else {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5, height: 5)
+                        .shadow(color: accent.opacity(0.55), radius: 2)
+                }
                 Text(title)
-                    .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.5)
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(tokens.secondaryText)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -1146,45 +1127,30 @@ struct DashboardPanelView: View {
 
     private func hardwareFaceplateHeader(tokens: PanelThemeTokens) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    let revText = appState.coreVersion == "—" ? "STANDBY" : "REV v\(appState.coreVersion)"
-                    Text("SB-CORE // \(revText)")
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .tracking(0.7)
+            HStack(spacing: 6) {
+                // Machined status LED
+                Circle()
+                    .fill(statusDotColor(tokens: tokens))
+                    .frame(width: 7, height: 7)
+                    .shadow(
+                        color: appState.connectionState.isConnected
+                            ? statusDotColor(tokens: tokens).opacity(tokens.isDark ? 0.85 : 0.55)
+                            : .clear,
+                        radius: 3
+                    )
+
+                Text(statusLabel)
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(tokens.primaryText)
+
+                if let versionText = coreVersionBadgeText {
+                    Text(versionText)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(tokens.secondaryText)
                         .lineLimit(1)
-
-                    checkUpdateIconButton(tokens: tokens)
                 }
 
-                HStack(spacing: 6) {
-                    // Machined status LED
-                    Circle()
-                        .fill(statusDotColor(tokens: tokens))
-                        .frame(width: 7, height: 7)
-                        .shadow(
-                            color: appState.connectionState.isConnected
-                                ? statusDotColor(tokens: tokens).opacity(tokens.isDark ? 0.85 : 0.55)
-                                : .clear,
-                            radius: 3
-                        )
-
-                    Text(statusLabel)
-                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(tokens.primaryText)
-
-                    Text(takeoverTagText)
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(tokens.hardwareOrange)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(tokens.recessedWell, in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
-                                .strokeBorder(tokens.chassisBorder, lineWidth: 0.7)
-                        )
-                }
+                checkUpdateIconButton(tokens: tokens)
             }
 
             Spacer(minLength: 4)
@@ -1200,48 +1166,33 @@ struct DashboardPanelView: View {
             .help(powerButtonHelpText)
         }
         .padding(.horizontal, 12)
+        .padding(.vertical, 2)
     }
 
     private func hardwareSelectorBank(tokens: PanelThemeTokens) -> some View {
         VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                Text("ROUTE")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 42, alignment: .leading)
-
-                ThemedSegmentedControl(
-                    items: routingSegmentItems,
-                    selected: selectedRoutingMode,
-                    tokens: tokens,
-                    isDisabled: !appState.connectionState.isConnected,
-                    height: 27
-                ) { mode in
-                    appState.setClashMode(mode)
-                }
+            ThemedSegmentedControl(
+                items: routingSegmentItems,
+                selected: selectedRoutingMode,
+                tokens: tokens,
+                isDisabled: !appState.connectionState.isConnected,
+                height: 27
+            ) { mode in
+                appState.setClashMode(mode)
             }
 
-            HStack(spacing: 8) {
-                Text("LINK")
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 42, alignment: .leading)
-
-                ThemedSegmentedControl(
-                    items: takeoverSegmentItems,
-                    selected: appState.takeoverMode,
-                    tokens: tokens,
-                    isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
-                    height: 27
-                ) { mode in
-                    Task { await appState.setTakeoverMode(mode) }
-                }
-                .help(appState.helperInstalled
-                      ? L10n.t("panel.takeover.help.enabled")
-                      : L10n.t("panel.takeover.help.disabled"))
+            ThemedSegmentedControl(
+                items: takeoverSegmentItems,
+                selected: appState.takeoverMode,
+                tokens: tokens,
+                isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                height: 27
+            ) { mode in
+                Task { await appState.setTakeoverMode(mode) }
             }
+            .help(appState.helperInstalled
+                  ? L10n.t("panel.takeover.help.enabled")
+                  : L10n.t("panel.takeover.help.disabled"))
         }
         .padding(.horizontal, 12)
     }
@@ -1256,17 +1207,19 @@ struct DashboardPanelView: View {
         let showSession = appState.showSessionTraffic
 
         return VStack(spacing: 8) {
-            // RX DOWN | TX UP | MEM monospaced instrument readouts
+            // Down / Up / Memory localized instrument readouts
             HStack(spacing: 0) {
                 hardwareDisplayMetric(
-                    label: "RX DOWN",
+                    symbol: "↓",
+                    label: L10n.t("panel.metric.download"),
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
                     accent: tokens.downloadAccent,
                     tokens: tokens
                 )
                 Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
                 hardwareDisplayMetric(
-                    label: "TX UP",
+                    symbol: "↑",
+                    label: L10n.t("panel.metric.upload"),
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
                     accent: tokens.uploadAccent,
                     tokens: tokens
@@ -1274,7 +1227,8 @@ struct DashboardPanelView: View {
                 .padding(.leading, 8)
                 Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
                 hardwareDisplayMetric(
-                    label: "MEM",
+                    symbol: nil,
+                    label: L10n.t("panel.metric.memory"),
                     formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
                     accent: tokens.memoryAccent,
                     tokens: tokens
@@ -1334,6 +1288,7 @@ struct DashboardPanelView: View {
     }
 
     private func hardwareDisplayMetric(
+        symbol: String?,
         label: String,
         formatted: String,
         accent: Color,
@@ -1341,13 +1296,18 @@ struct DashboardPanelView: View {
     ) -> some View {
         let parts = splitMetricValueAndUnit(formatted)
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 4) {
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(accent)
-                    .frame(width: 4, height: 6)
+            HStack(spacing: 3.5) {
+                if let symbol {
+                    Text(symbol)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                } else {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(accent)
+                        .frame(width: 4, height: 6)
+                }
                 Text(label)
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .tracking(0.5)
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(tokens.displayMutedText)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -1371,6 +1331,7 @@ struct DashboardPanelView: View {
     // MARK: - Shared Telemetry Column & Session / Quota Bars
 
     private func telemetryColumn(
+        symbol: String?,
         title: String,
         formatted: String,
         accent: Color,
@@ -1380,13 +1341,18 @@ struct DashboardPanelView: View {
     ) -> some View {
         let parts = splitMetricValueAndUnit(formatted)
         return VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 4) {
-                Circle()
-                    .fill(accent)
-                    .frame(width: 5, height: 5)
+            HStack(spacing: 3.5) {
+                if let symbol {
+                    Text(symbol)
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(accent)
+                } else {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5, height: 5)
+                }
                 Text(title)
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .tracking(0.5)
+                    .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(tokens.secondaryText)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -1456,10 +1422,10 @@ struct DashboardPanelView: View {
 
         return VStack(spacing: 4) {
             HStack {
-                Text(usesDisplayPalette ? "SESSION" : L10n.t("panel.session_traffic"))
+                Text(L10n.t("panel.session_traffic"))
                     .font(
                         usesDisplayPalette
-                            ? .system(size: 9, weight: .bold, design: .monospaced)
+                            ? .system(size: 9.5, weight: .semibold)
                             : .system(size: 10.5, weight: .medium)
                     )
                     .foregroundStyle(labelColor)
@@ -1537,19 +1503,12 @@ struct DashboardPanelView: View {
     private func proxyGroupsHeader(tokens: PanelThemeTokens) -> some View {
         let ordered = appState.orderedGroups
         let isAnyTesting = !appState.testingGroupTags.isEmpty
-        let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : L10n.t("panel.groups.header")
-        let countText = tokens.isHardware
-            ? "\(ordered.count) CH · \(appState.connectionsOut) CONN"
-            : L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
+        let titleText = L10n.t("panel.groups.header")
+        let countText = L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
 
         return HStack(spacing: 6) {
             Text(titleText)
-                .font(
-                    tokens.isHardware
-                        ? .system(size: 9.5, weight: .bold, design: .monospaced)
-                        : .system(size: 10.5, weight: .semibold)
-                )
-                .tracking(tokens.isHardware ? 0.6 : 0)
+                .font(.system(size: tokens.isHardware ? 10 : 10.5, weight: .semibold))
                 .foregroundStyle(tokens.secondaryText)
                 .lineLimit(1)
 
@@ -2149,25 +2108,28 @@ struct DashboardPanelView: View {
     }
 
     private func footerActionRow(tokens: PanelThemeTokens) -> some View {
-        let dashTitle = tokens.isHardware ? "DASH ↗" : "Dashboard ↗"
-        let envTitle: String = {
-            if uiState.copiedProxyEnv {
-                return tokens.isHardware ? "OK ✓" : L10n.t("panel.footer.copied")
-            }
-            return tokens.isHardware ? "ENV" : "Proxy Env"
-        }()
+        let dashTitle = L10n.t("panel.footer.dashboard")
+        let envTitle = uiState.copiedProxyEnv
+            ? L10n.t("panel.footer.copied")
+            : L10n.t("panel.footer.proxy_env")
 
         return HStack(spacing: 6) {
             HStack(spacing: 5) {
                 Circle()
                     .fill(statusDotColor(tokens: tokens))
                     .frame(width: 5.5, height: 5.5)
-                Text(appState.endpointHostPortDisplay)
-                    .font(.system(size: 10, design: .monospaced))
+                Text(footerStatusLabel)
+                    .font(
+                        tokens.isHardware
+                            ? .system(size: 10, weight: .semibold, design: .monospaced)
+                            : .system(size: 10.5, weight: .medium)
+                    )
                     .foregroundStyle(tokens.secondaryText)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
+            .contentShape(Rectangle())
+            .help(L10n.f("panel.footer.endpoint_help", appState.endpointHostPortDisplay))
             .layoutPriority(1)
 
             Spacer(minLength: 4)
@@ -2178,7 +2140,7 @@ struct DashboardPanelView: View {
                 Text(dashTitle)
                     .font(
                         tokens.isHardware
-                            ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                            ? .system(size: 9.5, weight: .semibold, design: .monospaced)
                             : .system(size: 10.5, weight: .medium)
                     )
             }
@@ -2205,7 +2167,7 @@ struct DashboardPanelView: View {
                 Text(envTitle)
                     .font(
                         tokens.isHardware
-                            ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                            ? .system(size: 9.5, weight: .semibold, design: .monospaced)
                             : .system(size: 10.5, weight: uiState.copiedProxyEnv ? .semibold : .medium)
                     )
             }
