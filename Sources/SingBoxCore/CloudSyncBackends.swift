@@ -52,7 +52,7 @@ public struct ICloudDriveSyncBackend: CloudSyncBackend {
             try? fm.removeItem(at: probe)
             throw CloudSyncError.directoryNotWritable(dir.path)
         }
-        return "iCloud Drive 同步目录可用：\(dir.path)"
+        return L10n.f("sync_backend.icloud_ready_path", dir.path)
     }
 
     public func readFile(named name: String) async throws -> Data? {
@@ -79,7 +79,7 @@ public struct ICloudDriveSyncBackend: CloudSyncBackend {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: url, options: [.atomic])
         } catch let e as CloudSyncError { throw e }
-        catch { throw CloudSyncError.networkError("写入本地同步文件失败：\(error.localizedDescription)") }
+        catch { throw CloudSyncError.networkError(L10n.f("sync_error.local_write_failed", error.localizedDescription)) }
     }
 
     public func deleteFile(named name: String) async throws {
@@ -138,7 +138,7 @@ public struct WebDAVSyncBackend: CloudSyncBackend {
         let (data, resp): (Data, URLResponse)
         do { (data, resp) = try await session.data(for: req) }
         catch { throw CloudSyncError.networkError(error.localizedDescription) }
-        guard let http = resp as? HTTPURLResponse else { throw CloudSyncError.networkError("服务器响应格式异常") }
+        guard let http = resp as? HTTPURLResponse else { throw CloudSyncError.networkError(L10n.t("sync_error.invalid_server_response")) }
         return (data, http)
     }
 
@@ -168,12 +168,12 @@ public struct WebDAVSyncBackend: CloudSyncBackend {
             guard (200...299).contains(resp2.statusCode) || resp2.statusCode == 207 || resp2.statusCode == 405 else {
                 throw CloudSyncError.httpStatus(resp2.statusCode)
             }
-            return "WebDAV 连接成功，已创建同步目录"
+            return L10n.t("sync_backend.webdav_connected_created")
         }
         guard (200...299).contains(resp.statusCode) || resp.statusCode == 207 else {
             throw CloudSyncError.httpStatus(resp.statusCode)
         }
-        return "WebDAV 连接成功"
+        return L10n.t("sync_backend.webdav_connected")
     }
 
     public func readFile(named name: String) async throws -> Data? {

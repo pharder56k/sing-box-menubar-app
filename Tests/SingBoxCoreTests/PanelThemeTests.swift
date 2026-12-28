@@ -44,15 +44,22 @@ struct PanelThemeTests {
         #expect(AppSettings(defaults: defaults).panelTheme == .liquidKinetic)
     }
 
-    @Test("CaseIterable contains all three cases with expected copy")
+    @Test("CaseIterable contains all three cases with expected bilingual copy")
     func caseIterableAndCopy() {
         #expect(PanelTheme.allCases == [.classic, .liquidKinetic, .tactileHardware])
-        #expect(PanelTheme.classic.displayName == "经典仪表")
-        #expect(PanelTheme.classic.shortSubtitle == "深海岩蓝 · 原版精修")
-        #expect(PanelTheme.liquidKinetic.displayName == "流光玻璃")
-        #expect(PanelTheme.liquidKinetic.shortSubtitle == "琉璃分舱 · 变速流光")
-        #expect(PanelTheme.tactileHardware.displayName == "复古硬件")
-        #expect(PanelTheme.tactileHardware.shortSubtitle == "阳极铝 · 反射液晶 / OLED")
+        L10n.withLanguage(.zhHans) {
+            #expect(PanelTheme.classic.displayName == "经典仪表")
+            #expect(PanelTheme.classic.shortSubtitle == "深海岩蓝 · 原版精修")
+            #expect(PanelTheme.liquidKinetic.displayName == "流光玻璃")
+            #expect(PanelTheme.liquidKinetic.shortSubtitle == "琉璃分舱 · 变速流光")
+            #expect(PanelTheme.tactileHardware.displayName == "复古硬件")
+            #expect(PanelTheme.tactileHardware.shortSubtitle == "阳极铝 · 反射液晶 / OLED")
+        }
+        L10n.withLanguage(.en) {
+            #expect(PanelTheme.classic.displayName == "Classic")
+            #expect(PanelTheme.liquidKinetic.displayName == "Flow")
+            #expect(PanelTheme.tactileHardware.displayName == "Tactile")
+        }
     }
 
     @Test("Codable round-trip succeeds for every case")

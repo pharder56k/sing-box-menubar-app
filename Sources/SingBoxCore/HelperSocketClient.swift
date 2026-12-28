@@ -17,17 +17,17 @@ public enum HelperClientError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .helperNotInstalled(let path):
-            return "尚未安装本机守护服务（未找到 \(path)），请运行 scripts/install-daemon.sh 启用启停与安全更新。"
+            return L10n.f("helper_client.not_installed", path)
         case .connectionFailed(let reason):
-            return "无法连接本机守护服务：\(reason)"
+            return L10n.f("helper_client.connection_failed", reason)
         case .timeout:
-            return "守护服务响应超时，请稍后重试。"
+            return L10n.t("helper_client.timeout")
         case .invalidResponse(let reason):
-            return "守护服务返回了无效响应：\(reason)"
+            return L10n.f("helper_client.invalid_response", reason)
         case .externalConflict(let pids, let message):
             if !message.isEmpty { return message }
             let pidList = pids.map(String.init).joined(separator: ", ")
-            return "检测到外部 sing-box 进程正在运行（PID: \(pidList)），已阻止启动以避免双 TUN 冲突。"
+            return L10n.f("helper_client.external_conflict", pidList)
         case .daemonError(_, let message):
             return message
         }
@@ -141,7 +141,7 @@ public extension HelperManaging {
             }
             throw HelperClientError.daemonError(
                 code: response.code,
-                message: response.message ?? "守护服务操作失败"
+                message: response.message ?? L10n.t("helper_client.operation_failed")
             )
         }
     }
@@ -149,7 +149,7 @@ public extension HelperManaging {
     private func unwrapStatus(from response: HelperResponse) throws -> HelperStatusPayload {
         try validateResponseOK(response)
         guard let status = response.status else {
-            throw HelperClientError.invalidResponse("缺少 status 字段")
+            throw HelperClientError.invalidResponse(L10n.t("helper_client.missing_status_field"))
         }
         return status
     }
@@ -163,7 +163,7 @@ enum UnixSocketAddressHelper {
         let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
         let utf8 = Array(path.utf8)
         guard !utf8.isEmpty, utf8.count < maxLen else {
-            throw HelperClientError.connectionFailed("Unix Socket 路径无效或过长（\(utf8.count) >= \(maxLen)）")
+            throw HelperClientError.connectionFailed(L10n.f("helper_client.socket_path_too_long", utf8.count, maxLen))
         }
 
         withUnsafeMutableBytes(of: &addr.sun_path) { rawBuffer in
@@ -203,7 +203,7 @@ enum UnixSocketAddressHelper {
                     throw HelperClientError.connectionFailed(String(cString: strerror(errno)))
                 }
                 if written == 0 {
-                    throw HelperClientError.connectionFailed("连接意外关闭")
+                    throw HelperClientError.connectionFailed(L10n.t("helper_client.connection_closed"))
                 }
                 totalWritten += written
             }
@@ -249,7 +249,7 @@ enum UnixSocketAddressHelper {
                 break
             }
             if accumulated.count + count > maxBytes {
-                throw HelperClientError.invalidResponse("响应超出大小限制")
+                throw HelperClientError.invalidResponse(L10n.t("helper_client.response_too_large"))
             }
             accumulated.append(contentsOf: buffer[0..<count])
             if let newlineIdx = accumulated.firstIndex(of: 0x0A) {
@@ -311,7 +311,7 @@ public final class HelperSocketClient: HelperManaging, @unchecked Sendable {
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
-            throw HelperClientError.connectionFailed("创建 Socket 失败：\(String(cString: strerror(errno)))")
+            throw HelperClientError.connectionFailed(L10n.f("helper_client.socket_create_failed", String(cString: strerror(errno))))
         }
         defer { _ = Darwin.close(fd) }
 
@@ -330,10 +330,10 @@ public final class HelperSocketClient: HelperManaging, @unchecked Sendable {
                 throw HelperClientError.helperNotInstalled(socketPath: socketPath)
             }
             if err == EACCES || err == EPERM {
-                throw HelperClientError.connectionFailed("无权访问守护进程 Socket（权限校验未通过）")
+                throw HelperClientError.connectionFailed(L10n.t("helper_client.socket_permission_denied"))
             }
             if err == ECONNREFUSED {
-                throw HelperClientError.connectionFailed("守护进程未运行或 Socket 无响应（ECONNREFUSED）")
+                throw HelperClientError.connectionFailed(L10n.t("helper_client.socket_connection_refused"))
             }
             throw HelperClientError.connectionFailed(String(cString: strerror(err)))
         }
@@ -341,7 +341,7 @@ public final class HelperSocketClient: HelperManaging, @unchecked Sendable {
         try UnixSocketAddressHelper.writeAll(fd: fd, data: payloadData)
         let responseData = try UnixSocketAddressHelper.readLine(fd: fd, deadlineSeconds: timeout)
         guard !responseData.isEmpty else {
-            throw HelperClientError.invalidResponse("守护进程关闭连接且未返回数据")
+            throw HelperClientError.invalidResponse(L10n.t("helper_client.closed_without_data"))
         }
 
         do {

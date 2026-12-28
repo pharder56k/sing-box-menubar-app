@@ -278,7 +278,9 @@ struct HelperConfigSyncTests {
         )
 
         let exportURL = sandbox.stagingDir.appendingPathComponent("exported-config.json")
-        let resp = await engine.handle(HelperRequest(command: .exportConfig, stagedConfigPath: exportURL.path))
+        let resp = await L10n.withLanguage(.zhHans) {
+            await engine.handle(HelperRequest(command: .exportConfig, stagedConfigPath: exportURL.path))
+        }
         #expect(resp.ok == true)
         #expect(resp.message == "当前配置已安全导出")
         #expect(resp.status != nil)

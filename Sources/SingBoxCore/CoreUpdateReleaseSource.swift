@@ -34,19 +34,19 @@ public enum CoreReleaseFetchError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .insecureURL(let raw):
-            return "拒绝非 HTTPS 下载或重定向地址：\(raw)"
+            return L10n.f("core_fetch_error.insecure_url", raw)
         case .httpError(let code):
-            return "下载 sing-box 发布包失败（HTTP \(code)）"
+            return L10n.f("core_fetch_error.http_error", code)
         case .releaseAssetNotFound(let desc):
-            return "未在 GitHub Release 中找到匹配资产：\(desc)"
+            return L10n.f("core_fetch_error.asset_not_found", desc)
         case .checksumMissing:
-            return "发布源缺少 SHA256 校验值，已按安全策略拒绝更新"
+            return L10n.t("core_fetch_error.checksum_missing")
         case .checksumMismatch(let expected, let actual):
-            return "SHA256 校验失败（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已中止更新"
+            return L10n.f("update_error.checksum_mismatch", String(expected.prefix(12)), String(actual.prefix(12)))
         case .unsafeArchiveEntry(let entry):
-            return "压缩包包含不安全条目（\(entry)），已拒绝解压"
+            return L10n.f("core_fetch_error.unsafe_archive_entry", entry)
         case .extractionFailed(let reason):
-            return "解压或定位 sing-box 二进制失败：\(reason)"
+            return L10n.f("core_fetch_error.extraction_failed", reason)
         }
     }
 }
@@ -194,7 +194,7 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
         if let targetVersion, !targetVersion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let trimmed = targetVersion.trimmingCharacters(in: .whitespacesAndNewlines)
             guard HelperRequest.isValidVersionTag(trimmed) else {
-                throw CoreReleaseFetchError.releaseAssetNotFound("无效版本号 \(trimmed)")
+                throw CoreReleaseFetchError.releaseAssetNotFound(L10n.f("core_fetch_error.invalid_version_tag", trimmed))
             }
             let tag = trimmed.hasPrefix("v") ? trimmed : "v\(trimmed)"
             metadataURL = URL(string: "https://api.github.com/repos/SagerNet/sing-box/releases/tags/\(tag)")!
@@ -268,10 +268,10 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             if line.isEmpty { continue }
             guard let firstChar = line.first else { continue }
             guard firstChar == "-" || firstChar == "d" else {
-                throw CoreReleaseFetchError.unsafeArchiveEntry("禁止的归档条目类型 '\(firstChar)': \(line)")
+                throw CoreReleaseFetchError.unsafeArchiveEntry(L10n.f("core_fetch_error.disallowed_entry_type", String(firstChar), line))
             }
             if line.contains(" -> ") || line.contains(" link to ") {
-                throw CoreReleaseFetchError.unsafeArchiveEntry("禁止的链接条目：\(line)")
+                throw CoreReleaseFetchError.unsafeArchiveEntry(L10n.f("core_fetch_error.disallowed_link_entry", line))
             }
         }
     }
@@ -284,7 +284,7 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             workingDirectory: stagingDirectory
         )
         guard verboseResult.exitCode == 0 else {
-            throw CoreReleaseFetchError.extractionFailed("无法校验归档类型：\(verboseResult.truncatedCombinedOutput())")
+            throw CoreReleaseFetchError.extractionFailed(L10n.f("core_fetch_error.verify_archive_types_failed", verboseResult.truncatedCombinedOutput()))
         }
         try validateTarVerboseListing(verboseResult.combinedOutput)
 
@@ -295,7 +295,7 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             workingDirectory: stagingDirectory
         )
         guard listResult.exitCode == 0 else {
-            throw CoreReleaseFetchError.extractionFailed("无法校验归档路径：\(listResult.truncatedCombinedOutput())")
+            throw CoreReleaseFetchError.extractionFailed(L10n.f("core_fetch_error.verify_archive_paths_failed", listResult.truncatedCombinedOutput()))
         }
 
         for rawLine in listResult.stdout.split(whereSeparator: \.isNewline) {
@@ -342,18 +342,18 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
             options: [.skipsHiddenFiles]
         ) else {
-            throw CoreReleaseFetchError.extractionFailed("无法遍历解压目录")
+            throw CoreReleaseFetchError.extractionFailed(L10n.t("core_fetch_error.enumerate_dir_failed"))
         }
 
         for case let fileURL as URL in enumerator {
             guard fileURL.lastPathComponent == "sing-box" else { continue }
             let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values?.isSymbolicLink != true, values?.isRegularFile == true else {
-                throw CoreReleaseFetchError.unsafeArchiveEntry("解压出的 sing-box 不是普通文件或为符号链接")
+                throw CoreReleaseFetchError.unsafeArchiveEntry(L10n.t("core_fetch_error.binary_not_regular"))
             }
             let canonicalFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
             guard canonicalFile.path.hasPrefix(extractPrefix) else {
-                throw CoreReleaseFetchError.unsafeArchiveEntry("解压路径逃逸出临时目录：\(canonicalFile.path)")
+                throw CoreReleaseFetchError.unsafeArchiveEntry(L10n.f("core_fetch_error.path_escape", canonicalFile.path))
             }
 
             let dest = stagingDirectory.appendingPathComponent("sing-box-staged")
@@ -365,7 +365,7 @@ public final class GitHubCoreReleaseFetcher: CoreReleaseFetching, @unchecked Sen
             return dest
         }
 
-        throw CoreReleaseFetchError.extractionFailed("压缩包中未找到 sing-box 可执行文件")
+        throw CoreReleaseFetchError.extractionFailed(L10n.t("core_fetch_error.binary_missing"))
     }
 
     private func downloadHTTPS(url: URL, accept: String?) async throws -> Data {

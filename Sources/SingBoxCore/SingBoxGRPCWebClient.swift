@@ -215,7 +215,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         let (data, response) = try await executeUnaryDataTask(for: request)
 
         guard let http = response as? HTTPURLResponse else {
-            throw ProxyBackendError.transport("无效的 HTTP 响应")
+            throw ProxyBackendError.transport(L10n.t("core_error.invalid_http_response"))
         }
         try Self.validateHTTPResponse(http)
 
@@ -228,7 +228,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
         do {
             frames = try GRPCWebCodec.decodeFrames(from: data)
         } catch {
-            throw ProxyBackendError.decodeFailed("gRPC-Web 帧解析错误：\(error)")
+            throw ProxyBackendError.decodeFailed(L10n.f("core_error.grpc_frame_decode_failed", String(describing: error)))
         }
 
         var messageData = Data()
@@ -293,7 +293,7 @@ public final class SingBoxGRPCWebClient: ProxyBackendProtocol, @unchecked Sendab
                     }
 
                     guard let data, let response else {
-                        resumeGuard.resume(throwing: ProxyBackendError.transport("空的 HTTP 响应"))
+                        resumeGuard.resume(throwing: ProxyBackendError.transport(L10n.t("core_error.empty_http_response")))
                         return
                     }
                     resumeGuard.resume(returning: (data, response))
@@ -779,7 +779,7 @@ private final class GRPCWebStreamTaskDelegate<T: Sendable>: NSObject, URLSession
 
     func handleResponse(_ response: URLResponse) -> URLSession.ResponseDisposition {
         guard let http = response as? HTTPURLResponse else {
-            finish(throwing: ProxyBackendError.transport("无效的 HTTP 流响应"))
+            finish(throwing: ProxyBackendError.transport(L10n.t("core_error.invalid_http_stream_response")))
             return .cancel
         }
 
@@ -812,7 +812,7 @@ private final class GRPCWebStreamTaskDelegate<T: Sendable>: NSObject, URLSession
             } catch let error as ProxyBackendError {
                 terminalError = error
             } catch {
-                terminalError = ProxyBackendError.decodeFailed("gRPC-Web 流解析错误：\(error)")
+                terminalError = ProxyBackendError.decodeFailed(L10n.f("core_error.grpc_stream_decode_failed", String(describing: error)))
             }
         }
         lock.unlock()

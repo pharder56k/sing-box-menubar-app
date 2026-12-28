@@ -9,7 +9,7 @@ public enum SyncBackendKind: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var displayName: String {
         switch self {
-        case .disabled: return "未启用"
+        case .disabled: return L10n.t("sync_backend.disabled")
         case .icloudDrive: return "iCloud Drive"
         case .webdav: return "WebDAV"
         }
@@ -17,9 +17,9 @@ public enum SyncBackendKind: String, Codable, CaseIterable, Identifiable, Sendab
 
     public var shortDescription: String {
         switch self {
-        case .disabled: return "不同步配置到云端"
-        case .icloudDrive: return "通过 iCloud Drive 在你的 Mac 间同步"
-        case .webdav: return "通过自建 WebDAV 服务器同步（如 NAS）"
+        case .disabled: return L10n.t("sync_backend.disabled.desc")
+        case .icloudDrive: return L10n.t("sync_backend.icloud.desc")
+        case .webdav: return L10n.t("sync_backend.webdav.desc")
         }
     }
 }
@@ -28,6 +28,7 @@ public struct SyncAppProfileSnapshot: Codable, Equatable, Sendable {
     public var schemaVersion: Int
     public var panelTheme: PanelTheme
     public var appearanceMode: AppearanceMode
+    public var appLanguage: AppLanguage
     public var showMenuBarSpeed: Bool
     public var showUpdateBadge: Bool
     public var showQuotaBars: Bool
@@ -43,6 +44,7 @@ public struct SyncAppProfileSnapshot: Codable, Equatable, Sendable {
         schemaVersion: Int = 1,
         panelTheme: PanelTheme = .liquidKinetic,
         appearanceMode: AppearanceMode = .system,
+        appLanguage: AppLanguage = .system,
         showMenuBarSpeed: Bool = true,
         showUpdateBadge: Bool = true,
         showQuotaBars: Bool = true,
@@ -57,6 +59,7 @@ public struct SyncAppProfileSnapshot: Codable, Equatable, Sendable {
         self.schemaVersion = schemaVersion
         self.panelTheme = panelTheme
         self.appearanceMode = appearanceMode
+        self.appLanguage = appLanguage
         self.showMenuBarSpeed = showMenuBarSpeed
         self.showUpdateBadge = showUpdateBadge
         self.showQuotaBars = showQuotaBars
@@ -70,7 +73,7 @@ public struct SyncAppProfileSnapshot: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case schemaVersion, panelTheme, appearanceMode, showMenuBarSpeed, showUpdateBadge
+        case schemaVersion, panelTheme, appearanceMode, appLanguage, showMenuBarSpeed, showUpdateBadge
         case showQuotaBars, showSessionTraffic, groupOrder, hiddenGroupTags, expandedGroupTags
         case proxyEnvTemplate, subscriptionSources, subscriptionRefreshFrequency
     }
@@ -80,6 +83,7 @@ public struct SyncAppProfileSnapshot: Codable, Equatable, Sendable {
         schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
         panelTheme = try c.decodeIfPresent(PanelTheme.self, forKey: .panelTheme) ?? .liquidKinetic
         appearanceMode = try c.decodeIfPresent(AppearanceMode.self, forKey: .appearanceMode) ?? .system
+        appLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .system
         showMenuBarSpeed = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarSpeed) ?? true
         showUpdateBadge = try c.decodeIfPresent(Bool.self, forKey: .showUpdateBadge) ?? true
         showQuotaBars = try c.decodeIfPresent(Bool.self, forKey: .showQuotaBars) ?? true
@@ -187,26 +191,30 @@ public enum CloudSyncError: Error, LocalizedError, Equatable, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .invalidPath(let p): return "同步路径无效：\(p)"
-        case .icloudUnavailable: return "iCloud Drive 不可用，请确认已登录 iCloud 且 iCloud Drive 已开启"
-        case .directoryNotWritable(let p): return "同步目录不可写：\(p)"
-        case .invalidFilename(let n): return "文件名不合法（不允许路径分隔符或 ..）：\(n)"
-        case .fileNotFound(let n): return "远端文件不存在：\(n)"
-        case .invalidWebDAVURL: return "WebDAV 地址不合法，请输入完整的 http:// 或 https:// 地址"
-        case .unsupportedScheme(let s): return "WebDAV 地址协议不支持：\(s.isEmpty ? "（空）" : s)，仅支持 http 和 https"
-        case .authenticationFailed: return "WebDAV 账号或密码错误，认证失败"
-        case .networkError(let m): return "网络错误：\(m)"
-        case .httpStatus(let c): return "服务器返回错误状态码 \(c)"
-        case .missingPassphrase: return "尚未设置同步加密口令，请先在设置中填写口令"
-        case .decryptionFailed: return "解密失败：口令可能不正确，或同步文件已损坏"
-        case .incompatibleVersion(let v): return "远端同步数据版本不兼容（版本 \(v)），请升级应用后重试"
-        case .invalidManifest: return "远端 manifest.json 损坏或格式不 recognized"
-        case .invalidData(let m): return "数据校验失败：\(m)"
+        case .invalidPath(let p): return L10n.f("sync_error.invalid_path", p)
+        case .icloudUnavailable: return L10n.t("sync_error.icloud_unavailable")
+        case .directoryNotWritable(let p): return L10n.f("sync_error.dir_not_writable", p)
+        case .invalidFilename(let n): return L10n.f("sync_error.invalid_filename", n)
+        case .fileNotFound(let n): return L10n.f("sync_error.file_not_found", n)
+        case .invalidWebDAVURL: return L10n.t("sync_error.invalid_webdav_url")
+        case .unsupportedScheme(let s):
+            return L10n.f("sync_error.unsupported_scheme", s.isEmpty ? L10n.t("common.empty_paren") : s)
+        case .authenticationFailed: return L10n.t("sync_error.auth_failed")
+        case .networkError(let m): return L10n.f("sync_error.network", m)
+        case .httpStatus(let c): return L10n.f("sync_error.http_status", c)
+        case .missingPassphrase: return L10n.t("sync_error.missing_passphrase")
+        case .decryptionFailed: return L10n.t("sync_error.decryption_failed")
+        case .incompatibleVersion(let v): return L10n.f("sync_error.incompatible_version", v)
+        case .invalidManifest: return L10n.t("sync_error.invalid_manifest")
+        case .invalidData(let m): return L10n.f("sync_error.invalid_data", m)
         case .conflictDetected(let d, let t, let r):
-            let f = DateFormatter(); f.locale = Locale(identifier: "zh_CN"); f.dateStyle = .medium; f.timeStyle = .short
-            return "检测到冲突：另一台设备「\(d)」已同步更新（修订 \(r)，时间 \(f.string(from: t))），已阻止覆盖。请先检查更新后再同步。"
-        case .remoteFileMissing(let n): return "远端缺少应有文件：\(n)，可能尚未上传完整"
-        case .hashMismatch(let field): return "数据校验失败：\(field) 的 SHA-256 与清单不一致，文件可能已损坏"
+            let f = DateFormatter()
+            f.locale = L10n.effectiveLocale
+            f.dateStyle = .medium
+            f.timeStyle = .short
+            return L10n.f("sync_error.conflict_detected", d, r, f.string(from: t))
+        case .remoteFileMissing(let n): return L10n.f("sync_error.remote_file_missing", n)
+        case .hashMismatch(let field): return L10n.f("sync_error.hash_mismatch", field)
         }
     }
 }

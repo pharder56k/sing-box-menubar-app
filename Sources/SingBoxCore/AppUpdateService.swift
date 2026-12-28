@@ -54,11 +54,11 @@ public enum AppUpdateProgress: Equatable, Sendable {
         switch self {
         case .downloading(let progress):
             let percent = Int(round(min(1.0, max(0.0, progress)) * 100.0))
-            return "正在下载 \(percent)%"
+            return L10n.f("update_progress.downloading", percent)
         case .verifying:
-            return "正在校验…"
+            return L10n.t("update_progress.verifying")
         case .staging:
-            return "正在暂存安装…"
+            return L10n.t("update_progress.staging")
         }
     }
 }
@@ -108,39 +108,39 @@ public enum AppUpdateError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .httpStatus(let code):
-            return "查询 GitHub Releases 失败（HTTP \(code)）"
+            return L10n.f("update_error.github_http", code)
         case .invalidPayload:
-            return "无法解析 GitHub Releases 响应"
+            return L10n.t("update_error.github_invalid_payload")
         case .invalidVersion(let raw):
-            return "非法版本号（已拒绝）：\(raw)"
+            return L10n.f("update_error.invalid_version", raw)
         case .releaseUnavailable:
-            return "GitHub 上暂无可用稳定版发布（忽略了 draft / prerelease）"
+            return L10n.t("update_error.release_unavailable")
         case .dmgAssetNotFound:
-            return "GitHub Release 中未找到 .dmg 安装包资产"
+            return L10n.t("update_error.dmg_not_found")
         case .sha256AssetNotFound:
-            return "GitHub Release 中未找到 .dmg.sha256 校验资产"
+            return L10n.t("update_error.sha256_not_found")
         case .checksumUnavailable:
-            return "缺少 SHA256 校验值，已按安全策略拒绝更新"
+            return L10n.t("update_error.checksum_unavailable")
         case .checksumMismatch(let expected, let actual):
-            return "SHA256 校验失败（期望 \(expected.prefix(12))…，实际 \(actual.prefix(12))…），已中止更新"
+            return L10n.f("update_error.checksum_mismatch", String(expected.prefix(12)), String(actual.prefix(12)))
         case .insecureURL(let raw):
-            return "拒绝非 HTTPS 下载地址：\(raw)"
+            return L10n.f("update_error.insecure_url", raw)
         case .downloadFailed(let reason):
-            return "下载安装包失败：\(reason)"
+            return L10n.f("update_error.download_failed", reason)
         case .mountFailed(let reason):
-            return "挂载安装镜像失败：\(reason)"
+            return L10n.f("update_error.mount_failed", reason)
         case .detachFailed(let reason):
-            return "卸载安装镜像失败：\(reason)"
+            return L10n.f("update_error.detach_failed", reason)
         case .appBundleNotFound(let mountPoint):
-            return "安装镜像中未找到顶层 .app（挂载点：\(mountPoint)）"
+            return L10n.f("update_error.app_bundle_not_found", mountPoint)
         case .bundleIdentifierMismatch(let actual):
-            return "安装包 Bundle Identifier 不符（期望 com.harder.sing-box-menubar，实际 \(actual)），已拒绝"
+            return L10n.f("update_error.bundle_id_mismatch", actual)
         case .bundleVersionMismatch(let expected, let actual):
-            return "安装包版本不符（期望 \(expected)，实际 \(actual)），已拒绝"
+            return L10n.f("update_error.bundle_version_mismatch", expected, actual)
         case .codesignFailed(let detail):
-            return "安装包代码签名校验失败：\(detail)"
+            return L10n.f("update_error.codesign_failed", detail)
         case .stagingFailed(let reason):
-            return "暂存安装包失败：\(reason)"
+            return L10n.f("update_error.staging_failed", reason)
         }
     }
 }
@@ -557,7 +557,7 @@ public final class AppUpdateService: @unchecked Sendable {
             guard let stagedInfo = Self.readBundleInfo(atAppURL: stagedApp, fileManager: fm),
                   stagedInfo.identifier == Self.bundleIdentifier else {
                 throw AppUpdateError.bundleIdentifierMismatch(
-                    Self.readBundleInfo(atAppURL: stagedApp, fileManager: fm)?.identifier ?? "（缺失）"
+                    Self.readBundleInfo(atAppURL: stagedApp, fileManager: fm)?.identifier ?? L10n.t("common.missing_paren")
                 )
             }
             guard stagedInfo.shortVersion == info.version else {
@@ -618,7 +618,7 @@ public final class AppUpdateService: @unchecked Sendable {
         // for the lifetime of the process and can report a previous version after
         // the bundle contents were replaced at the same path.
         guard let info = Self.readBundleInfo(atAppURL: appURL, fileManager: fm) else {
-            throw AppUpdateError.bundleIdentifierMismatch("（缺失）")
+            throw AppUpdateError.bundleIdentifierMismatch(L10n.t("common.missing_paren"))
         }
         guard info.identifier == Self.bundleIdentifier else {
             throw AppUpdateError.bundleIdentifierMismatch(info.identifier)
@@ -653,7 +653,7 @@ public final class AppUpdateService: @unchecked Sendable {
     private func setSecurePermissions(_ url: URL, mode: mode_t) throws {
         if Darwin.chmod(url.path, mode) != 0 {
             throw AppUpdateError.stagingFailed(
-                "无法设置目录权限 0\(String(mode, radix: 8))：\(String(cString: strerror(errno)))"
+                L10n.f("update_error.chmod_failed", String(mode, radix: 8), String(cString: strerror(errno)))
             )
         }
     }
@@ -677,7 +677,7 @@ public final class AppUpdateService: @unchecked Sendable {
         let delegate = DownloadProgressDelegate(onProgress: onProgress ?? { _ in })
         let (data, response) = try await session.data(for: request, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
-            throw AppUpdateError.downloadFailed("非 HTTP 响应")
+            throw AppUpdateError.downloadFailed(L10n.t("update_error.non_http_response"))
         }
         guard (200...299).contains(http.statusCode) else {
             throw AppUpdateError.downloadFailed("HTTP \(http.statusCode)")

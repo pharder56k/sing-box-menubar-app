@@ -9,10 +9,10 @@ public enum HelperServerError: Error, LocalizedError, Sendable {
 
     public var errorDescription: String? {
         switch self {
-        case .socketCreationFailed(let msg): return "创建 Unix Socket 失败：\(msg)"
-        case .bindFailed(let msg): return "绑定 Unix Socket 失败：\(msg)"
-        case .permissionSetupFailed(let msg): return "设置 Unix Socket 权限或属主失败：\(msg)"
-        case .listenFailed(let msg): return "监听 Unix Socket 失败：\(msg)"
+        case .socketCreationFailed(let msg): return L10n.f("helper_server.socket_create_failed", msg)
+        case .bindFailed(let msg): return L10n.f("helper_server.bind_failed", msg)
+        case .permissionSetupFailed(let msg): return L10n.f("helper_server.permission_failed", msg)
+        case .listenFailed(let msg): return L10n.f("helper_server.listen_failed", msg)
         }
     }
 }
@@ -103,14 +103,14 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
                 let errMsg = String(cString: strerror(errno))
                 _ = Darwin.close(fd)
                 _ = Darwin.unlink(socketPath)
-                throw HelperServerError.permissionSetupFailed("chown 失败：\(errMsg)")
+                throw HelperServerError.permissionSetupFailed(L10n.f("helper_error.chown_failed", errMsg))
             }
         }
         if Darwin.chmod(socketPath, 0o600) != 0 {
             let errMsg = String(cString: strerror(errno))
             _ = Darwin.close(fd)
             _ = Darwin.unlink(socketPath)
-            throw HelperServerError.permissionSetupFailed("chmod 0600 失败：\(errMsg)")
+            throw HelperServerError.permissionSetupFailed(L10n.f("helper_error.chmod_0600_failed", errMsg))
         }
 
         guard Darwin.listen(fd, 16) == 0 else {
@@ -170,7 +170,7 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
             if connectionSlots.wait(timeout: .now() + .milliseconds(200)) == .timedOut {
                 Self.writeResponseAndClose(
                     fd: clientFD,
-                    response: .failure(code: .internalError, message: "守护进程并发连接已满，请稍后重试")
+                    response: .failure(code: .internalError, message: L10n.t("helper_server.too_many_connections"))
                 )
                 continue
             }
@@ -207,7 +207,7 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
         guard Darwin.getpeereid(clientFD, &peerUID, &peerGID) == 0 else {
             writeResponseAndClose(
                 fd: clientFD,
-                response: .failure(code: .unauthorized, message: "无法校验客户端身份（getpeereid 失败）")
+                response: .failure(code: .unauthorized, message: L10n.t("helper_server.getpeereid_failed"))
             )
             releaseSlot()
             return
@@ -216,7 +216,7 @@ public final class HelperUnixSocketServer: @unchecked Sendable {
         guard peerUID == allowedUID || peerUID == 0 else {
             writeResponseAndClose(
                 fd: clientFD,
-                response: .failure(code: .unauthorized, message: "拒绝未授权 UID \(peerUID) 访问 SingBoxHelper")
+                response: .failure(code: .unauthorized, message: L10n.f("helper_server.unauthorized_uid", Int(peerUID)))
             )
             releaseSlot()
             return

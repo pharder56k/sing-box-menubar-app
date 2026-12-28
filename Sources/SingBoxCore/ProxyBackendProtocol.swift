@@ -12,19 +12,19 @@ public enum ProxyBackendError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidURL(let raw):
-            return "无效的 API 地址：\(raw)"
+            return L10n.f("core_error.invalid_url", raw)
         case .nonLoopbackHost(let host):
-            return "安全限制：仅允许连接本机回环地址（127.0.0.1 / localhost / ::1），已拒绝 \(host)"
+            return L10n.f("core_error.non_loopback_host", host)
         case .unauthorized(let msg):
-            return msg.isEmpty ? "API 鉴权失败，请检查 Keychain 中的 Bearer 密钥" : "API 鉴权失败：\(msg)"
+            return msg.isEmpty ? L10n.t("core_error.unauthorized") : L10n.f("core_error.unauthorized_detail", msg)
         case .httpStatus(let code, let msg):
-            return msg.isEmpty ? "HTTP 错误 \(code)" : "HTTP 错误 \(code)：\(msg)"
+            return msg.isEmpty ? L10n.f("core_error.http_status", code) : L10n.f("core_error.http_status_detail", code, msg)
         case .grpcStatus(let code, let msg):
-            return msg.isEmpty ? "gRPC 错误 (\(code))" : "gRPC 错误 (\(code))：\(msg)"
+            return msg.isEmpty ? L10n.f("core_error.grpc_status", code) : L10n.f("core_error.grpc_status_detail", code, msg)
         case .decodeFailed(let reason):
-            return "Protobuf 解码失败：\(reason)"
+            return L10n.f("core_error.decode_failed", reason)
         case .transport(let reason):
-            return "无法连接到 sing-box API：\(reason)"
+            return L10n.f("core_error.transport", reason)
         }
     }
 }

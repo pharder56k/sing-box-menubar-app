@@ -119,6 +119,24 @@ for script_name in install-daemon.sh prepare-standalone-config.py uninstall-daem
     chmod 0755 "${APP_BUNDLE}/Contents/Resources/scripts/${script_name}"
 done
 
+echo "==> Bundling localization resources (zh-Hans, en)..."
+for lang in zh-Hans en; do
+    SRC_LPROJ="${ROOT_DIR}/Sources/SingBoxCore/Resources/${lang}.lproj"
+    if [[ ! -f "${SRC_LPROJ}/Localizable.strings" ]]; then
+        echo "ERROR: Missing localization resource: ${SRC_LPROJ}/Localizable.strings" >&2
+        exit 1
+    fi
+    rm -rf "${APP_BUNDLE}/Contents/Resources/${lang}.lproj"
+    cp -R "${SRC_LPROJ}" "${APP_BUNDLE}/Contents/Resources/${lang}.lproj"
+done
+
+SWIFT_CORE_BUNDLE="${BIN_DIR}/${APP_NAME}_SingBoxCore.bundle"
+if [[ -d "${SWIFT_CORE_BUNDLE}" ]]; then
+    echo "==> Bundling SwiftPM resource bundle -> Contents/Resources/$(basename "${SWIFT_CORE_BUNDLE}")..."
+    rm -rf "${APP_BUNDLE}/Contents/Resources/$(basename "${SWIFT_CORE_BUNDLE}")"
+    cp -R "${SWIFT_CORE_BUNDLE}" "${APP_BUNDLE}/Contents/Resources/"
+fi
+
 if [[ -n "${BUNDLE_CORE_PATH}" ]]; then
     echo "==> Embedding offline sing-box core -> Contents/Resources/bundled-sing-box..."
     BUNDLED_CORE_DEST="${APP_BUNDLE}/Contents/Resources/bundled-sing-box"
@@ -144,7 +162,12 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>zh-Hans</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh-Hans</string>
+        <string>en</string>
+    </array>
     <key>CFBundleExecutable</key>
     <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>

@@ -72,6 +72,7 @@ final class AppState {
     // UI Preferences (mirrored for SwiftUI reactivity)
     var apiBaseURLString: String
     var showMenuBarSpeed: Bool
+    var appLanguage: AppLanguage
     var appearanceMode: AppearanceMode
     var panelTheme: PanelTheme
     var systemColorScheme: ColorScheme = .light
@@ -219,6 +220,7 @@ final class AppState {
     var onStatusBarNeedsUpdate: (() -> Void)?
     var onAppearanceModeChanged: ((AppearanceMode) -> Void)?
     var onPanelThemeChanged: ((PanelTheme) -> Void)?
+    var onLanguageChanged: ((AppLanguage) -> Void)?
 
     init(
         settings: AppSettings = AppSettings(),
@@ -241,6 +243,8 @@ final class AppState {
 
         self.apiBaseURLString = settings.apiBaseURLString
         self.showMenuBarSpeed = settings.showMenuBarSpeed
+        self.appLanguage = settings.appLanguage
+        L10n.setLanguage(settings.appLanguage)
         self.appearanceMode = settings.appearanceMode
         self.panelTheme = settings.panelTheme
         self.systemColorScheme = Self.currentSystemColorScheme()
@@ -290,6 +294,14 @@ final class AppState {
     }
 
     // MARK: - Derived Properties
+
+    var effectiveLanguageCode: String {
+        appLanguage.resolvedCode()
+    }
+
+    var effectiveLocale: Locale {
+        L10n.locale(forLanguageCode: effectiveLanguageCode)
+    }
 
     /// Always-concrete `ColorScheme` (never `nil`) so SwiftUI never hits the
     /// `.preferredColorScheme(.dark)` -> `nil` latching bug when switching back to `跟随系统`.
@@ -400,13 +412,13 @@ final class AppState {
         switch connectionState {
         case .connected:
             let mem = SpeedSmoother.formatByteCount(memoryBytes)
-            return "\(ver) · 运行中 · \(mem)"
+            return L10n.f("app_state.menubar_header.running", ver, mem)
         case .connecting:
-            return "\(ver) · 连接中…"
+            return L10n.f("app_state.menubar_header.connecting", ver)
         case .stopped:
-            return "\(ver) · 已停止"
+            return L10n.f("app_state.menubar_header.stopped", ver)
         case .disconnected:
-            return "\(ver) · 未连接"
+            return L10n.f("app_state.menubar_header.disconnected", ver)
         }
     }
 
@@ -835,13 +847,13 @@ final class AppState {
         if !helperInstalled {
             await refreshHelperStatus()
             if !helperInstalled {
-                showToast("尚未安装守护服务，请运行 sudo ./scripts/install-daemon.sh 启用核心启停")
+                showToast(L10n.t("app_state.toast.helper_not_installed_lifecycle"))
                 return
             }
         }
 
         isDaemonBusy = true
-        daemonOperationLabel = "正在检查冲突并启动 sing-box 核心…"
+        daemonOperationLabel = L10n.t("app_state.daemon.starting")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         defer {
@@ -856,15 +868,15 @@ final class AppState {
             if let ver = status.coreVersion, !ver.isEmpty {
                 coreVersion = ver
             }
-            daemonFeedbackMessage = "sing-box 核心已启动"
-            showToast("sing-box 核心已启动")
+            daemonFeedbackMessage = L10n.t("app_state.daemon.started")
+            showToast(L10n.t("app_state.daemon.started"))
             try? await Task.sleep(for: .milliseconds(600))
             reconnect()
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("启动失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.start_failed", error.localizedDescription))
         }
     }
 
@@ -873,13 +885,13 @@ final class AppState {
         if !helperInstalled {
             await refreshHelperStatus()
             if !helperInstalled {
-                showToast("尚未安装守护服务，请运行 sudo ./scripts/install-daemon.sh 启用核心启停")
+                showToast(L10n.t("app_state.toast.helper_not_installed_lifecycle"))
                 return
             }
         }
 
         isDaemonBusy = true
-        daemonOperationLabel = "正在停止 sing-box 核心…"
+        daemonOperationLabel = L10n.t("app_state.daemon.stopping")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         defer {
@@ -901,14 +913,14 @@ final class AppState {
             smoothedSpeed = .zero
             speedSmoother.reset()
             speedHistory = []
-            daemonFeedbackMessage = "sing-box 核心已停止"
-            showToast("sing-box 核心已停止")
+            daemonFeedbackMessage = L10n.t("app_state.daemon.stopped")
+            showToast(L10n.t("app_state.daemon.stopped"))
             onStatusBarNeedsUpdate?()
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("停止失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.stop_failed", error.localizedDescription))
         }
     }
 
@@ -917,14 +929,14 @@ final class AppState {
         if !helperInstalled {
             await refreshHelperStatus()
             if !helperInstalled {
-                showToast("尚未安装守护服务，请运行 sudo ./scripts/install-daemon.sh 启用核心启停")
+                showToast(L10n.t("app_state.toast.helper_not_installed_lifecycle"))
                 return
             }
         }
 
         isDaemonBusy = true
         isIntentionalDaemonMutation = true
-        daemonOperationLabel = "正在校验配置并重启核心…"
+        daemonOperationLabel = L10n.t("app_state.daemon.restarting")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         cancelActiveTasks()
@@ -945,8 +957,8 @@ final class AppState {
                 ruleSetReport = summary
                 ruleSetError = nil
             }
-            daemonFeedbackMessage = "sing-box 核心已重启"
-            showToast("sing-box 核心已重启")
+            daemonFeedbackMessage = L10n.t("app_state.daemon.restarted")
+            showToast(L10n.t("app_state.daemon.restarted"))
             try? await Task.sleep(for: .milliseconds(600))
             reconnect()
         } catch let err as HelperClientError {
@@ -954,7 +966,7 @@ final class AppState {
             if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("重启失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.restart_failed", error.localizedDescription))
             if helperStatus?.running == true { reconnect() }
         }
     }
@@ -981,7 +993,7 @@ final class AppState {
             if !helperInstalled {
                 if !isAutomatic {
                     openLatestReleaseNotes()
-                    showToast("未安装本机守护服务，已打开 GitHub Release Notes（安装 scripts/install-daemon.sh 后可一键更新）")
+                    showToast(L10n.t("app_state.toast.helper_not_installed_update"))
                 }
                 return false
             }
@@ -989,7 +1001,7 @@ final class AppState {
 
         isDaemonBusy = true
         isIntentionalDaemonMutation = true
-        daemonOperationLabel = "安全更新中：1.下载与SHA256校验 → 2.配置检查 → 3.备份旧核 → 4.原子切换…"
+        daemonOperationLabel = L10n.t("app_state.daemon.updating_core")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
@@ -1013,7 +1025,7 @@ final class AppState {
             hasCoreUpdate = false
             pendingAutoCoreUpdateVersion = nil
             coreAutoUpdateFailedVersion = nil
-            let msg = response.message ?? "sing-box 核心已安全更新"
+            let msg = response.message ?? L10n.t("app_state.daemon.core_updated")
             daemonFeedbackMessage = msg
             if !isAutomatic {
                 showToast(msg)
@@ -1039,7 +1051,7 @@ final class AppState {
         } catch {
             daemonErrorMessage = error.localizedDescription
             if !isAutomatic {
-                showToast("核心更新失败：\(error.localizedDescription)")
+                showToast(L10n.f("app_state.daemon.core_update_failed", error.localizedDescription))
             }
             await refreshHelperStatus()
             if helperStatus?.running == true { reconnect() }
@@ -1050,13 +1062,13 @@ final class AppState {
     func performCoreRollback() async {
         guard !isDaemonBusy else { return }
         guard helperInstalled else {
-            showToast("尚未安装本机守护服务，无法执行回滚")
+            showToast(L10n.t("app_state.toast.helper_not_installed_rollback"))
             return
         }
 
         isDaemonBusy = true
         isIntentionalDaemonMutation = true
-        daemonOperationLabel = "正在校验备份核心并执行回滚…"
+        daemonOperationLabel = L10n.t("app_state.daemon.rolling_back")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
@@ -1077,7 +1089,7 @@ final class AppState {
                 }
             }
             coreUpdateSteps = response.steps ?? []
-            let msg = response.message ?? "已回滚至上一备份核心"
+            let msg = response.message ?? L10n.t("app_state.daemon.rolled_back")
             daemonFeedbackMessage = msg
             showToast(msg)
             try? await Task.sleep(for: .milliseconds(650))
@@ -1088,7 +1100,7 @@ final class AppState {
             if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("回滚失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.rollback_failed", error.localizedDescription))
             if helperStatus?.running == true { reconnect() }
         }
     }
@@ -1096,13 +1108,13 @@ final class AppState {
     func performRuleSetRefresh() async {
         guard !isDaemonBusy else { return }
         guard helperInstalled else {
-            showToast("尚未安装本机守护服务，请运行 scripts/install-daemon.sh 启用规则集刷新")
+            showToast(L10n.t("app_state.toast.helper_not_installed_ruleset"))
             return
         }
 
         isDaemonBusy = true
         isIntentionalDaemonMutation = true
-        daemonOperationLabel = "正在停核备份 cache.db、清理缓存并重启刷新规则集…"
+        daemonOperationLabel = L10n.t("app_state.daemon.refreshing_rulesets")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         coreUpdateSteps = []
@@ -1124,7 +1136,7 @@ final class AppState {
                 }
             }
             coreUpdateSteps = response.steps ?? []
-            let msg = response.message ?? "已刷新规则集并重启核心"
+            let msg = response.message ?? L10n.t("app_state.daemon.rulesets_refreshed")
             daemonFeedbackMessage = msg
             showToast(msg)
             try? await Task.sleep(for: .milliseconds(700))
@@ -1136,7 +1148,7 @@ final class AppState {
             if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("刷新规则集失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.ruleset_refresh_failed", error.localizedDescription))
             if helperStatus?.running == true { reconnect() }
         }
     }
@@ -1144,7 +1156,7 @@ final class AppState {
     func setTakeoverMode(_ mode: TakeoverMode) async {
         guard !isDaemonBusy else { return }
         guard helperInstalled else {
-            showToast("请先初始化本机守护服务后再切换接管模式")
+            showToast(L10n.t("app_state.toast.helper_not_installed_takeover"))
             return
         }
         guard takeoverMode != mode else { return }
@@ -1152,8 +1164,8 @@ final class AppState {
         isDaemonBusy = true
         isIntentionalDaemonMutation = true
         daemonOperationLabel = mode == .systemProxy
-            ? "正在派生去 TUN 配置并切换至系统代理模式…"
-            : "正在关闭系统代理并切换至 TUN 模式…"
+            ? L10n.t("app_state.daemon.switching_system_proxy")
+            : L10n.t("app_state.daemon.switching_tun")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         cancelActiveTasks()
@@ -1170,9 +1182,15 @@ final class AppState {
             if let ver = status.coreVersion, !ver.isEmpty {
                 coreVersion = ver
             }
-            let msg = mode == .systemProxy
-                ? "已切换至系统代理模式" + (status.mixedInboundPort.map { "（127.0.0.1:\($0)）" } ?? "")
-                : "已切换至 TUN 接管模式"
+            let msg: String = {
+                if mode == .systemProxy {
+                    if let port = status.mixedInboundPort {
+                        return L10n.f("app_state.daemon.switched_system_proxy_port", port)
+                    }
+                    return L10n.t("app_state.daemon.switched_system_proxy")
+                }
+                return L10n.t("app_state.daemon.switched_tun")
+            }()
             daemonFeedbackMessage = msg
             showToast(msg)
             onStatusBarNeedsUpdate?()
@@ -1189,7 +1207,7 @@ final class AppState {
             if helperStatus?.running == true { reconnect() }
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("切换接管模式失败：\(error.localizedDescription)")
+            showToast(L10n.f("app_state.daemon.switch_takeover_failed", error.localizedDescription))
             await refreshHelperStatus()
             if helperStatus?.running == true { reconnect() }
         }
@@ -1208,7 +1226,7 @@ final class AppState {
     func upgradeHelperIfNeeded() async {
         guard !isUpgradingHelper, !isDaemonBusy, !isRunningSetupWizard else { return }
         guard helperInstalled else {
-            let message = "尚未安装本机守护服务，请先使用「一键安装并开启 TUN」完成初始化，暂无需要升级的守护服务。"
+            let message = L10n.t("app_state.helper_upgrade.not_installed")
             daemonErrorMessage = message
             showToast(message)
             return
@@ -1216,7 +1234,7 @@ final class AppState {
         // Refresh first so the stop/resume decisions use fresh daemon state.
         await refreshHelperStatus()
         guard helperInstalled, helperNeedsUpgrade else {
-            helperUpgradeFeedback = "守护服务已是最新版本（v\(HelperConstants.helperVersion)）。"
+            helperUpgradeFeedback = L10n.f("app_state.helper_upgrade.already_latest", HelperConstants.helperVersion)
             helperUpgradeError = nil
             return
         }
@@ -1225,7 +1243,7 @@ final class AppState {
         helperUpgradeFeedback = nil
         helperUpgradeError = nil
         isDaemonBusy = true
-        daemonOperationLabel = "正在升级守护服务（需管理员授权）…"
+        daemonOperationLabel = L10n.t("app_state.helper_upgrade.in_progress")
         daemonErrorMessage = nil
         daemonFeedbackMessage = nil
         defer {
@@ -1241,10 +1259,10 @@ final class AppState {
                 helperStatus = stopped
                 externalConflictPIDs = stopped.externalConflictPIDs
                 if stopped.running {
-                    throw HelperClientError.connectionFailed("守护服务报告核心仍在运行")
+                    throw HelperClientError.connectionFailed(L10n.t("app_state.helper_upgrade.core_still_running"))
                 }
             } catch {
-                let message = "升级守护服务已中止：停止正在运行的 sing-box 核心失败（\(error.localizedDescription)），请先手动停止核心后重试。"
+                let message = L10n.f("app_state.helper_upgrade.stop_core_failed", error.localizedDescription)
                 helperUpgradeError = message
                 daemonErrorMessage = message
                 showToast(message)
@@ -1265,13 +1283,13 @@ final class AppState {
         let result = await setupWizard.runPrivilegedDaemonUpgrade()
         switch result {
         case .cancelled:
-            let message = "已取消管理员授权，守护服务未升级。"
+            let message = L10n.t("app_state.helper_upgrade.cancelled")
             helperUpgradeError = message
             daemonErrorMessage = message
             showToast(message)
             return
         case .failed(let detail):
-            let message = "守护服务升级失败：\(detail)"
+            let message = L10n.f("app_state.helper_upgrade.failed", detail)
             helperUpgradeError = message
             daemonErrorMessage = message
             showToast(message)
@@ -1284,28 +1302,35 @@ final class AppState {
         // can briefly disappear/reappear; poll until it reports the bundled version.
         let upgraded = await pollForUpgradedHelper(timeout: 10)
         guard upgraded else {
-            let message = "守护服务升级脚本已执行，但 10 秒内守护服务仍未报告 v\(HelperConstants.helperVersion)（当前：\(helperStatus?.helperVersion ?? "无响应")），请稍后点击「刷新状态」确认，或重试升级。"
+            let message = L10n.f(
+                "app_state.helper_upgrade.poll_timeout",
+                HelperConstants.helperVersion,
+                helperStatus?.helperVersion ?? L10n.t("common.no_response")
+            )
             helperUpgradeError = message
             daemonErrorMessage = message
             showToast(message)
             return
         }
 
-        helperUpgradeFeedback = "守护服务已升级到 v\(HelperConstants.helperVersion)"
+        helperUpgradeFeedback = L10n.f("app_state.helper_upgrade.succeeded", HelperConstants.helperVersion)
         daemonFeedbackMessage = helperUpgradeFeedback
-        showToast("守护服务已升级到 v\(HelperConstants.helperVersion)")
+        showToast(L10n.f("app_state.helper_upgrade.succeeded", HelperConstants.helperVersion))
 
         if wasRunning {
             if externalConflictPIDs.isEmpty {
                 await startCoreService()
                 if helperStatus?.running != true {
-                    let message = "守护服务已升级，但恢复 sing-box 核心失败，请点击电源开关手动启动。"
+                    let message = L10n.t("app_state.helper_upgrade.resume_failed")
                     helperUpgradeError = message
                     daemonErrorMessage = message
                     showToast(message)
                 }
             } else {
-                let message = "守护服务已升级，但检测到外部 sing-box 冲突进程（PID: \(externalConflictPIDs.map(String.init).joined(separator: ", "))），未自动恢复核心，请先退出冲突进程后手动启动。"
+                let message = L10n.f(
+                    "app_state.helper_upgrade.resume_conflict",
+                    externalConflictPIDs.map(String.init).joined(separator: ", ")
+                )
                 helperUpgradeError = message
                 daemonErrorMessage = message
                 showToast(message)
@@ -1354,7 +1379,7 @@ final class AppState {
             setupWizardError = message
             showToast(message)
         case .succeeded:
-            setupWizardFeedback = "本机托管环境已初始化，正在连接 sing-box…"
+            setupWizardFeedback = L10n.t("app_state.wizard.connecting")
             hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
             await refreshHelperStatus()
             inspectRuleSets()
@@ -1363,7 +1388,7 @@ final class AppState {
             } else {
                 reconnect(force: true)
             }
-            setupWizardFeedback = "托管环境已就绪"
+            setupWizardFeedback = L10n.t("app_state.wizard.ready")
         }
     }
 
@@ -1380,7 +1405,7 @@ final class AppState {
         guard SubscriptionQuotaService.validateSubscriptionURL(trimmedURL) != nil else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = trimmedName.isEmpty
-            ? (URL(string: trimmedURL)?.host ?? "流量源")
+            ? (URL(string: trimmedURL)?.host ?? L10n.t("sub.default_source_name"))
             : trimmedName
         let source = SubscriptionSourceConfig(
             id: UUID().uuidString,
@@ -1542,7 +1567,7 @@ final class AppState {
         do {
             _ = try await backend.testConnection()
             isICloudDriveReady = true
-            iCloudDriveReadyStatus = "已就绪"
+            iCloudDriveReadyStatus = L10n.t("sync.icloud.ready")
             restartCloudSyncMonitors()
         } catch {
             isICloudDriveReady = false
@@ -1684,7 +1709,7 @@ final class AppState {
         var bytes = [UInt8](repeating: 0, count: 24)
         let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         guard status == errSecSuccess else {
-            return (false, "系统随机数生成失败，请手动输入口令")
+            return (false, L10n.t("app_state.sync.random_failed"))
         }
         let generated = bytes.enumerated().map { idx, byte -> String in
             let ch = String(alphabet[Int(byte) % alphabet.count])
@@ -1699,7 +1724,7 @@ final class AppState {
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(generated, forType: .string)
-            let msg = "已生成并启用加密口令（已复制，去另一台 Mac 粘贴即可）"
+            let msg = L10n.t("app_state.sync.passphrase_generated")
             cloudSyncError = nil
             cloudSyncFeedback = msg
             return (true, msg)
@@ -1711,18 +1736,18 @@ final class AppState {
     /// Copies the Keychain-stored sync passphrase to the pasteboard on explicit user action.
     func copySyncPassphraseToClipboard() -> (success: Bool, message: String) {
         guard let stored = try? keychain.read(for: .syncPassphrase), !stored.isEmpty else {
-            return (false, "Keychain 中未找到已保存的同步口令")
+            return (false, L10n.t("app_state.sync.passphrase_not_found"))
         }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(stored, forType: .string)
-        return (true, "已复制同步口令到剪贴板")
+        return (true, L10n.t("app_state.sync.passphrase_copied"))
     }
 
     func buildCloudSyncBackend() throws -> any CloudSyncBackend {
         switch syncBackendKind {
         case .disabled:
-            throw CloudSyncError.invalidPath("请先启用 iCloud Drive 或 WebDAV 同步方式")
+            throw CloudSyncError.invalidPath(L10n.t("app_state.sync.enable_backend_first"))
         case .icloudDrive:
             let path = syncICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
             let effectivePath = path.isEmpty ? AppSettings.defaultICloudSyncPath : path
@@ -1783,7 +1808,7 @@ final class AppState {
             guard let remote = inspection.remoteManifest else {
                 pendingRemoteCoreSync = nil
                 if !silent {
-                    cloudSyncFeedback = "云端尚无同步记录，可点击「推送到云端」完成首次上传"
+                    cloudSyncFeedback = L10n.t("app_state.sync.no_remote_record")
                 }
                 return
             }
@@ -1837,13 +1862,13 @@ final class AppState {
 
             if !silent && cloudSyncError == nil {
                 if autoAppliedAppProfile && hasCoreUpdate {
-                    cloudSyncFeedback = "已静默同步 App 偏好，并发现来自「\(remote.deviceName)」的新核心配置（Rev #\(remote.revision)）"
+                    cloudSyncFeedback = L10n.f("app_state.sync.inspect_app_and_core", remote.deviceName, remote.revision)
                 } else if autoAppliedAppProfile {
-                    cloudSyncFeedback = "已自动应用来自「\(remote.deviceName)」的 App 偏好（Rev #\(remote.revision)）"
+                    cloudSyncFeedback = L10n.f("app_state.sync.inspect_app_applied", remote.deviceName, remote.revision)
                 } else if hasCoreUpdate || hasAppUpdate {
-                    cloudSyncFeedback = "发现来自「\(remote.deviceName)」的新版本（Rev #\(remote.revision)）"
+                    cloudSyncFeedback = L10n.f("app_state.sync.inspect_new_version", remote.deviceName, remote.revision)
                 } else {
-                    cloudSyncFeedback = "已与云端同步（Rev #\(remote.revision) · \(remote.deviceName)）"
+                    cloudSyncFeedback = L10n.f("app_state.sync.inspect_up_to_date", remote.revision, remote.deviceName)
                 }
             }
         } catch {
@@ -1856,7 +1881,7 @@ final class AppState {
     func pushCloudSync(forceOverwrite: Bool = false) async {
         guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
         guard syncIncludeAppProfile || syncIncludeCoreConfig else {
-            cloudSyncError = "请至少勾选一项同步内容（App 偏好设置或 sing-box 核心配置）"
+            cloudSyncError = L10n.t("app_state.sync.select_at_least_one")
             return
         }
 
@@ -1869,7 +1894,7 @@ final class AppState {
         if syncEncryptionEnabled {
             let stored = try? keychain.read(for: .syncPassphrase)
             guard let stored, !stored.isEmpty else {
-                cloudSyncError = "已开启端到端加密，请先设置同步口令"
+                cloudSyncError = L10n.t("app_state.sync.passphrase_required_push")
                 return
             }
             passphrase = stored
@@ -1932,8 +1957,9 @@ final class AppState {
                 checkedAt: now
             )
 
-            let prefix = syncEncryptionEnabled ? "已加密推送" : "已推送"
-            cloudSyncFeedback = "\(prefix)到 \(syncBackendKind.displayName) · Rev #\(manifest.revision)"
+            cloudSyncFeedback = syncEncryptionEnabled
+                ? L10n.f("app_state.sync.pushed_encrypted", syncBackendKind.displayName, manifest.revision)
+                : L10n.f("app_state.sync.pushed_plain", syncBackendKind.displayName, manifest.revision)
         } catch let syncErr as CloudSyncError {
             if case .conflictDetected(let remoteDevice, let remoteUpdatedAt, let remoteRevision) = syncErr {
                 cloudSyncConflict = CloudSyncConflictNotice(
@@ -1967,11 +1993,11 @@ final class AppState {
             cloudSyncInspection = inspection
 
             guard let remote = inspection.remoteManifest else {
-                cloudSyncError = "云端暂无同步记录"
+                cloudSyncError = L10n.t("app_state.sync.no_remote_yet")
                 return
             }
             guard remote.appProfileFile != nil else {
-                cloudSyncError = "云端清单不包含 App 偏好设置"
+                cloudSyncError = L10n.t("app_state.sync.manifest_missing_app_profile")
                 return
             }
 
@@ -1979,7 +2005,7 @@ final class AppState {
             if remote.encrypted {
                 let stored = try? keychain.read(for: .syncPassphrase)
                 guard let stored, !stored.isEmpty else {
-                    cloudSyncError = "远端同步数据已加密，请先填写相同的同步口令"
+                    cloudSyncError = L10n.t("app_state.sync.passphrase_required_pull")
                     return
                 }
                 passphrase = stored
@@ -2005,7 +2031,7 @@ final class AppState {
                 cloudSyncConflict = nil
             }
 
-            cloudSyncFeedback = "已应用来自「\(remote.deviceName)」的 App 偏好（Rev #\(remote.revision)）"
+            cloudSyncFeedback = L10n.f("app_state.sync.applied_app_profile", remote.deviceName, remote.revision)
         } catch {
             cloudSyncError = error.localizedDescription
         }
@@ -2053,13 +2079,13 @@ final class AppState {
 
             guard let remote = inspection.remoteManifest else {
                 if !isAutomatic {
-                    cloudSyncError = "云端暂无同步记录"
+                    cloudSyncError = L10n.t("app_state.sync.no_remote_yet")
                 }
                 return
             }
             guard remote.coreConfigFile != nil else {
                 if !isAutomatic {
-                    cloudSyncError = "云端清单不包含 sing-box 核心配置"
+                    cloudSyncError = L10n.t("app_state.sync.manifest_missing_core_config")
                 }
                 return
             }
@@ -2068,7 +2094,7 @@ final class AppState {
             if remote.encrypted {
                 let stored = try? keychain.read(for: .syncPassphrase)
                 guard let stored, !stored.isEmpty else {
-                    let msg = "远端核心配置已加密，请先在设置中填写相同的同步口令"
+                    let msg = L10n.t("app_state.sync.passphrase_required_core")
                     cloudSyncError = msg
                     if !isAutomatic {
                         showToast(msg)
@@ -2123,22 +2149,22 @@ final class AppState {
             }
 
             if isAutomatic {
-                let msg = "已自动同步来自「\(remote.deviceName)」的最新核心配置"
+                let msg = L10n.f("app_state.sync.auto_applied_core", remote.deviceName)
                 cloudSyncFeedback = msg
                 showToast(msg)
             } else {
-                cloudSyncFeedback = "已校验并应用来自「\(remote.deviceName)」的核心配置（Rev #\(remote.revision)）"
-                showToast("已校验并应用来自「\(remote.deviceName)」的核心配置")
+                cloudSyncFeedback = L10n.f("app_state.sync.applied_core_rev", remote.deviceName, remote.revision)
+                showToast(L10n.f("app_state.sync.applied_core_toast", remote.deviceName))
             }
         } catch {
             if isAutomatic {
                 if let rev = targetRevision ?? cloudSyncInspection?.remoteManifest?.revision {
                     autoCoreSyncFailedRevision = rev
                 }
-                cloudSyncError = "自动应用云端核心配置失败（已安全回滚，可手动重试）：\(error.localizedDescription)"
+                cloudSyncError = L10n.f("app_state.sync.auto_apply_core_failed", error.localizedDescription)
             } else {
                 cloudSyncError = error.localizedDescription
-                showToast("应用云端配置失败：\(error.localizedDescription)")
+                showToast(L10n.f("app_state.sync.apply_core_failed", error.localizedDescription))
             }
             await refreshHelperStatus()
             if helperStatus?.running == true {
@@ -2150,7 +2176,7 @@ final class AppState {
     func pullAndApplyCloudSync() async {
         guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
         guard syncIncludeAppProfile || syncIncludeCoreConfig else {
-            cloudSyncError = "请至少勾选一项同步内容（App 偏好设置或 sing-box 核心配置）"
+            cloudSyncError = L10n.t("app_state.sync.select_at_least_one")
             return
         }
 
@@ -2171,14 +2197,14 @@ final class AppState {
             cloudSyncInspection = inspection
 
             guard let remote = inspection.remoteManifest else {
-                cloudSyncFeedback = "云端暂无可拉取的同步记录"
+                cloudSyncFeedback = L10n.t("app_state.sync.no_remote_to_pull")
                 return
             }
 
             let willApplyApp = syncIncludeAppProfile && remote.appProfileFile != nil
             let willApplyCore = syncIncludeCoreConfig && remote.coreConfigFile != nil
             guard willApplyApp || willApplyCore else {
-                cloudSyncFeedback = "云端清单未包含当前已勾选的同步项"
+                cloudSyncFeedback = L10n.t("app_state.sync.manifest_missing_selected")
                 return
             }
 
@@ -2186,7 +2212,7 @@ final class AppState {
             if remote.encrypted {
                 let stored = try? keychain.read(for: .syncPassphrase)
                 guard let stored, !stored.isEmpty else {
-                    cloudSyncError = "远端同步数据已加密，请先填写相同的同步口令"
+                    cloudSyncError = L10n.t("app_state.sync.passphrase_required_pull")
                     return
                 }
                 passphrase = stored
@@ -2213,7 +2239,7 @@ final class AppState {
                 )
                 applySyncedAppProfileSnapshot(snapshot)
                 settings.lastSyncedAppProfileHash = remote.appProfileSHA256 ?? ""
-                appliedParts.append("App 偏好")
+                appliedParts.append(L10n.t("app_state.sync.part_app_profile"))
             }
 
             if willApplyCore {
@@ -2227,7 +2253,7 @@ final class AppState {
                     ?? CloudSyncCoordinator.normalizedCoreConfigHash(from: coreData)
                 markCoreSyncWriteCooldown()
                 autoCoreSyncFailedRevision = nil
-                appliedParts.append("核心配置")
+                appliedParts.append(L10n.t("app_state.sync.part_core_config"))
             }
 
             lastSyncedRevision = remote.revision
@@ -2254,10 +2280,11 @@ final class AppState {
                     try? await Task.sleep(for: .milliseconds(550))
                     reconnect(force: true)
                 }
-                showToast("已校验并应用来自「\(remote.deviceName)」的云端配置")
+                showToast(L10n.f("app_state.sync.applied_cloud_config_toast", remote.deviceName))
             }
 
-            cloudSyncFeedback = "已同步来自「\(remote.deviceName)」的\(appliedParts.joined(separator: "与"))（Rev #\(remote.revision)）"
+            let joinedParts = appliedParts.joined(separator: L10n.t("common.and_separator"))
+            cloudSyncFeedback = L10n.f("app_state.sync.pulled_parts", remote.deviceName, joinedParts, remote.revision)
         } catch {
             cloudSyncError = error.localizedDescription
         }
@@ -2266,7 +2293,7 @@ final class AppState {
     func smartSyncNow() async {
         guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
         guard syncIncludeAppProfile || syncIncludeCoreConfig else {
-            cloudSyncError = "请至少勾选一项同步内容（App 偏好设置或 sing-box 核心配置）"
+            cloudSyncError = L10n.t("app_state.sync.select_at_least_one")
             return
         }
 
@@ -2295,7 +2322,7 @@ final class AppState {
                 if syncEncryptionEnabled {
                     let stored = try? keychain.read(for: .syncPassphrase)
                     guard let stored, !stored.isEmpty else {
-                        cloudSyncError = "已开启端到端加密，请先设置或生成同步口令"
+                        cloudSyncError = L10n.t("app_state.sync.passphrase_required_smart")
                         return
                     }
                     passphrase = stored
@@ -2311,7 +2338,7 @@ final class AppState {
                     }
                     if let helperErr = checkHelperReadyForCoreConfigSync() {
                         if syncIncludeAppProfile {
-                            helperWarningSuffix = "（核心配置需升级守护服务至 v\(HelperConstants.helperVersion) 后同步）"
+                            helperWarningSuffix = L10n.f("app_state.sync.core_needs_helper_upgrade_suffix", HelperConstants.helperVersion)
                         } else {
                             cloudSyncError = helperErr
                             return
@@ -2363,12 +2390,13 @@ final class AppState {
                 )
                 if syncBackendKind == .icloudDrive {
                     isICloudDriveReady = true
-                    iCloudDriveReadyStatus = "已就绪"
+                    iCloudDriveReadyStatus = L10n.t("sync.icloud.ready")
                 }
 
-                let prefix = syncEncryptionEnabled ? "已加密同步" : "已同步"
                 let suffix = helperWarningSuffix ?? ""
-                cloudSyncFeedback = "\(prefix)到 \(syncBackendKind.displayName) · Rev #\(manifest.revision)\(suffix)"
+                cloudSyncFeedback = syncEncryptionEnabled
+                    ? L10n.f("app_state.sync.smart_synced_encrypted", syncBackendKind.displayName, manifest.revision, suffix)
+                    : L10n.f("app_state.sync.smart_synced_plain", syncBackendKind.displayName, manifest.revision, suffix)
 
             case .remoteNewer:
                 guard let remote = inspection.remoteManifest else { return }
@@ -2377,7 +2405,7 @@ final class AppState {
                 if remote.encrypted {
                     let stored = try? keychain.read(for: .syncPassphrase)
                     guard let stored, !stored.isEmpty else {
-                        cloudSyncError = "远端同步数据已加密，请先输入相同的同步口令"
+                        cloudSyncError = L10n.t("app_state.sync.passphrase_required_pull")
                         return
                     }
                     passphrase = stored
@@ -2410,8 +2438,8 @@ final class AppState {
                         encrypted: remote.encrypted
                     )
                     cloudSyncFeedback = appliedAppProfile
-                        ? "已从「\(remote.deviceName)」同步最新偏好，并发现新核心配置（Rev #\(remote.revision)）"
-                        : "发现来自「\(remote.deviceName)」的新核心配置（Rev #\(remote.revision)），请校验并应用"
+                        ? L10n.f("app_state.sync.smart_app_and_core_pending", remote.deviceName, remote.revision)
+                        : L10n.f("app_state.sync.smart_core_pending", remote.deviceName, remote.revision)
                 } else {
                     lastSyncedRevision = remote.revision
                     settings.lastSyncedRevision = remote.revision
@@ -2429,11 +2457,11 @@ final class AppState {
                         checkedAt: now
                     )
                     if appliedAppProfile {
-                        let msg = "已从「\(remote.deviceName)」同步最新偏好"
+                        let msg = L10n.f("app_state.sync.smart_app_synced", remote.deviceName)
                         cloudSyncFeedback = msg
                         showToast(msg)
                     } else {
-                        cloudSyncFeedback = "已与云端同步（Rev #\(remote.revision)）"
+                        cloudSyncFeedback = L10n.f("app_state.sync.smart_up_to_date", remote.revision)
                     }
                 }
 
@@ -2445,7 +2473,7 @@ final class AppState {
                         remoteRevision: remote.revision
                     )
                 }
-                cloudSyncError = "检测到双端配置冲突，请选择以云端或本机为准"
+                cloudSyncError = L10n.t("app_state.sync.conflict_choose_side")
             }
         } catch let syncErr as CloudSyncError {
             if case .conflictDetected(let remoteDevice, let remoteUpdatedAt, let remoteRevision) = syncErr {
@@ -2721,7 +2749,7 @@ final class AppState {
                     remoteUpdatedAt: remote.updatedAt,
                     remoteRevision: remote.revision
                 )
-                cloudSyncError = "检测到双端核心配置同时修改：云端已被「\(remote.deviceName)」更新至 Rev #\(remote.revision)，请选择以云端或本机为准"
+                cloudSyncError = L10n.f("app_state.sync.both_core_modified", remote.deviceName, remote.revision)
                 return
             }
 
@@ -2763,7 +2791,7 @@ final class AppState {
                 hasRemoteCoreConfigUpdate: false,
                 checkedAt: now
             )
-            cloudSyncFeedback = "已自动同步本机核心配置到 \(syncBackendKind.displayName) · Rev #\(manifest.revision)"
+            cloudSyncFeedback = L10n.f("app_state.sync.auto_pushed_core", syncBackendKind.displayName, manifest.revision)
         } catch let syncErr as CloudSyncError {
             if case .conflictDetected(let remoteDevice, let remoteUpdatedAt, let remoteRevision) = syncErr {
                 cloudSyncConflict = CloudSyncConflictNotice(
@@ -2833,7 +2861,7 @@ final class AppState {
                         remoteUpdatedAt: pending.updatedAt,
                         remoteRevision: pending.revision
                     )
-                    self.cloudSyncError = "检测到本机与「\(pending.deviceName)」均修改了核心配置，已暂停自动覆盖，请选择以云端或本机为准"
+                    self.cloudSyncError = L10n.f("app_state.sync.both_core_modified_paused", pending.deviceName)
                     return
                 }
             }
@@ -2850,6 +2878,7 @@ final class AppState {
 
         let previousTheme = panelTheme
         let previousAppearance = appearanceMode
+        let previousLanguage = appLanguage
         let previousShowSpeed = showMenuBarSpeed
         let previousSources = subscriptionSources
 
@@ -2857,6 +2886,8 @@ final class AppState {
 
         panelTheme = snapshot.panelTheme
         appearanceMode = snapshot.appearanceMode
+        appLanguage = snapshot.appLanguage
+        L10n.setLanguage(appLanguage)
         showMenuBarSpeed = snapshot.showMenuBarSpeed
         showUpdateBadge = snapshot.showUpdateBadge
         showQuotaBars = snapshot.showQuotaBars
@@ -2874,6 +2905,13 @@ final class AppState {
         if appearanceMode != previousAppearance {
             onAppearanceModeChanged?(appearanceMode)
         }
+        if appLanguage != previousLanguage {
+            refreshLoginItemStatus()
+            if syncBackendKind == .icloudDrive && isICloudDriveReady {
+                iCloudDriveReadyStatus = L10n.t("sync.icloud.ready")
+            }
+            onLanguageChanged?(appLanguage)
+        }
         if showMenuBarSpeed != previousShowSpeed {
             restartStatusStreamOnly()
         }
@@ -2890,11 +2928,11 @@ final class AppState {
 
     private func checkHelperReadyForCoreConfigSync() -> String? {
         guard helperInstalled else {
-            return "尚未安装本机守护服务，无法安全读写核心配置。请先在「核心与同步」完成一键安装。"
+            return L10n.t("app_state.sync.helper_not_installed_core")
         }
         if HelperConstants.helperNeedsUpgrade(installedVersion: helperStatus?.helperVersion) {
-            let currentVer = helperStatus?.helperVersion ?? "旧版"
-            return "当前守护服务版本（v\(currentVer)）低于 v\(HelperConstants.helperVersion)，请先一键升级守护服务后再同步核心配置。"
+            let currentVer = helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
+            return L10n.f("app_state.sync.helper_outdated_core", currentVer, HelperConstants.helperVersion)
         }
         return nil
     }
@@ -2925,7 +2963,7 @@ final class AppState {
             throw NSError(
                 domain: "SingBoxMenuBar.CloudSync",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "创建同步暂存文件失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("app_state.sync.create_staging_failed", String(cString: strerror(errno)))]
             )
         }
         do {
@@ -2939,7 +2977,7 @@ final class AppState {
                         throw NSError(
                             domain: "SingBoxMenuBar.CloudSync",
                             code: Int(errno),
-                            userInfo: [NSLocalizedDescriptionKey: "写入同步暂存文件失败：\(String(cString: strerror(errno)))"]
+                            userInfo: [NSLocalizedDescriptionKey: L10n.f("app_state.sync.write_staging_failed", String(cString: strerror(errno)))]
                         )
                     }
                     offset += written
@@ -2966,11 +3004,11 @@ final class AppState {
             helperStatus = nil
             externalConflictPIDs = []
             daemonErrorMessage = err.localizedDescription
-            showToast("尚未安装守护服务，请运行 sudo ./scripts/install-daemon.sh")
+            showToast(L10n.t("app_state.toast.helper_not_installed_short"))
         case .externalConflict(let pids, let message):
             externalConflictPIDs = pids
             daemonErrorMessage = message.isEmpty ? err.localizedDescription : message
-            showToast(daemonErrorMessage ?? "检测到外部 sing-box 进程冲突")
+            showToast(daemonErrorMessage ?? L10n.t("app_state.toast.external_conflict_generic"))
         default:
             daemonErrorMessage = err.localizedDescription
             showToast(err.localizedDescription)
@@ -2997,7 +3035,7 @@ final class AppState {
                     )
                 }
             } catch {
-                showToast("切换节点失败：\(error.localizedDescription)")
+                showToast(L10n.f("app_state.toast.select_outbound_failed", error.localizedDescription))
             }
         }
     }
@@ -3012,19 +3050,19 @@ final class AppState {
                 testingGroupTags.remove(groupTag)
             } catch {
                 testingGroupTags.remove(groupTag)
-                showToast("测速失败：\(error.localizedDescription)")
+                showToast(L10n.f("app_state.toast.urltest_failed", error.localizedDescription))
             }
         }
     }
 
     /// URL-tests every visible group that supports testing (skipping groups already testing),
-    /// so the UI can offer a single “测速全部” action. No-op without a toast when disconnected
+    /// so the UI can offer a single "Test All" action. No-op without a toast when disconnected
     /// or when no visible group is testable.
     func urlTestAllGroups() {
         guard connectionState.isConnected, client != nil else { return }
         let targets = orderedGroups.filter { $0.canURLTest && !testingGroupTags.contains($0.tag) }
         guard !targets.isEmpty else { return }
-        showToast("正在对全部节点组测速…")
+        showToast(L10n.t("app_state.toast.testing_all_groups"))
         for group in targets {
             urlTest(groupTag: group.tag)
         }
@@ -3039,7 +3077,7 @@ final class AppState {
                 try await activeClient.setClashMode(mode)
             } catch {
                 currentClashMode = previous
-                showToast("切换模式失败：\(error.localizedDescription)")
+                showToast(L10n.f("app_state.toast.set_mode_failed", error.localizedDescription))
             }
         }
     }
@@ -3141,7 +3179,7 @@ final class AppState {
         if helperInstalled {
             if hasUnmanagedExternalConflict {
                 let pids = externalConflictPIDs.map(String.init).joined(separator: ", ")
-                showToast("检测到外部 sing-box 进程（PID \(pids)），请先退出 GUI.for.SingBox 再由本机守护启动核心")
+                showToast(L10n.f("app_state.toast.external_conflict_power", pids))
                 return
             }
             if isCoreEffectivelyRunning {
@@ -3150,7 +3188,7 @@ final class AppState {
                 Task { await startCoreService() }
             }
         } else if connectionState.isConnected {
-            showToast("未安装守护服务：运行 sudo ./scripts/install-daemon.sh 后可一键启停裸核")
+            showToast(L10n.t("app_state.toast.helper_not_installed_power"))
         } else {
             reconnect()
         }
@@ -3158,7 +3196,7 @@ final class AppState {
 
     func openOfficialDashboard() {
         guard let url = dashboardURL else {
-            showToast("API 地址无效，无法打开 Dashboard")
+            showToast(L10n.t("app_state.toast.invalid_api_dashboard"))
             return
         }
         NSWorkspace.shared.open(url)
@@ -3168,7 +3206,7 @@ final class AppState {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(proxyEnvTemplate, forType: .string)
-        showToast("已复制终端代理环境变量")
+        showToast(L10n.t("app_state.toast.copied_proxy_env"))
     }
 
     func openLatestReleaseNotes() {
@@ -3198,6 +3236,20 @@ final class AppState {
         showMenuBarSpeed = enabled
         settings.showMenuBarSpeed = enabled
         restartStatusStreamOnly()
+        onStatusBarNeedsUpdate?()
+        scheduleAutoPushAppProfileIfNeeded()
+    }
+
+    func updateAppLanguage(_ language: AppLanguage) {
+        guard appLanguage != language else { return }
+        L10n.setLanguage(language)
+        settings.appLanguage = language
+        appLanguage = language
+        refreshLoginItemStatus()
+        if syncBackendKind == .icloudDrive && isICloudDriveReady {
+            iCloudDriveReadyStatus = L10n.t("sync.icloud.ready")
+        }
+        onLanguageChanged?(language)
         onStatusBarNeedsUpdate?()
         scheduleAutoPushAppProfileIfNeeded()
     }
@@ -3306,7 +3358,7 @@ final class AppState {
             let start = Date()
             let version = try await probe.getVersion()
             let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
-            return (true, "连接成功 · sing-box v\(version.version)（API v\(version.apiVersion)，\(elapsedMs) ms）")
+            return (true, L10n.f("app_state.connection_test.succeeded", version.version, Int(version.apiVersion), elapsedMs))
         } catch {
             return (false, error.localizedDescription)
         }
@@ -3574,7 +3626,7 @@ final class AppState {
         }
         guard let info = latestAppUpdate else {
             if !isAutomatic {
-                appUpdateError = "尚无可用更新信息，请先「检查更新」"
+                appUpdateError = L10n.t("app_state.app_update.no_info")
             }
             return
         }
@@ -3586,7 +3638,7 @@ final class AppState {
             guard helperReady else {
                 pendingAutoAppInstallVersion = nil
                 appUpdateError = nil
-                appUpdateFeedback = "自动升级 v\(info.version) 需要先安装或升级守护服务，已静默保留更新提示"
+                appUpdateFeedback = L10n.f("app_state.app_update.auto_needs_helper", info.version)
                 return
             }
         }
@@ -3594,7 +3646,7 @@ final class AppState {
         isAppUpdating = true
         appUpdateError = nil
         appUpdateFeedback = nil
-        appUpdateProgressText = "正在下载…"
+        appUpdateProgressText = L10n.t("app_state.app_update.downloading")
         var didTriggerCircuitBreaker = false
         defer {
             isAppUpdating = false
@@ -3623,8 +3675,8 @@ final class AppState {
                 }
                 pendingAutoAppInstallVersion = nil
                 appAutoInstallFailedVersion = nil
-                appUpdateFeedback = "应用已更新，正在重启…"
-                appUpdateProgressText = "正在重启…"
+                appUpdateFeedback = L10n.t("app_state.app_update.relaunching")
+                appUpdateProgressText = L10n.t("app_state.app_update.restarting")
                 relaunchApp()
             } catch let err as HelperClientError {
                 let isUnsupportedHelper: Bool = {
@@ -3639,7 +3691,7 @@ final class AppState {
                         pendingAutoAppInstallVersion = nil
                         appUpdateProgressText = nil
                         appUpdateError = nil
-                        appUpdateFeedback = "自动升级 v\(info.version) 需要较新版本的守护服务，已静默降级为手动更新提示"
+                        appUpdateFeedback = L10n.f("app_state.app_update.auto_degraded", info.version)
                         didTriggerCircuitBreaker = true
                     } else {
                         fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
@@ -3664,9 +3716,9 @@ final class AppState {
         if helperNeedsUpgrade, let outdated = outdatedHelperVersionLabel {
             // Prefer the one-click daemon upgrade so future app updates are self-installed;
             // keep the staged app in Finder as the manual fallback.
-            appUpdateFeedback = "当前守护服务 v\(outdated) 过旧，无法自动安装应用更新。请先在「核心与更新」点击「升级守护服务（需一次管理员授权）」，升级完成后再点「立即更新」即可全自动完成；安装镜像目录已打开，也可手动拖入「应用程序」替换。"
+            appUpdateFeedback = L10n.f("app_state.app_update.manual_fallback_outdated", outdated)
         } else {
-            appUpdateFeedback = "当前守护服务未安装或不支持自动安装应用更新，已打开安装镜像目录，请手动将 SingBoxMenuBar.app 拖入「应用程序」替换；如需启用自动更新，请先在「核心与更新」完成一键安装守护服务。"
+            appUpdateFeedback = L10n.t("app_state.app_update.manual_fallback_uninstalled")
         }
         appUpdateProgressText = nil
         let stagedDir = AppUpdateService.stagingDirectory()
@@ -3746,7 +3798,7 @@ final class AppState {
             }
             try? await Task.sleep(for: .milliseconds(500))
         }
-        showToast("应用更新完成，但未能自动恢复核心服务，请点击电源开关手动启动")
+        showToast(L10n.t("app_state.app_update.resume_core_failed"))
     }
 
     // MARK: - Rule-Set Read-Only Inspector
@@ -3816,16 +3868,16 @@ final class AppState {
         switch status {
         case .enabled:
             loginItemEnabled = true
-            loginItemStatusMessage = "已在 macOS 登录项中启用"
+            loginItemStatusMessage = L10n.t("app_state.login_item.enabled")
         case .requiresApproval:
             loginItemEnabled = false
-            loginItemStatusMessage = "需要在「系统设置 → 通用 → 登录项」中批准"
+            loginItemStatusMessage = L10n.t("app_state.login_item.requires_approval")
         case .notRegistered:
             loginItemEnabled = false
             loginItemStatusMessage = nil
         case .notFound:
             loginItemEnabled = false
-            loginItemStatusMessage = "需从打包后的 .app 运行以注册登录项"
+            loginItemStatusMessage = L10n.t("app_state.login_item.not_found")
         @unknown default:
             loginItemEnabled = false
             loginItemStatusMessage = nil
@@ -3842,7 +3894,7 @@ final class AppState {
             refreshLoginItemStatus()
         } catch {
             refreshLoginItemStatus()
-            loginItemStatusMessage = "登录项设置失败（未打包 .app 环境下属正常）：\(error.localizedDescription)"
+            loginItemStatusMessage = L10n.f("app_state.login_item.failed", error.localizedDescription)
         }
     }
 }

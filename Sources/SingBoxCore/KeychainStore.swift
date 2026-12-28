@@ -9,11 +9,11 @@ public enum KeychainError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .unexpectedStatus(let status):
             if let message = SecCopyErrorMessageString(status, nil) as String? {
-                return "Keychain 错误 (\(status))：\(message)"
+                return L10n.f("core_error.keychain_status_detail", Int(status), message)
             }
-            return "Keychain 错误 (\(status))"
+            return L10n.f("core_error.keychain_status", Int(status))
         case .encodingFailed:
-            return "Keychain 数据编码失败"
+            return L10n.t("core_error.keychain_encoding_failed")
         }
     }
 }

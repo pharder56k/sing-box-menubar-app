@@ -76,6 +76,7 @@ struct DashboardPanelView: View {
     }
 
     var body: some View {
+        let _ = appState.effectiveLanguageCode
         let activeTokens = tokens
         let layout = currentLayoutHeights
         let panelShape = RoundedRectangle(cornerRadius: activeTokens.panelCornerRadius, style: .continuous)
@@ -149,7 +150,11 @@ struct DashboardPanelView: View {
         .onChange(of: appState.panelTheme) { _, _ in
             onPreferredHeightChange(currentLayoutHeights.panelHeight)
         }
+        .onChange(of: appState.appLanguage) { _, _ in
+            onPreferredHeightChange(currentLayoutHeights.panelHeight)
+        }
         .environment(\.colorScheme, appState.resolvedColorScheme)
+        .environment(\.locale, appState.effectiveLocale)
     }
 
     // MARK: - Height Measurements
@@ -368,7 +373,7 @@ struct DashboardPanelView: View {
                     Image(systemName: "wand.and.stars")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tokens.primaryAccent)
-                    Text("检测到本机尚未初始化 sing-box 托管环境")
+                    Text(L10n.t("panel.banner.setup_needed"))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                         .lineLimit(2)
@@ -384,7 +389,7 @@ struct DashboardPanelView: View {
                                     .scaleEffect(0.7)
                                     .frame(width: 11, height: 11)
                             }
-                            Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                            Text(appState.isRunningSetupWizard ? L10n.t("panel.banner.setup_initializing") : L10n.t("panel.banner.setup_button"))
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
                     }
@@ -417,7 +422,7 @@ struct DashboardPanelView: View {
                     .foregroundStyle(tokens.primaryText)
                     .lineLimit(2)
                 Spacer(minLength: 4)
-                Button("重连") {
+                Button(L10n.t("panel.banner.reconnect")) {
                     appState.reconnect()
                 }
                 .buttonStyle(
@@ -442,7 +447,7 @@ struct DashboardPanelView: View {
                 Image(systemName: "shield.lefthalf.filled.trianglebadge.exclamationmark")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tokens.warnAccent)
-                Text("检测到外部 sing-box 进程（PID \(pidText)），请先退出 GUI.for.SingBox 再由本机守护启动")
+                Text(L10n.f("panel.banner.external_conflict", pidText))
                     .font(.system(size: 10.5))
                     .foregroundStyle(tokens.primaryText)
                     .lineLimit(2)
@@ -482,7 +487,7 @@ struct DashboardPanelView: View {
                     .foregroundStyle(tint)
 
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("来自 \(notice.deviceName) 的新配置")
+                    Text(L10n.f("panel.banner.remote_config_title", notice.deviceName))
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                         .lineLimit(1)
@@ -506,7 +511,7 @@ struct DashboardPanelView: View {
                                 .scaleEffect(0.65)
                                 .frame(width: 10, height: 10)
                         }
-                        Text(appState.isCloudSyncBusy ? "应用中…" : "校验并应用")
+                        Text(appState.isCloudSyncBusy ? L10n.t("panel.banner.applying") : L10n.t("panel.banner.verify_and_apply"))
                             .font(.system(size: 10, weight: .semibold))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -535,16 +540,16 @@ struct DashboardPanelView: View {
                 }
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
-                .help("暂时忽略此版本（下次云端更新后再次提示）")
+                .help(L10n.t("panel.banner.dismiss_sync_help"))
             }
         }
     }
 
     private static func relativeSyncTimeText(from date: Date) -> String {
         let elapsed = max(0, Date().timeIntervalSince(date))
-        if elapsed < 60 { return "刚刚" }
+        if elapsed < 60 { return L10n.t("common.just_now") }
         let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.locale = L10n.effectiveLocale
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
     }
@@ -555,7 +560,7 @@ struct DashboardPanelView: View {
                 Circle()
                     .fill(tokens.downloadAccent)
                     .frame(width: 6, height: 6)
-                Text("核心可更新")
+                Text(L10n.t("panel.banner.core_update_available"))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -569,7 +574,7 @@ struct DashboardPanelView: View {
                     Button {
                         Task { await appState.performCoreUpdate(targetVersion: latest.tagName) }
                     } label: {
-                        Text(appState.isDaemonBusy ? "更新中…" : "一键更新")
+                        Text(appState.isDaemonBusy ? L10n.t("panel.banner.updating") : L10n.t("panel.banner.update_now"))
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .buttonStyle(
@@ -587,7 +592,7 @@ struct DashboardPanelView: View {
                 Button {
                     appState.openLatestReleaseNotes()
                 } label: {
-                    Text("说明 ↗")
+                    Text(L10n.t("panel.banner.release_notes"))
                         .font(.system(size: 10, weight: .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -605,7 +610,7 @@ struct DashboardPanelView: View {
                 Circle()
                     .fill(tokens.warnAccent)
                     .frame(width: 6, height: 6)
-                Text("应用可更新")
+                Text(L10n.t("panel.banner.app_update_available"))
                     .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
@@ -624,7 +629,7 @@ struct DashboardPanelView: View {
                     Button {
                         Task { await appState.performAppUpdate() }
                     } label: {
-                        Text("更新应用")
+                        Text(L10n.t("panel.banner.update_app"))
                             .font(.system(size: 10, weight: .semibold))
                     }
                     .buttonStyle(
@@ -641,7 +646,7 @@ struct DashboardPanelView: View {
                 Button {
                     NSWorkspace.shared.open(latest.htmlURL)
                 } label: {
-                    Text("说明 ↗")
+                    Text(L10n.t("panel.banner.release_notes"))
                         .font(.system(size: 10, weight: .medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
@@ -690,10 +695,10 @@ struct DashboardPanelView: View {
 
     private var statusLabel: String {
         switch appState.connectionState {
-        case .connected: return "运行中"
-        case .connecting: return "连接中"
-        case .stopped: return "已停止"
-        case .disconnected: return "未连接"
+        case .connected: return L10n.t("status.running")
+        case .connecting: return L10n.t("status.connecting")
+        case .stopped: return L10n.t("status.stopped")
+        case .disconnected: return L10n.t("status.disconnected")
         }
     }
 
@@ -711,24 +716,24 @@ struct DashboardPanelView: View {
 
     private var powerButtonHelpText: String {
         if appState.isDaemonBusy {
-            return appState.daemonOperationLabel ?? "守护操作执行中…"
+            return appState.daemonOperationLabel ?? L10n.t("panel.power.help.busy")
         }
         if appState.hasUnmanagedExternalConflict {
-            return "外部 sing-box 正在运行（需先退出 GUI.for.SingBox 才能由本机守护启动）"
+            return L10n.t("panel.power.help.conflict")
         }
         if appState.helperInstalled {
-            return appState.isCoreEffectivelyRunning ? "停止 sing-box 核心服务" : "启动 sing-box 核心服务"
+            return appState.isCoreEffectivelyRunning ? L10n.t("panel.power.help.stop") : L10n.t("panel.power.help.start")
         }
         return appState.connectionState.isConnected
-            ? "运行 sudo ./scripts/install-daemon.sh 启用核心启停"
-            : "重新连接本机 API"
+            ? L10n.t("panel.power.help.install_daemon")
+            : L10n.t("panel.power.help.reconnect")
     }
 
     private func shortModeTitle(_ mode: String) -> String {
         switch mode.lowercased() {
-        case "rule": return "规则"
-        case "global": return "全局"
-        case "direct": return "直连"
+        case "rule": return L10n.t("mode.short.rule")
+        case "global": return L10n.t("mode.short.global")
+        case "direct": return L10n.t("mode.short.direct")
         default: return mode
         }
     }
@@ -773,7 +778,7 @@ struct DashboardPanelView: View {
         .onHover { hovering in
             uiState.isHoveringUpdateCheck = hovering
         }
-        .help("检查 sing-box 核心版本更新")
+        .help(L10n.t("panel.help.check_core_update"))
     }
 
     // MARK: - Theme 1: Classic (经典仪表 · 精修版)
@@ -841,7 +846,7 @@ struct DashboardPanelView: View {
             }
 
             HStack(spacing: 8) {
-                Text("接管")
+                Text(L10n.t("panel.takeover_label"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tokens.secondaryText)
                     .frame(width: 48, alignment: .leading)
@@ -856,8 +861,8 @@ struct DashboardPanelView: View {
                     Task { await appState.setTakeoverMode(mode) }
                 }
                 .help(appState.helperInstalled
-                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
-                      : "需先初始化本机守护服务才能切换接管模式")
+                      ? L10n.t("panel.takeover.help.enabled")
+                      : L10n.t("panel.takeover.help.disabled"))
             }
         }
         .padding(.horizontal, 14)
@@ -1010,10 +1015,10 @@ struct DashboardPanelView: View {
         } else {
             let fallbackText: String = {
                 switch appState.connectionState {
-                case .stopped: return "核心服务已停止"
-                case .connecting: return "正在连接 sing-box…"
-                case .disconnected: return "未连接到核心服务"
-                case .connected: return "sing-box 已就绪"
+                case .stopped: return L10n.t("panel.hero.stopped")
+                case .connecting: return L10n.t("panel.hero.connecting")
+                case .disconnected: return L10n.t("panel.hero.disconnected")
+                case .connected: return L10n.t("panel.hero.ready")
                 }
             }()
             Text(fallbackText)
@@ -1045,7 +1050,7 @@ struct DashboardPanelView: View {
                 }
 
                 HStack(spacing: 8) {
-                    Text("接管")
+                    Text(L10n.t("panel.takeover_label"))
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tokens.secondaryText)
                         .frame(width: 48, alignment: .leading)
@@ -1060,8 +1065,8 @@ struct DashboardPanelView: View {
                         Task { await appState.setTakeoverMode(mode) }
                     }
                     .help(appState.helperInstalled
-                          ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
-                          : "需先初始化本机守护服务才能切换接管模式")
+                          ? L10n.t("panel.takeover.help.enabled")
+                          : L10n.t("panel.takeover.help.disabled"))
                 }
             }
         }
@@ -1238,8 +1243,8 @@ struct DashboardPanelView: View {
                     Task { await appState.setTakeoverMode(mode) }
                 }
                 .help(appState.helperInstalled
-                      ? "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）"
-                      : "需先初始化本机守护服务才能切换接管模式")
+                      ? L10n.t("panel.takeover.help.enabled")
+                      : L10n.t("panel.takeover.help.disabled"))
             }
         }
         .padding(.horizontal, 12)
@@ -1465,7 +1470,7 @@ struct DashboardPanelView: View {
 
         return VStack(spacing: 4) {
             HStack {
-                Text(usesDisplayPalette ? "SESSION" : "本次会话")
+                Text(usesDisplayPalette ? "SESSION" : L10n.t("panel.session_traffic"))
                     .font(
                         usesDisplayPalette
                             ? .system(size: 9, weight: .bold, design: .monospaced)
@@ -1502,7 +1507,7 @@ struct DashboardPanelView: View {
         let percent = Int(round(ratio * 100.0))
         let expirySuffix: String
         if let days = quota.remainingDays() {
-            expirySuffix = days > 0 ? " · 剩 \(days) 天" : " · 已到期"
+            expirySuffix = days > 0 ? L10n.f("panel.quota.days_left", days) : L10n.t("panel.quota.expired")
         } else {
             expirySuffix = ""
         }
@@ -1549,7 +1554,7 @@ struct DashboardPanelView: View {
         let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : "OUTBOUND GROUPS"
         let countText = tokens.isHardware
             ? "\(ordered.count) CH · \(appState.connectionsOut) CONN"
-            : "\(ordered.count) 组 · \(appState.connectionsOut) 连接"
+            : L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
 
         return HStack(spacing: 6) {
             Text(titleText)
@@ -1581,7 +1586,7 @@ struct DashboardPanelView: View {
                             .font(.system(size: 8.5, weight: .semibold))
                             .foregroundStyle(tokens.isHardware ? tokens.hardwareOrange : tokens.downloadAccent)
                     }
-                    Text("全部测速")
+                    Text(L10n.t("panel.groups.test_all"))
                         .font(.system(size: 9.5, weight: .semibold))
                 }
             }
@@ -1601,7 +1606,7 @@ struct DashboardPanelView: View {
             .onHover { over in
                 uiState.isHoveringTestAll = over
             }
-            .help("对所有可测速节点组执行一键延迟测速")
+            .help(L10n.t("panel.groups.test_all.help"))
         }
         .padding(.horizontal, tokens.theme == .classic ? 14 : 12)
         .padding(.top, tokens.theme == .classic ? 9 : 2)
@@ -1685,12 +1690,12 @@ struct DashboardPanelView: View {
 
     private var emptyGroupsPlaceholderText: String {
         if !appState.connectionState.isConnected {
-            return "连接 sing-box API 后展示节点组"
+            return L10n.t("panel.groups.empty_disconnected")
         }
         if !appState.groups.isEmpty && appState.orderedGroups.isEmpty {
-            return "所有节点组已在设置中隐藏"
+            return L10n.t("panel.groups.empty_all_hidden")
         }
-        return "暂无可展示节点组"
+        return L10n.t("panel.groups.empty_none")
     }
 
     @ViewBuilder
@@ -1957,7 +1962,7 @@ struct DashboardPanelView: View {
                 .onHover { over in
                     uiState.hoveredPingGroupTag = over ? group.tag : (uiState.hoveredPingGroupTag == group.tag ? nil : uiState.hoveredPingGroupTag)
                 }
-                .help("对该节点组执行 URLTest 延迟测速")
+                .help(L10n.t("panel.groups.ping.help"))
             } else {
                 Color.clear
                     .frame(width: 38, height: 18)
@@ -2112,8 +2117,8 @@ struct DashboardPanelView: View {
 
     private func builtinOutboundLabel(_ type: String) -> String {
         switch type.lowercased() {
-        case "direct": return "直连"
-        case "block", "reject": return "拦截"
+        case "direct": return L10n.t("panel.outbound.direct")
+        case "block", "reject": return L10n.t("panel.outbound.block")
         case "dns": return "DNS"
         default: return type
         }
@@ -2157,7 +2162,7 @@ struct DashboardPanelView: View {
         let dashTitle = tokens.isHardware ? "DASH ↗" : "Dashboard ↗"
         let envTitle: String = {
             if uiState.copiedProxyEnv {
-                return tokens.isHardware ? "OK ✓" : "✓ 已复制"
+                return tokens.isHardware ? "OK ✓" : L10n.t("panel.footer.copied")
             }
             return tokens.isHardware ? "ENV" : "Proxy Env"
         }()
@@ -2201,7 +2206,7 @@ struct DashboardPanelView: View {
             .onHover { over in
                 uiState.hoveredFooterAction = over ? "dashboard" : (uiState.hoveredFooterAction == "dashboard" ? nil : uiState.hoveredFooterAction)
             }
-            .help("打开 sing-box 官方 Web Dashboard")
+            .help(L10n.t("panel.footer.dashboard.help"))
 
             Button {
                 appState.copyProxyEnvToPasteboard()
@@ -2228,7 +2233,7 @@ struct DashboardPanelView: View {
             .onHover { over in
                 uiState.hoveredFooterAction = over ? "proxyenv" : (uiState.hoveredFooterAction == "proxyenv" ? nil : uiState.hoveredFooterAction)
             }
-            .help("复制终端代理环境变量")
+            .help(L10n.t("panel.footer.proxy_env.help"))
 
             Button {
                 onOpenSettings()
@@ -2251,7 +2256,7 @@ struct DashboardPanelView: View {
             .onHover { over in
                 uiState.hoveredFooterAction = over ? "settings" : (uiState.hoveredFooterAction == "settings" ? nil : uiState.hoveredFooterAction)
             }
-            .help("打开设置（⌘,）")
+            .help(L10n.t("panel.footer.settings.help"))
         }
     }
 }

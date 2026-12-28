@@ -7,9 +7,9 @@ public enum ReleaseNoteKind: String, Equatable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .feature: return "新功能"
-        case .fix: return "修复"
-        case .improvement: return "优化"
+        case .feature: return L10n.t("release_note.feature")
+        case .fix: return L10n.t("release_note.fix")
+        case .improvement: return L10n.t("release_note.improvement")
         }
     }
 }
@@ -70,9 +70,9 @@ public enum ReleaseNotesFormatter {
                 continue
             }
 
-            // Stop at the license footer section ("## 许可说明").
+            // Stop at the license footer section ("## 许可说明" or "## License").
             if trimmed.hasPrefix("#") {
-                if trimmed.contains("许可说明") {
+                if trimmed.contains("许可说明") || lowered.contains("license") {
                     break
                 }
                 continue
@@ -191,11 +191,11 @@ public enum ReleaseNotesFormatter {
             return trimmed.isEmpty ? nil : ReleaseNoteItem(kind: kind, text: trimmed)
         }
 
-        // 2. Explicit Chinese bracket/colon tags (e.g. "[新功能] ...", "修复：...", "**优化**：...")
+        // 2. Explicit Chinese or English bracket/colon tags
         let explicitTags: [(prefixes: [String], kind: ReleaseNoteKind)] = [
-            (["[新功能]", "【新功能】", "新功能：", "新功能:", "**新功能**：", "**新功能**:"], .feature),
-            (["[修复]", "【修复】", "修复：", "修复:", "**修复**：", "**修复**:"], .fix),
-            (["[优化]", "【优化】", "优化：", "优化:", "**优化**：", "**优化**:"], .improvement)
+            (["[新功能]", "【新功能】", "新功能：", "新功能:", "**新功能**：", "**新功能**:", "[Feature]", "[New]"], .feature),
+            (["[修复]", "【修复】", "修复：", "修复:", "**修复**：", "**修复**:", "[Fix]", "[Bugfix]"], .fix),
+            (["[优化]", "【优化】", "优化：", "优化:", "**优化**：", "**优化**:", "[Improvement]", "[Improved]"], .improvement)
         ]
         for group in explicitTags {
             for prefix in group.prefixes where text.hasPrefix(prefix) {

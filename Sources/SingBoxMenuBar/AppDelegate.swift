@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SingBoxCore
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -13,9 +14,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Keep NSApp.appearance = nil so NSStatusItem always follows the real macOS menu bar appearance.
         NSApp.setActivationPolicy(.accessory)
         NSApp.appearance = nil
-        installMinimalMainMenu()
 
         appState = AppState()
+        installMinimalMainMenu()
+
         settingsController = SettingsWindowController(appState: appState)
         panelController = FloatingPanelController(
             appState: appState,
@@ -39,6 +41,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.settingsController.applyTheme(theme)
         }
 
+        appState.onLanguageChanged = { [weak self] _ in
+            self?.installMinimalMainMenu()
+            self?.statusBarController.refreshLocalization()
+            self?.settingsController.refreshLocalization()
+            self?.panelController.refreshLocalization()
+        }
+
         appState.start()
     }
 
@@ -49,13 +58,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu()
         appMenu.addItem(
-            withTitle: "设置…",
+            withTitle: L10n.t("menu.settings"),
             action: #selector(openSettingsShortcut),
             keyEquivalent: ","
         )
         appMenu.addItem(.separator())
         appMenu.addItem(
-            withTitle: "退出 SingBoxMenuBar",
+            withTitle: L10n.t("menu.quit"),
             action: #selector(NSApplication.terminate(_:)),
             keyEquivalent: "q"
         )
@@ -63,20 +72,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         mainMenu.addItem(appMenuItem)
 
         let editMenuItem = NSMenuItem()
-        let editMenu = NSMenu(title: "编辑")
-        editMenu.addItem(withTitle: "撤销", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "重做", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: L10n.t("menu.edit"))
+        editMenu.addItem(withTitle: L10n.t("menu.undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: L10n.t("menu.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "拷贝", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: L10n.t("menu.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: L10n.t("menu.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: L10n.t("menu.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: L10n.t("menu.select_all"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
         let windowMenuItem = NSMenuItem()
-        let windowMenu = NSMenu(title: "窗口")
-        windowMenu.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let windowMenu = NSMenu(title: L10n.t("menu.window"))
+        windowMenu.addItem(withTitle: L10n.t("menu.close_window"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         windowMenuItem.submenu = windowMenu
         mainMenu.addItem(windowMenuItem)
 

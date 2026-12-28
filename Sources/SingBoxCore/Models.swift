@@ -125,15 +125,30 @@ public struct ProxyGroup: Identifiable, Equatable, Hashable, Sendable {
         return item.urlTestDelay
     }
 
-    /// Concise Chinese category label used in Settings group management.
-    public var categoryBadgeTitle: String {
+    /// Semantic category for Settings group management.
+    public enum Category: String, Equatable, Sendable {
+        case utility
+        case manual
+        case auto
+    }
+
+    public var category: Category {
         if isPureBuiltinGroup || tag.uppercased() == "GLOBAL" {
-            return "工具"
+            return .utility
         }
         if selectable {
-            return "手选"
+            return .manual
         }
-        return "自动"
+        return .auto
+    }
+
+    /// Concise localized category label used in Settings group management.
+    public var categoryBadgeTitle: String {
+        switch category {
+        case .utility: return L10n.t("group.category.utility")
+        case .manual: return L10n.t("group.category.manual")
+        case .auto: return L10n.t("group.category.auto")
+        }
     }
 
     public init(
