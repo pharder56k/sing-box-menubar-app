@@ -290,6 +290,7 @@ struct DashboardPanelView: View {
             || appState.connectionState.errorMessage != nil
             || !appState.externalConflictPIDs.isEmpty
             || (appState.isDaemonBusy && appState.daemonOperationLabel != nil)
+            || appState.pendingRemoteCoreSync != nil
             || (appState.hasCoreUpdate && appState.latestRelease != nil)
             || (appState.hasAppUpdate && appState.latestAppUpdate != nil)
     }
@@ -315,6 +316,11 @@ struct DashboardPanelView: View {
 
                 if appState.isDaemonBusy, let opLabel = appState.daemonOperationLabel {
                     daemonProgressBanner(label: opLabel, tokens: tokens, insetStyle: insetStyle)
+                    if !insetStyle { hairline(tokens: tokens) }
+                }
+
+                if let remoteSync = appState.pendingRemoteCoreSync {
+                    cloudSyncUpdateStrip(notice: remoteSync, tokens: tokens, insetStyle: insetStyle)
                     if !insetStyle { hairline(tokens: tokens) }
                 }
 
@@ -459,6 +465,88 @@ struct DashboardPanelView: View {
                 Spacer()
             }
         }
+    }
+
+    private func cloudSyncUpdateStrip(
+        notice: RemoteCoreSyncNotice,
+        tokens: PanelThemeTokens,
+        insetStyle: Bool
+    ) -> some View {
+        let tint = tokens.isHardware ? tokens.hardwareOrange : tokens.primaryAccent
+        let relativeTime = Self.relativeSyncTimeText(from: notice.updatedAt)
+
+        return bannerFrame(tint: tint, tokens: tokens, insetStyle: insetStyle) {
+            HStack(spacing: 6) {
+                Image(systemName: notice.encrypted ? "lock.icloud.fill" : "icloud.and.arrow.down.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("来自 \(notice.deviceName) 的新配置")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.primaryText)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+
+                    Text("\(relativeTime) · Rev #\(notice.revision)")
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(tokens.secondaryText)
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    Task { await appState.applyRemoteCoreConfig() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if appState.isCloudSyncBusy {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.65)
+                                .frame(width: 10, height: 10)
+                        }
+                        Text(appState.isCloudSyncBusy ? "应用中…" : "校验并应用")
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                }
+                .buttonStyle(
+                    ThemedPillButtonStyle(
+                        tokens: tokens,
+                        variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                        cornerRadius: 4,
+                        horizontalPadding: 7,
+                        height: 20
+                    )
+                )
+                .focusEffectDisabled()
+                .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
+
+                Button {
+                    appState.dismissPendingRemoteCoreSync()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(tokens.secondaryText)
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .focusEffectDisabled()
+                .help("暂时忽略此版本（下次云端更新后再次提示）")
+            }
+        }
+    }
+
+    private static func relativeSyncTimeText(from date: Date) -> String {
+        let elapsed = max(0, Date().timeIntervalSince(date))
+        if elapsed < 60 { return "刚刚" }
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: Date())
     }
 
     private func coreUpdateStrip(latest: CoreReleaseInfo, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {

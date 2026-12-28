@@ -112,7 +112,6 @@ public final class AppSettings: @unchecked Sendable {
         static let subscriptionSourcesJSON = "subscriptionSourcesJSON"
         static let subscriptionRefreshFrequency = "subscriptionRefreshFrequency"
         static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
-        static let configSyncRepoPath = "configSyncRepoPath"
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
@@ -313,11 +312,6 @@ public final class AppSettings: @unchecked Sendable {
                 defaults.removeObject(forKey: Keys.lastSubscriptionFetchTimestamp)
             }
         }
-    }
-
-    public var configSyncRepoPath: String {
-        get { defaults.string(forKey: Keys.configSyncRepoPath) ?? "" }
-        set { defaults.set(newValue, forKey: Keys.configSyncRepoPath) }
     }
 
     public var phase2DaemonAutostart: Bool {

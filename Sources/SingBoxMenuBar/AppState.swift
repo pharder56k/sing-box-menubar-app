@@ -1,9 +1,23 @@
 import AppKit
+import Darwin
 import Foundation
 import Observation
 import ServiceManagement
 import SingBoxCore
 import SwiftUI
+
+struct RemoteCoreSyncNotice: Equatable, Sendable {
+    let deviceName: String
+    let updatedAt: Date
+    let revision: Int
+    let encrypted: Bool
+}
+
+struct CloudSyncConflictNotice: Equatable, Sendable {
+    let remoteDeviceName: String
+    let remoteUpdatedAt: Date
+    let remoteRevision: Int
+}
 
 extension AppearanceMode {
     /// Window/menu-scoped NSAppearance (`nil` follows macOS system appearance).
@@ -27,7 +41,7 @@ final class AppState {
     let updateChecker: CoreUpdateChecker
     let helperClient: any HelperManaging
     let subscriptionQuotaService: SubscriptionQuotaService
-    let configSyncService: ConfigSyncService
+    let cloudSyncCoordinator: CloudSyncCoordinator
     let setupWizard: SetupWizardCoordinator
     let appUpdateService: AppUpdateService
 
@@ -71,13 +85,28 @@ final class AppState {
     var showQuotaBars: Bool
     var showSessionTraffic: Bool
     var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
-    var configSyncRepoPath: String
     var phase2DaemonAutostart: Bool
     var appAutoCheckEnabled: Bool
+
+    // Cloud Sync settings (mirrored from AppSettings; non-sensitive only)
+    var syncBackendKind: SyncBackendKind
+    var syncICloudDirectoryPath: String
+    var syncWebDAVURL: String
+    var syncWebDAVUsername: String
+    var syncEncryptionEnabled: Bool
+    var syncIncludeAppProfile: Bool
+    var syncIncludeCoreConfig: Bool
+    var syncAutoApplyAppProfile: Bool
+    var syncAutoCheckEnabled: Bool
+    var syncDeviceName: String
+    var lastSyncedRevision: Int
+    var lastSyncedAt: Date?
 
     // Keychain status flags (never store secret values in observable UI properties)
     var hasStoredAPISecret: Bool
     var hasStoredSubscriptionToken: Bool
+    var hasWebDAVPassword: Bool
+    var hasSyncPassphrase: Bool
 
     // Login Item (SMAppService.mainApp)
     var loginItemEnabled: Bool = false
@@ -130,11 +159,15 @@ final class AppState {
     var setupWizardFeedback: String?
     var setupWizardError: String?
 
-    // Phase 3: Dual-Mac Private Git Config Sync
-    var configSyncStatus: ConfigSyncStatus?
-    var isConfigSyncBusy: Bool = false
-    var configSyncFeedback: String?
-    var configSyncError: String?
+    // Multi-Device Cloud Sync (iCloud Drive + WebDAV)
+    var cloudSyncInspection: CloudSyncInspection?
+    var isCloudSyncBusy: Bool = false
+    var cloudSyncFeedback: String?
+    var cloudSyncError: String?
+    var pendingRemoteCoreSync: RemoteCoreSyncNotice?
+    var cloudSyncConflict: CloudSyncConflictNotice?
+    var dismissedRemoteCoreRevision: Int?
+    private var cloudSyncAutoCheckTask: Task<Void, Never>?
 
     // Transient UI feedback
     var toastMessage: String?
@@ -165,7 +198,7 @@ final class AppState {
         updateChecker: CoreUpdateChecker = CoreUpdateChecker(),
         helperClient: any HelperManaging = HelperSocketClient(),
         subscriptionQuotaService: SubscriptionQuotaService = SubscriptionQuotaService(),
-        configSyncService: ConfigSyncService = ConfigSyncService(),
+        cloudSyncCoordinator: CloudSyncCoordinator = CloudSyncCoordinator(),
         setupWizard: SetupWizardCoordinator = SetupWizardCoordinator(),
         appUpdateService: AppUpdateService = AppUpdateService()
     ) {
@@ -174,7 +207,7 @@ final class AppState {
         self.updateChecker = updateChecker
         self.helperClient = helperClient
         self.subscriptionQuotaService = subscriptionQuotaService
-        self.configSyncService = configSyncService
+        self.cloudSyncCoordinator = cloudSyncCoordinator
         self.setupWizard = setupWizard
         self.appUpdateService = appUpdateService
 
@@ -197,12 +230,26 @@ final class AppState {
         self.showSessionTraffic = settings.showSessionTraffic
         self.subscriptionRefreshFrequency = settings.subscriptionRefreshFrequency
         self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
-        self.configSyncRepoPath = settings.configSyncRepoPath
         self.phase2DaemonAutostart = settings.phase2DaemonAutostart
         self.appAutoCheckEnabled = settings.appAutoCheckEnabled
 
+        self.syncBackendKind = settings.syncBackendKind
+        self.syncICloudDirectoryPath = settings.syncICloudDirectoryPath
+        self.syncWebDAVURL = settings.syncWebDAVURL
+        self.syncWebDAVUsername = settings.syncWebDAVUsername
+        self.syncEncryptionEnabled = settings.syncEncryptionEnabled
+        self.syncIncludeAppProfile = settings.syncIncludeAppProfile
+        self.syncIncludeCoreConfig = settings.syncIncludeCoreConfig
+        self.syncAutoApplyAppProfile = settings.syncAutoApplyAppProfile
+        self.syncAutoCheckEnabled = settings.syncAutoCheckEnabled
+        self.syncDeviceName = settings.syncDeviceName
+        self.lastSyncedRevision = settings.lastSyncedRevision
+        self.lastSyncedAt = settings.lastSyncedAt
+
         self.hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
         self.hasStoredSubscriptionToken = keychain.hasValue(for: .subscriptionToken)
+        self.hasWebDAVPassword = keychain.hasValue(for: .webdavPassword)
+        self.hasSyncPassphrase = keychain.hasValue(for: .syncPassphrase)
         self.helperInstalled = helperClient.isHelperInstalled()
         if !self.subscriptionSources.contains(where: { $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             self.subscriptionQuotaState = .unconfigured
@@ -342,6 +389,7 @@ final class AppState {
         AppUpdateService.cleanupStaleUpdates(currentVersion: currentAppVersion)
         resumeCoreAfterAppUpdateIfNeeded()
         scheduleInitialAppUpdateCheck()
+        restartCloudSyncAutoCheckTask()
         Task { [weak self] in
             guard let self else { return }
             await self.refreshHelperStatus()
@@ -1331,84 +1379,731 @@ final class AppState {
         settings.lastSubscriptionFetchDate = now
     }
 
-    // MARK: - Phase 3 Private Git Config Sync
+    // MARK: - Multi-Device Cloud Sync (iCloud Drive + WebDAV)
 
-    func updateConfigSyncRepoPath(_ path: String) {
+    func updateSyncBackendKind(_ kind: SyncBackendKind) {
+        guard syncBackendKind != kind else { return }
+        syncBackendKind = kind
+        settings.syncBackendKind = kind
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        cloudSyncConflict = nil
+        if kind == .disabled {
+            cloudSyncInspection = nil
+            pendingRemoteCoreSync = nil
+        }
+        restartCloudSyncAutoCheckTask()
+    }
+
+    func updateSyncICloudDirectoryPath(_ path: String) {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        configSyncRepoPath = trimmed
-        settings.configSyncRepoPath = trimmed
-        configSyncError = nil
-        configSyncFeedback = nil
-        if trimmed.isEmpty {
-            configSyncStatus = nil
-        } else {
-            Task { await refreshConfigSyncStatus(fetchRemote: false) }
+        let resolved = trimmed.isEmpty ? AppSettings.defaultICloudSyncPath : trimmed
+        syncICloudDirectoryPath = resolved
+        settings.syncICloudDirectoryPath = resolved
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+    }
+
+    func updateSyncWebDAVConfig(url: String, username: String) {
+        let trimmedURL = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        syncWebDAVURL = trimmedURL
+        syncWebDAVUsername = trimmedUser
+        settings.syncWebDAVURL = trimmedURL
+        settings.syncWebDAVUsername = trimmedUser
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+    }
+
+    func updateSyncEncryptionEnabled(_ enabled: Bool) {
+        syncEncryptionEnabled = enabled
+        settings.syncEncryptionEnabled = enabled
+        cloudSyncError = nil
+    }
+
+    func updateSyncIncludeAppProfile(_ enabled: Bool) {
+        syncIncludeAppProfile = enabled
+        settings.syncIncludeAppProfile = enabled
+    }
+
+    func updateSyncIncludeCoreConfig(_ enabled: Bool) {
+        syncIncludeCoreConfig = enabled
+        settings.syncIncludeCoreConfig = enabled
+        if !enabled {
+            pendingRemoteCoreSync = nil
         }
     }
 
-    func refreshConfigSyncStatus(fetchRemote: Bool = true) async {
-        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            configSyncStatus = nil
-            configSyncError = nil
+    func updateSyncAutoApplyAppProfile(_ enabled: Bool) {
+        syncAutoApplyAppProfile = enabled
+        settings.syncAutoApplyAppProfile = enabled
+    }
+
+    func updateSyncAutoCheckEnabled(_ enabled: Bool) {
+        syncAutoCheckEnabled = enabled
+        settings.syncAutoCheckEnabled = enabled
+        restartCloudSyncAutoCheckTask()
+    }
+
+    func updateSyncDeviceName(_ name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        settings.syncDeviceName = trimmed
+        syncDeviceName = settings.syncDeviceName
+    }
+
+    func saveWebDAVPassword(_ password: String) throws {
+        try keychain.save(password, for: .webdavPassword)
+        hasWebDAVPassword = !password.isEmpty
+    }
+
+    func clearWebDAVPassword() throws {
+        try keychain.delete(for: .webdavPassword)
+        hasWebDAVPassword = false
+    }
+
+    func saveSyncPassphrase(_ passphrase: String) throws {
+        try keychain.save(passphrase, for: .syncPassphrase)
+        hasSyncPassphrase = !passphrase.isEmpty
+    }
+
+    func clearSyncPassphrase() throws {
+        try keychain.delete(for: .syncPassphrase)
+        hasSyncPassphrase = false
+    }
+
+    func buildCloudSyncBackend() throws -> any CloudSyncBackend {
+        switch syncBackendKind {
+        case .disabled:
+            throw CloudSyncError.invalidPath("请先启用 iCloud Drive 或 WebDAV 同步方式")
+        case .icloudDrive:
+            let path = syncICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePath = path.isEmpty ? AppSettings.defaultICloudSyncPath : path
+            return ICloudDriveSyncBackend(directoryPath: effectivePath)
+        case .webdav:
+            let trimmed = syncWebDAVURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let url = URL(string: trimmed) else {
+                throw CloudSyncError.invalidWebDAVURL
+            }
+            let password = (try? keychain.read(for: .webdavPassword)) ?? ""
+            return try WebDAVSyncBackend(
+                baseURL: url,
+                username: syncWebDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines),
+                password: password
+            )
+        }
+    }
+
+    func testCloudSyncConnection() async {
+        guard !isCloudSyncBusy else { return }
+        isCloudSyncBusy = true
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        defer { isCloudSyncBusy = false }
+
+        do {
+            let backend = try buildCloudSyncBackend()
+            let message = try await backend.testConnection()
+            cloudSyncFeedback = message
+        } catch {
+            cloudSyncError = error.localizedDescription
+        }
+    }
+
+    func inspectCloudSync(silent: Bool = false) async {
+        guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        isCloudSyncBusy = true
+        if !silent {
+            cloudSyncError = nil
+            cloudSyncFeedback = nil
+        }
+        defer { isCloudSyncBusy = false }
+
+        do {
+            let backend = try buildCloudSyncBackend()
+            let inspection = try await cloudSyncCoordinator.inspect(
+                backend: backend,
+                backendKind: syncBackendKind,
+                lastSyncedRevision: lastSyncedRevision,
+                localAppProfileHash: settings.lastSyncedAppProfileHash,
+                localCoreConfigHash: settings.lastSyncedCoreConfigHash
+            )
+            cloudSyncInspection = inspection
+
+            guard let remote = inspection.remoteManifest else {
+                pendingRemoteCoreSync = nil
+                if !silent {
+                    cloudSyncFeedback = "云端尚无同步记录，可点击「推送到云端」完成首次上传"
+                }
+                return
+            }
+
+            let hasAppUpdate = inspection.hasRemoteAppProfileUpdate && syncIncludeAppProfile
+            let hasCoreUpdate = inspection.hasRemoteCoreConfigUpdate && syncIncludeCoreConfig
+            var autoAppliedAppProfile = false
+
+            if hasAppUpdate && syncAutoApplyAppProfile {
+                let canDecrypt = !remote.encrypted || hasSyncPassphrase
+                if canDecrypt {
+                    let passphrase = remote.encrypted ? (try? keychain.read(for: .syncPassphrase)) : nil
+                    if !remote.encrypted || !(passphrase ?? "").isEmpty {
+                        do {
+                            let snapshot = try await cloudSyncCoordinator.pullAppProfile(
+                                backend: backend,
+                                manifest: remote,
+                                passphrase: passphrase
+                            )
+                            applySyncedAppProfileSnapshot(snapshot)
+                            settings.lastSyncedAppProfileHash = remote.appProfileSHA256 ?? ""
+                            autoAppliedAppProfile = true
+                            if !hasCoreUpdate {
+                                lastSyncedRevision = remote.revision
+                                settings.lastSyncedRevision = remote.revision
+                                let now = Date()
+                                lastSyncedAt = now
+                                settings.lastSyncedAt = now
+                            }
+                        } catch {
+                            if !silent {
+                                cloudSyncError = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+
+            if hasCoreUpdate {
+                if remote.revision != dismissedRemoteCoreRevision {
+                    pendingRemoteCoreSync = RemoteCoreSyncNotice(
+                        deviceName: remote.deviceName,
+                        updatedAt: remote.updatedAt,
+                        revision: remote.revision,
+                        encrypted: remote.encrypted
+                    )
+                }
+            } else {
+                pendingRemoteCoreSync = nil
+            }
+
+            if !silent && cloudSyncError == nil {
+                if autoAppliedAppProfile && hasCoreUpdate {
+                    cloudSyncFeedback = "已静默同步 App 偏好，并发现来自「\(remote.deviceName)」的新核心配置（Rev #\(remote.revision)）"
+                } else if autoAppliedAppProfile {
+                    cloudSyncFeedback = "已自动应用来自「\(remote.deviceName)」的 App 偏好（Rev #\(remote.revision)）"
+                } else if hasCoreUpdate || hasAppUpdate {
+                    cloudSyncFeedback = "发现来自「\(remote.deviceName)」的新版本（Rev #\(remote.revision)）"
+                } else {
+                    cloudSyncFeedback = "已与云端同步（Rev #\(remote.revision) · \(remote.deviceName)）"
+                }
+            }
+        } catch {
+            if !silent {
+                cloudSyncError = error.localizedDescription
+            }
+        }
+    }
+
+    func pushCloudSync(forceOverwrite: Bool = false) async {
+        guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        guard syncIncludeAppProfile || syncIncludeCoreConfig else {
+            cloudSyncError = "请至少勾选一项同步内容（App 偏好设置或 sing-box 核心配置）"
             return
         }
-        guard !isConfigSyncBusy else { return }
-        isConfigSyncBusy = true
-        configSyncError = nil
-        defer { isConfigSyncBusy = false }
+
+        isCloudSyncBusy = true
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        defer { isCloudSyncBusy = false }
+
+        let passphrase: String?
+        if syncEncryptionEnabled {
+            let stored = try? keychain.read(for: .syncPassphrase)
+            guard let stored, !stored.isEmpty else {
+                cloudSyncError = "已开启端到端加密，请先设置同步口令"
+                return
+            }
+            passphrase = stored
+        } else {
+            passphrase = nil
+        }
 
         do {
-            configSyncStatus = try await configSyncService.inspectStatus(
-                repoPath: trimmed,
-                fetchRemote: fetchRemote
+            let backend = try buildCloudSyncBackend()
+
+            var coreData: Data?
+            if syncIncludeCoreConfig {
+                if !helperInstalled || helperStatus == nil {
+                    await refreshHelperStatus()
+                }
+                if let helperErr = checkHelperReadyForCoreConfigSync() {
+                    cloudSyncError = helperErr
+                    return
+                }
+                coreData = try await exportCoreConfigViaHelper()
+            }
+
+            let appProfile: SyncAppProfileSnapshot? = syncIncludeAppProfile
+                ? settings.exportSyncAppProfile()
+                : nil
+
+            let manifest = try await cloudSyncCoordinator.push(
+                backend: backend,
+                deviceName: syncDeviceName,
+                passphrase: passphrase,
+                encrypt: syncEncryptionEnabled,
+                appProfile: appProfile,
+                coreConfigData: coreData,
+                expectedBaseRevision: lastSyncedRevision,
+                forceOverwrite: forceOverwrite
             )
+
+            lastSyncedRevision = manifest.revision
+            settings.lastSyncedRevision = manifest.revision
+            let now = Date()
+            lastSyncedAt = now
+            settings.lastSyncedAt = now
+            if let appHash = manifest.appProfileSHA256 {
+                settings.lastSyncedAppProfileHash = appHash
+            }
+            if let coreHash = manifest.coreConfigSHA256 {
+                settings.lastSyncedCoreConfigHash = coreHash
+            }
+            cloudSyncConflict = nil
+            pendingRemoteCoreSync = nil
+            dismissedRemoteCoreRevision = nil
+            cloudSyncInspection = CloudSyncInspection(
+                backend: syncBackendKind,
+                remoteManifest: manifest,
+                comparison: .inSync,
+                hasRemoteAppProfileUpdate: false,
+                hasRemoteCoreConfigUpdate: false,
+                checkedAt: now
+            )
+
+            let prefix = syncEncryptionEnabled ? "已加密推送" : "已推送"
+            cloudSyncFeedback = "\(prefix)到 \(syncBackendKind.displayName) · Rev #\(manifest.revision)"
+        } catch let syncErr as CloudSyncError {
+            if case .conflictDetected(let remoteDevice, let remoteUpdatedAt, let remoteRevision) = syncErr {
+                cloudSyncConflict = CloudSyncConflictNotice(
+                    remoteDeviceName: remoteDevice,
+                    remoteUpdatedAt: remoteUpdatedAt,
+                    remoteRevision: remoteRevision
+                )
+            }
+            cloudSyncError = syncErr.localizedDescription
         } catch {
-            configSyncStatus = nil
-            configSyncError = error.localizedDescription
+            cloudSyncError = error.localizedDescription
         }
     }
 
-    func pullConfigSyncRepo() async {
-        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isConfigSyncBusy else { return }
-        isConfigSyncBusy = true
-        configSyncError = nil
-        configSyncFeedback = nil
-        defer { isConfigSyncBusy = false }
+    func applyRemoteAppProfileOnly() async {
+        guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        isCloudSyncBusy = true
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        defer { isCloudSyncBusy = false }
 
         do {
-            let output = try await configSyncService.safePull(repoPath: trimmed)
-            configSyncFeedback = "安全拉取完成：\(output)"
-            configSyncStatus = try? await configSyncService.inspectStatus(repoPath: trimmed, fetchRemote: false)
+            let backend = try buildCloudSyncBackend()
+            let inspection = try await cloudSyncCoordinator.inspect(
+                backend: backend,
+                backendKind: syncBackendKind,
+                lastSyncedRevision: lastSyncedRevision,
+                localAppProfileHash: settings.lastSyncedAppProfileHash,
+                localCoreConfigHash: settings.lastSyncedCoreConfigHash
+            )
+            cloudSyncInspection = inspection
+
+            guard let remote = inspection.remoteManifest else {
+                cloudSyncError = "云端暂无同步记录"
+                return
+            }
+            guard remote.appProfileFile != nil else {
+                cloudSyncError = "云端清单不包含 App 偏好设置"
+                return
+            }
+
+            let passphrase: String?
+            if remote.encrypted {
+                let stored = try? keychain.read(for: .syncPassphrase)
+                guard let stored, !stored.isEmpty else {
+                    cloudSyncError = "远端同步数据已加密，请先填写相同的同步口令"
+                    return
+                }
+                passphrase = stored
+            } else {
+                passphrase = nil
+            }
+
+            let snapshot = try await cloudSyncCoordinator.pullAppProfile(
+                backend: backend,
+                manifest: remote,
+                passphrase: passphrase
+            )
+            applySyncedAppProfileSnapshot(snapshot)
+            settings.lastSyncedAppProfileHash = remote.appProfileSHA256 ?? ""
+
+            let hasPendingCore = syncIncludeCoreConfig && inspection.hasRemoteCoreConfigUpdate
+            if !hasPendingCore {
+                lastSyncedRevision = remote.revision
+                settings.lastSyncedRevision = remote.revision
+                let now = Date()
+                lastSyncedAt = now
+                settings.lastSyncedAt = now
+                cloudSyncConflict = nil
+            }
+
+            cloudSyncFeedback = "已应用来自「\(remote.deviceName)」的 App 偏好（Rev #\(remote.revision)）"
         } catch {
-            configSyncError = error.localizedDescription
+            cloudSyncError = error.localizedDescription
         }
     }
 
-    func validateAndPushConfigSyncRepo() async {
-        let trimmed = configSyncRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isConfigSyncBusy else { return }
-        isConfigSyncBusy = true
-        configSyncError = nil
-        configSyncFeedback = nil
-        defer { isConfigSyncBusy = false }
+    func applyRemoteCoreConfig() async {
+        guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        isCloudSyncBusy = true
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        defer { isCloudSyncBusy = false }
 
-        let bundledCore = Bundle.main.resourceURL?.appendingPathComponent("bundled-sing-box").path
-        let preferredBin = FileManager.default.isExecutableFile(atPath: "\(HelperConstants.defaultCoreDir)/bin/sing-box")
-            ? "\(HelperConstants.defaultCoreDir)/bin/sing-box"
-            : bundledCore
+        if !helperInstalled || helperStatus == nil {
+            await refreshHelperStatus()
+        }
+        if let helperErr = checkHelperReadyForCoreConfigSync() {
+            cloudSyncError = helperErr
+            showToast(helperErr)
+            return
+        }
 
         do {
-            let output = try await configSyncService.validateAndPush(
-                repoPath: trimmed,
-                singBoxBinaryPath: preferredBin
+            let backend = try buildCloudSyncBackend()
+            let inspection = try await cloudSyncCoordinator.inspect(
+                backend: backend,
+                backendKind: syncBackendKind,
+                lastSyncedRevision: lastSyncedRevision,
+                localAppProfileHash: settings.lastSyncedAppProfileHash,
+                localCoreConfigHash: settings.lastSyncedCoreConfigHash
             )
-            configSyncFeedback = "校验并推送完成：\(output)"
-            configSyncStatus = try? await configSyncService.inspectStatus(repoPath: trimmed, fetchRemote: false)
+            cloudSyncInspection = inspection
+
+            guard let remote = inspection.remoteManifest else {
+                cloudSyncError = "云端暂无同步记录"
+                return
+            }
+            guard remote.coreConfigFile != nil else {
+                cloudSyncError = "云端清单不包含 sing-box 核心配置"
+                return
+            }
+
+            let passphrase: String?
+            if remote.encrypted {
+                let stored = try? keychain.read(for: .syncPassphrase)
+                guard let stored, !stored.isEmpty else {
+                    let msg = "远端核心配置已加密，请先在设置中填写相同的同步口令"
+                    cloudSyncError = msg
+                    showToast(msg)
+                    return
+                }
+                passphrase = stored
+            } else {
+                passphrase = nil
+            }
+
+            let coreData = try await cloudSyncCoordinator.pullCoreConfig(
+                backend: backend,
+                manifest: remote,
+                passphrase: passphrase
+            )
+
+            try await applyCoreConfigViaHelper(coreData)
+
+            settings.lastSyncedCoreConfigHash = remote.coreConfigSHA256 ?? SyncCrypto.sha256Hex(coreData)
+            let hasPendingApp = syncIncludeAppProfile && inspection.hasRemoteAppProfileUpdate
+            if !hasPendingApp {
+                lastSyncedRevision = remote.revision
+                settings.lastSyncedRevision = remote.revision
+                let now = Date()
+                lastSyncedAt = now
+                settings.lastSyncedAt = now
+            }
+            pendingRemoteCoreSync = nil
+            cloudSyncConflict = nil
+            dismissedRemoteCoreRevision = nil
+            cloudSyncInspection = CloudSyncInspection(
+                backend: syncBackendKind,
+                remoteManifest: remote,
+                comparison: hasPendingApp ? .remoteNewer : .inSync,
+                hasRemoteAppProfileUpdate: hasPendingApp,
+                hasRemoteCoreConfigUpdate: false,
+                checkedAt: Date()
+            )
+
+            await refreshHelperStatus()
+            await refreshRuleSetInspection()
+            if helperStatus?.running == true {
+                try? await Task.sleep(for: .milliseconds(550))
+                reconnect(force: true)
+            }
+
+            cloudSyncFeedback = "已校验并应用来自「\(remote.deviceName)」的核心配置（Rev #\(remote.revision)）"
+            showToast("已校验并应用来自「\(remote.deviceName)」的核心配置")
         } catch {
-            configSyncError = error.localizedDescription
+            cloudSyncError = error.localizedDescription
+            showToast("应用云端配置失败：\(error.localizedDescription)")
+            await refreshHelperStatus()
+            if helperStatus?.running == true {
+                reconnect(force: false)
+            }
         }
+    }
+
+    func pullAndApplyCloudSync() async {
+        guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        guard syncIncludeAppProfile || syncIncludeCoreConfig else {
+            cloudSyncError = "请至少勾选一项同步内容（App 偏好设置或 sing-box 核心配置）"
+            return
+        }
+
+        isCloudSyncBusy = true
+        cloudSyncError = nil
+        cloudSyncFeedback = nil
+        defer { isCloudSyncBusy = false }
+
+        do {
+            let backend = try buildCloudSyncBackend()
+            let inspection = try await cloudSyncCoordinator.inspect(
+                backend: backend,
+                backendKind: syncBackendKind,
+                lastSyncedRevision: lastSyncedRevision,
+                localAppProfileHash: settings.lastSyncedAppProfileHash,
+                localCoreConfigHash: settings.lastSyncedCoreConfigHash
+            )
+            cloudSyncInspection = inspection
+
+            guard let remote = inspection.remoteManifest else {
+                cloudSyncFeedback = "云端暂无可拉取的同步记录"
+                return
+            }
+
+            let willApplyApp = syncIncludeAppProfile && remote.appProfileFile != nil
+            let willApplyCore = syncIncludeCoreConfig && remote.coreConfigFile != nil
+            guard willApplyApp || willApplyCore else {
+                cloudSyncFeedback = "云端清单未包含当前已勾选的同步项"
+                return
+            }
+
+            let passphrase: String?
+            if remote.encrypted {
+                let stored = try? keychain.read(for: .syncPassphrase)
+                guard let stored, !stored.isEmpty else {
+                    cloudSyncError = "远端同步数据已加密，请先填写相同的同步口令"
+                    return
+                }
+                passphrase = stored
+            } else {
+                passphrase = nil
+            }
+
+            if willApplyCore {
+                if !helperInstalled || helperStatus == nil {
+                    await refreshHelperStatus()
+                }
+                if let helperErr = checkHelperReadyForCoreConfigSync() {
+                    cloudSyncError = helperErr
+                    return
+                }
+            }
+
+            var appliedParts: [String] = []
+            if willApplyApp {
+                let snapshot = try await cloudSyncCoordinator.pullAppProfile(
+                    backend: backend,
+                    manifest: remote,
+                    passphrase: passphrase
+                )
+                applySyncedAppProfileSnapshot(snapshot)
+                settings.lastSyncedAppProfileHash = remote.appProfileSHA256 ?? ""
+                appliedParts.append("App 偏好")
+            }
+
+            if willApplyCore {
+                let coreData = try await cloudSyncCoordinator.pullCoreConfig(
+                    backend: backend,
+                    manifest: remote,
+                    passphrase: passphrase
+                )
+                try await applyCoreConfigViaHelper(coreData)
+                settings.lastSyncedCoreConfigHash = remote.coreConfigSHA256 ?? SyncCrypto.sha256Hex(coreData)
+                appliedParts.append("核心配置")
+            }
+
+            lastSyncedRevision = remote.revision
+            settings.lastSyncedRevision = remote.revision
+            let now = Date()
+            lastSyncedAt = now
+            settings.lastSyncedAt = now
+            pendingRemoteCoreSync = nil
+            cloudSyncConflict = nil
+            dismissedRemoteCoreRevision = nil
+            cloudSyncInspection = CloudSyncInspection(
+                backend: syncBackendKind,
+                remoteManifest: remote,
+                comparison: .inSync,
+                hasRemoteAppProfileUpdate: false,
+                hasRemoteCoreConfigUpdate: false,
+                checkedAt: now
+            )
+
+            if willApplyCore {
+                await refreshHelperStatus()
+                await refreshRuleSetInspection()
+                if helperStatus?.running == true {
+                    try? await Task.sleep(for: .milliseconds(550))
+                    reconnect(force: true)
+                }
+                showToast("已校验并应用来自「\(remote.deviceName)」的云端配置")
+            }
+
+            cloudSyncFeedback = "已同步来自「\(remote.deviceName)」的\(appliedParts.joined(separator: "与"))（Rev #\(remote.revision)）"
+        } catch {
+            cloudSyncError = error.localizedDescription
+        }
+    }
+
+    func dismissPendingRemoteCoreSync() {
+        if let notice = pendingRemoteCoreSync {
+            dismissedRemoteCoreRevision = notice.revision
+            pendingRemoteCoreSync = nil
+        }
+    }
+
+    private func restartCloudSyncAutoCheckTask() {
+        cloudSyncAutoCheckTask?.cancel()
+        cloudSyncAutoCheckTask = nil
+        guard syncBackendKind != .disabled, syncAutoCheckEnabled else { return }
+
+        cloudSyncAutoCheckTask = Task { [weak self] in
+            // Delay 3 seconds after launch so startup first paint stays responsive.
+            try? await Task.sleep(for: .seconds(3))
+            while !Task.isCancelled {
+                guard let self else { return }
+                if self.syncBackendKind != .disabled && self.syncAutoCheckEnabled && !self.isSystemSleeping {
+                    await self.inspectCloudSync(silent: true)
+                }
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
+    }
+
+    private func applySyncedAppProfileSnapshot(_ snapshot: SyncAppProfileSnapshot) {
+        let previousTheme = panelTheme
+        let previousAppearance = appearanceMode
+        let previousShowSpeed = showMenuBarSpeed
+        let previousSources = subscriptionSources
+
+        settings.applySyncAppProfile(snapshot)
+
+        panelTheme = snapshot.panelTheme
+        appearanceMode = snapshot.appearanceMode
+        showMenuBarSpeed = snapshot.showMenuBarSpeed
+        showUpdateBadge = snapshot.showUpdateBadge
+        showQuotaBars = snapshot.showQuotaBars
+        showSessionTraffic = snapshot.showSessionTraffic
+        groupOrder = snapshot.groupOrder
+        hiddenGroupTags = Set(snapshot.hiddenGroupTags)
+        expandedGroupTags = Set(snapshot.expandedGroupTags)
+        proxyEnvTemplate = snapshot.proxyEnvTemplate
+        subscriptionSources = snapshot.subscriptionSources
+        subscriptionRefreshFrequency = snapshot.subscriptionRefreshFrequency
+
+        if panelTheme != previousTheme {
+            onPanelThemeChanged?(panelTheme)
+        }
+        if appearanceMode != previousAppearance {
+            onAppearanceModeChanged?(appearanceMode)
+        }
+        if showMenuBarSpeed != previousShowSpeed {
+            restartStatusStreamOnly()
+        }
+        if subscriptionSources != previousSources {
+            if hasEnabledSubscriptionSources {
+                Task { await refreshSubscriptionQuota(force: true) }
+            } else {
+                subscriptionQuotaSnapshots = []
+                subscriptionQuotaState = .unconfigured
+            }
+        }
+        onStatusBarNeedsUpdate?()
+    }
+
+    private func checkHelperReadyForCoreConfigSync() -> String? {
+        guard helperInstalled else {
+            return "尚未安装本机守护服务，无法安全读写核心配置。请先在「核心与同步」完成一键安装。"
+        }
+        if HelperConstants.helperNeedsUpgrade(installedVersion: helperStatus?.helperVersion) {
+            let currentVer = helperStatus?.helperVersion ?? "旧版"
+            return "当前守护服务版本（v\(currentVer)）低于 v\(HelperConstants.helperVersion)，请先一键升级守护服务后再同步核心配置。"
+        }
+        return nil
+    }
+
+    private func ensureLocalSyncStagingDirectory() throws -> URL {
+        let dir = HelperConstants.defaultSyncStagingDir()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        _ = Darwin.chmod(dir.path, 0o700)
+        return dir
+    }
+
+    private func exportCoreConfigViaHelper() async throws -> Data {
+        let stagingDir = try ensureLocalSyncStagingDirectory()
+        let stagedURL = stagingDir.appendingPathComponent("export-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
+
+        _ = try await helperClient.exportConfig(toStagedPath: stagedURL.path)
+        return try Data(contentsOf: stagedURL)
+    }
+
+    private func applyCoreConfigViaHelper(_ data: Data) async throws {
+        let stagingDir = try ensureLocalSyncStagingDirectory()
+        let stagedURL = stagingDir.appendingPathComponent("incoming-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
+
+        let fd = Darwin.open(stagedURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: "SingBoxMenuBar.CloudSync",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "创建同步暂存文件失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+        do {
+            try data.withUnsafeBytes { rawBuffer in
+                guard let base = rawBuffer.baseAddress else { return }
+                var offset = 0
+                while offset < rawBuffer.count {
+                    let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw NSError(
+                            domain: "SingBoxMenuBar.CloudSync",
+                            code: Int(errno),
+                            userInfo: [NSLocalizedDescriptionKey: "写入同步暂存文件失败：\(String(cString: strerror(errno)))"]
+                        )
+                    }
+                    offset += written
+                }
+            }
+            _ = Darwin.fchmod(fd, 0o600)
+            _ = Darwin.close(fd)
+        } catch {
+            _ = Darwin.close(fd)
+            throw error
+        }
+
+        isIntentionalDaemonMutation = true
+        cancelActiveTasks()
+        defer { isIntentionalDaemonMutation = false }
+
+        _ = try await helperClient.applyConfig(fromStagedPath: stagedURL.path, preserveLocalAPI: true)
     }
 
     private func handleDaemonClientError(_ err: HelperClientError) {
