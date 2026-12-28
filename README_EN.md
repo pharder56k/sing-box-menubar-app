@@ -18,27 +18,27 @@
   <tr>
     <td align="center" width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-flow-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-flow-light.webp">
-        <img src="docs/assets/panel-flow-dark.webp" width="260" alt="Flow theme">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-flow-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-flow-light.webp">
+        <img src="docs/assets/en/panel-flow-dark.webp" width="260" alt="Flow theme">
       </picture>
       <br />
       <sub><b>Flow (Default)</b></sub>
     </td>
     <td align="center" width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-tactile-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-tactile-light.webp">
-        <img src="docs/assets/panel-tactile-dark.webp" width="260" alt="Tactile theme">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-tactile-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-tactile-light.webp">
+        <img src="docs/assets/en/panel-tactile-dark.webp" width="260" alt="Tactile theme">
       </picture>
       <br />
       <sub><b>Tactile</b></sub>
     </td>
     <td align="center" width="33%">
       <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-classic-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-classic-light.webp">
-        <img src="docs/assets/panel-classic-dark.webp" width="260" alt="Classic theme">
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-classic-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-classic-light.webp">
+        <img src="docs/assets/en/panel-classic-dark.webp" width="260" alt="Classic theme">
       </picture>
       <br />
       <sub><b>Classic</b></sub>
@@ -58,34 +58,34 @@
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/assets/settings-flow-dark.webp" width="260" alt="Flow Settings (Dark)" />
+      <img src="docs/assets/en/settings-flow-dark.webp" width="260" alt="Flow Settings (Dark)" />
       <br />
       <sub>Dark Mode</sub>
     </td>
     <td align="center">
-      <img src="docs/assets/settings-tactile-dark.webp" width="260" alt="Tactile Settings (Dark)" />
+      <img src="docs/assets/en/settings-tactile-dark.webp" width="260" alt="Tactile Settings (Dark)" />
       <br />
       <sub>Dark Mode</sub>
     </td>
     <td align="center">
-      <img src="docs/assets/settings-classic-dark.webp" width="260" alt="Classic Settings (Dark)" />
+      <img src="docs/assets/en/settings-classic-dark.webp" width="260" alt="Classic Settings (Dark)" />
       <br />
       <sub>Dark Mode</sub>
     </td>
   </tr>
   <tr>
     <td align="center">
-      <img src="docs/assets/settings-flow-light.webp" width="260" alt="Flow Settings (Light)" />
+      <img src="docs/assets/en/settings-flow-light.webp" width="260" alt="Flow Settings (Light)" />
       <br />
       <sub>Light Mode</sub>
     </td>
     <td align="center">
-      <img src="docs/assets/settings-tactile-light.webp" width="260" alt="Tactile Settings (Light)" />
+      <img src="docs/assets/en/settings-tactile-light.webp" width="260" alt="Tactile Settings (Light)" />
       <br />
       <sub>Light Mode</sub>
     </td>
     <td align="center">
-      <img src="docs/assets/settings-classic-light.webp" width="260" alt="Classic Settings (Light)" />
+      <img src="docs/assets/en/settings-classic-light.webp" width="260" alt="Classic Settings (Light)" />
       <br />
       <sub>Light Mode</sub>
     </td>
