@@ -25,13 +25,57 @@ public enum KeychainAccount: String, Sendable {
     case syncPassphrase = "sync-passphrase"
 }
 
+internal protocol KeychainOperations: Sendable {
+    func update(query: [String: Any], attributes: [String: Any]) -> OSStatus
+    func add(query: [String: Any]) -> OSStatus
+    func copyData(query: [String: Any]) -> (OSStatus, Data?)
+    func delete(query: [String: Any]) -> OSStatus
+    func hasMatch(query: [String: Any]) -> OSStatus
+}
+
+private struct SystemKeychainOperations: KeychainOperations {
+    func update(query: [String: Any], attributes: [String: Any]) -> OSStatus {
+        SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    }
+
+    func add(query: [String: Any]) -> OSStatus {
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    func copyData(query: [String: Any]) -> (OSStatus, Data?) {
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        return (status, item as? Data)
+    }
+
+    func delete(query: [String: Any]) -> OSStatus {
+        SecItemDelete(query as CFDictionary)
+    }
+
+    func hasMatch(query: [String: Any]) -> OSStatus {
+        var item: CFTypeRef?
+        return SecItemCopyMatching(query as CFDictionary, &item)
+    }
+}
+
 public final class KeychainStore: Sendable {
     public static let defaultService = "com.harder.sing-box-menubar"
 
     public let service: String
+    private let ops: any KeychainOperations
 
     public init(service: String = KeychainStore.defaultService) {
         self.service = service
+        self.ops = SystemKeychainOperations()
+    }
+
+    internal init(service: String = KeychainStore.defaultService, ops: any KeychainOperations) {
+        self.service = service
+        self.ops = ops
+    }
+
+    private static func isACLConflictStatus(_ status: OSStatus) -> Bool {
+        status == errSecAuthFailed || status == errSecInteractionNotAllowed
     }
 
     public func save(_ secret: String, for account: KeychainAccount) throws {
@@ -50,16 +94,32 @@ public final class KeychainStore: Sendable {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
 
-        let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        let updateStatus = ops.update(query: query, attributes: attributes)
         if updateStatus == errSecSuccess {
             return
         }
 
+        var addQuery = query
+        addQuery[kSecValueData as String] = encoded
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+
         if updateStatus == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = encoded
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
+            let addStatus = ops.add(query: addQuery)
+            guard addStatus == errSecSuccess else {
+                throw KeychainError.unexpectedStatus(addStatus)
+            }
+            return
+        }
+
+        // Ad-hoc signed upgrades have a new CDHash; updating an item created by an older build
+        // can fail with errSecAuthFailed (-25293) or errSecInteractionNotAllowed (-25308).
+        // Recreate the entry under the current binary's ownership via delete + add.
+        if Self.isACLConflictStatus(updateStatus) {
+            let deleteStatus = ops.delete(query: query)
+            guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+                throw KeychainError.unexpectedStatus(deleteStatus)
+            }
+            let addStatus = ops.add(query: addQuery)
             guard addStatus == errSecSuccess else {
                 throw KeychainError.unexpectedStatus(addStatus)
             }
@@ -78,15 +138,14 @@ public final class KeychainStore: Sendable {
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
 
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let (status, data) = ops.copyData(query: query)
         if status == errSecItemNotFound {
             return nil
         }
         guard status == errSecSuccess else {
             throw KeychainError.unexpectedStatus(status)
         }
-        guard let data = item as? Data, let value = String(data: data, encoding: .utf8) else {
+        guard let data, let value = String(data: data, encoding: .utf8) else {
             throw KeychainError.encodingFailed
         }
         return value
@@ -98,7 +157,7 @@ public final class KeychainStore: Sendable {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account.rawValue
         ]
-        let status = SecItemDelete(query as CFDictionary)
+        let status = ops.delete(query: query)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw KeychainError.unexpectedStatus(status)
         }
@@ -114,8 +173,7 @@ public final class KeychainStore: Sendable {
             kSecReturnAttributes as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = ops.hasMatch(query: query)
         return status == errSecSuccess
     }
 }

@@ -105,6 +105,126 @@ struct CloudAutoSyncTests {
         #expect(CloudSyncCoordinator.normalizedCoreConfigHash(from: nonObject) == SyncCrypto.sha256Hex(nonObject))
     }
 
+    @Test("normalizedCoreConfigHash ignores sing-box 1.14 services[type==api] differences and detects non-api service or routing changes")
+    func normalizedCoreConfigHashIgnores114APIService() {
+        let studioConfig = Data("""
+        {
+          "route": { "final": "proxy" },
+          "outbounds": [{ "type": "direct", "tag": "direct" }],
+          "services": [
+            {
+              "type": "api",
+              "tag": "studio-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "studio-114-secret-AAA",
+              "dashboard": { "enabled": true }
+            },
+            {
+              "type": "resolved",
+              "tag": "shared-resolved",
+              "listen": "127.0.0.1",
+              "listen_port": 5353
+            }
+          ]
+        }
+        """.utf8)
+
+        let airConfigDifferentAPISecretPortAndOrder = Data("""
+        {
+          "services": [
+            {
+              "listen_port": 5353,
+              "listen": "127.0.0.1",
+              "tag": "shared-resolved",
+              "type": "resolved"
+            },
+            {
+              "type": "api",
+              "tag": "air-api",
+              "listen": "::1",
+              "listen_port": 20199,
+              "secret": "air-114-secret-BBB",
+              "dashboard": { "enabled": false }
+            }
+          ],
+          "outbounds": [{ "tag": "direct", "type": "direct" }],
+          "route": { "final": "proxy" }
+        }
+        """.utf8)
+
+        let hashStudio = CloudSyncCoordinator.normalizedCoreConfigHash(from: studioConfig)
+        let hashAir = CloudSyncCoordinator.normalizedCoreConfigHash(from: airConfigDifferentAPISecretPortAndOrder)
+        #expect(hashStudio == hashAir)
+
+        // services containing ONLY type=="api" hashes identically to omitting services altogether.
+        let onlyAPIService = Data("""
+        {
+          "log": { "level": "info" },
+          "services": [
+            { "type": "api", "listen": "127.0.0.1", "listen_port": 20124, "secret": "only-api-secret" }
+          ]
+        }
+        """.utf8)
+        let noServices = Data("""
+        {
+          "log": { "level": "info" }
+        }
+        """.utf8)
+        #expect(
+            CloudSyncCoordinator.normalizedCoreConfigHash(from: onlyAPIService)
+                == CloudSyncCoordinator.normalizedCoreConfigHash(from: noServices)
+        )
+
+        // Changing a non-api service changes the normalized hash.
+        let modifiedNonAPIService = Data("""
+        {
+          "route": { "final": "proxy" },
+          "outbounds": [{ "type": "direct", "tag": "direct" }],
+          "services": [
+            {
+              "type": "api",
+              "tag": "studio-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "studio-114-secret-AAA"
+            },
+            {
+              "type": "resolved",
+              "tag": "shared-resolved",
+              "listen": "127.0.0.1",
+              "listen_port": 5354
+            }
+          ]
+        }
+        """.utf8)
+        #expect(CloudSyncCoordinator.normalizedCoreConfigHash(from: modifiedNonAPIService) != hashStudio)
+
+        // Changing route/outbounds also changes the normalized hash.
+        let modifiedRoute = Data("""
+        {
+          "route": { "final": "direct" },
+          "outbounds": [{ "type": "direct", "tag": "direct" }],
+          "services": [
+            {
+              "type": "api",
+              "tag": "studio-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "studio-114-secret-AAA"
+            },
+            {
+              "type": "resolved",
+              "tag": "shared-resolved",
+              "listen": "127.0.0.1",
+              "listen_port": 5353
+            }
+          ]
+        }
+        """.utf8)
+        #expect(CloudSyncCoordinator.normalizedCoreConfigHash(from: modifiedRoute) != hashStudio)
+    }
+
     // MARK: - 2. SyncManifest backward-compatible coding
 
     @Test("SyncManifest encodes/decodes coreConfigNormalizedSHA256 and stays compatible with legacy manifests")
@@ -234,6 +354,125 @@ struct CloudAutoSyncTests {
         )
         #expect(studioInspect.hasRemoteAppProfileUpdate == true)
         #expect(studioInspect.hasRemoteCoreConfigUpdate == false)
+    }
+
+    @Test("Two Macs with distinct sing-box 1.14 services[type==api] secrets stay inSync after preserveLocalAPI apply with zero ping-pong")
+    func twoMac114APIServiceAntiPingPongEndToEnd() async throws {
+        let fm = FileManager.default
+        let rootDir = fm.temporaryDirectory
+            .appendingPathComponent("sbmb-114-antipingpong-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: rootDir) }
+
+        let cloudDir = rootDir.appendingPathComponent("cloud", isDirectory: true)
+        let airCoreDir = rootDir.appendingPathComponent("air-core", isDirectory: true)
+        let airStagingDir = rootDir.appendingPathComponent("air-staging", isDirectory: true)
+        try fm.createDirectory(at: cloudDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: airCoreDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: airStagingDir, withIntermediateDirectories: true)
+
+        // Seed MacBook Air's initial config with its own 1.14 services[type=="api"].secret.
+        let airConfigURL = airCoreDir.appendingPathComponent("config.json")
+        let initialAirConfig = Data("""
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "air-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "air-unique-keychain-secret-114",
+              "dashboard": { "enabled": true }
+            }
+          ],
+          "outbounds": [{ "type": "direct", "tag": "old-direct" }],
+          "route": { "final": "old-direct" }
+        }
+        """.utf8)
+        try initialAirConfig.write(to: airConfigURL)
+
+        let backend = ICloudDriveSyncBackend(directoryPath: cloudDir.path)
+        let coord = CloudSyncCoordinator()
+        let passphrase = "two-mac-114-passphrase"
+        let profile = SyncAppProfileSnapshot(panelTheme: .liquidKinetic)
+
+        // 1. Mac Studio pushes updated routing/outbounds along with Studio's own API secret.
+        let studioCore = Data("""
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "studio-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "studio-unique-keychain-secret-114",
+              "dashboard": { "enabled": true }
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "studio-direct" },
+            { "type": "block", "tag": "studio-block" }
+          ],
+          "route": { "final": "studio-direct" }
+        }
+        """.utf8)
+
+        let m1 = try await coord.push(
+            backend: backend,
+            deviceName: "Mac Studio",
+            passphrase: passphrase,
+            encrypt: true,
+            appProfile: profile,
+            coreConfigData: studioCore,
+            expectedBaseRevision: 0
+        )
+        #expect(m1.coreConfigNormalizedSHA256 == CloudSyncCoordinator.normalizedCoreConfigHash(from: studioCore))
+
+        // 2. MacBook Air pulls from cloud and applies through HelperDaemonEngine with preserveLocalAPI: true.
+        let pulledFromCloud = try await coord.pullCoreConfig(backend: backend, manifest: m1, passphrase: passphrase)
+        let stagedFile = airStagingDir.appendingPathComponent("pulled.json")
+        try pulledFromCloud.write(to: stagedFile)
+
+        let airEngine = HelperDaemonEngine(
+            config: HelperDaemonConfig(
+                coreDir: airCoreDir,
+                binaryPath: airCoreDir.appendingPathComponent("bin/sing-box-absent"),
+                backupsDir: airCoreDir.appendingPathComponent("backups", isDirectory: true),
+                configPath: airConfigURL,
+                logFilePath: airCoreDir.appendingPathComponent("sing-box.log"),
+                socketPath: "/tmp/sb-114-\(String(UUID().uuidString.prefix(8))).sock",
+                allowedUID: getuid(),
+                healthGraceSeconds: 0.1,
+                syncStagingDir: airStagingDir
+            ),
+            tunDNSManager: StubTunDNSManager()
+        )
+        let applyResp = await airEngine.handle(HelperRequest(
+            command: .applyConfig,
+            stagedConfigPath: stagedFile.path,
+            preserveLocalAPI: true
+        ))
+        #expect(applyResp.ok == true)
+        #expect(applyResp.steps?.contains("preserved_local_api_service") == true)
+
+        // Verify Air's local API secret survived while Studio's route/outbounds were applied.
+        let airAppliedData = try Data(contentsOf: airConfigURL)
+        let airAppliedJSON = try JSONSerialization.jsonObject(with: airAppliedData) as? [String: Any]
+        let airAPIService = (airAppliedJSON?["services"] as? [[String: Any]])?.first { ($0["type"] as? String) == "api" }
+        #expect(airAPIService?["secret"] as? String == "air-unique-keychain-secret-114")
+        #expect((airAppliedJSON?["route"] as? [String: Any])?["final"] as? String == "studio-direct")
+
+        // 3. Air inspects cloud using its normalized hash: must be .inSync with zero ping-pong push.
+        let airNormalizedHash = CloudSyncCoordinator.normalizedCoreConfigHash(from: airAppliedData)
+        #expect(airNormalizedHash == m1.coreConfigNormalizedSHA256)
+        let airInspect = try await coord.inspect(
+            backend: backend,
+            backendKind: .icloudDrive,
+            lastSyncedRevision: m1.revision,
+            localAppProfileHash: m1.appProfileSHA256 ?? "",
+            localCoreConfigHash: airNormalizedHash
+        )
+        #expect(airInspect.comparison == .inSync)
+        #expect(airInspect.hasRemoteCoreConfigUpdate == false)
     }
 
     // MARK: - 4. CloudAutoSyncPolicy full branch coverage

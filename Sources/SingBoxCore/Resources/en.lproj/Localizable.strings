@@ -261,6 +261,7 @@
 "helper_daemon.new_core_health_failed_rolled_back" = "New core v%@ failed startup health check (%@); automatically rolled back to backup.";
 "helper_daemon.new_core_not_executable" = "Downloaded core is not executable or version unreadable; update aborted";
 "helper_daemon.no_backup_available" = "No backup core available in backups directory";
+"helper_daemon.non_loopback_api_service_rejected" = "Rejected services[type=api] with missing or non-loopback listen address (only 127.0.0.1 / localhost / ::1 allowed)";
 "helper_daemon.non_loopback_controller_rejected" = "Rejected non-loopback experimental.clash_api.external_controller (only 127.0.0.1 / localhost / ::1 allowed)";
 "helper_daemon.not_singbox_app" = "Not SingBoxMenuBar.app: %@";
 "helper_daemon.path_component_not_dir" = "Path component is not a directory: %@";
