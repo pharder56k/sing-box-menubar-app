@@ -87,6 +87,8 @@ final class AppState {
     var subscriptionRefreshFrequency: SubscriptionRefreshFrequency
     var phase2DaemonAutostart: Bool
     var appAutoCheckEnabled: Bool
+    var appAutoInstallEnabled: Bool
+    var coreAutoUpdateEnabled: Bool
 
     // Cloud Sync settings (mirrored from AppSettings; non-sensitive only)
     var syncBackendKind: SyncBackendKind
@@ -134,7 +136,7 @@ final class AppState {
     var updateCheckError: String?
     var lastUpdateCheckDate: Date?
 
-    // App Self-Update
+    // App Self-Update & Idle Auto-Update State
     var latestAppUpdate: AppUpdateInfo?
     var hasAppUpdate: Bool = false
     var appUpdateCheckState: AppUpdateCheckState = .idle
@@ -143,6 +145,13 @@ final class AppState {
     var appUpdateProgressText: String?
     var appUpdateFeedback: String?
     var appUpdateError: String?
+    var isSettingsWindowVisible: Bool = false
+    var pendingAutoAppInstallVersion: String?
+    var pendingAutoCoreUpdateVersion: String?
+    var appAutoInstallFailedVersion: String?
+    var coreAutoUpdateFailedVersion: String?
+    private var autoUpdateIdleTask: Task<Void, Never>?
+    private var periodicUpdateCheckTask: Task<Void, Never>?
 
     // Rule-Set Inspection (Read-Only)
     var ruleSetReport: RuleSetInspectionReport?
@@ -232,6 +241,8 @@ final class AppState {
         self.lastSubscriptionFetchDate = settings.lastSubscriptionFetchDate
         self.phase2DaemonAutostart = settings.phase2DaemonAutostart
         self.appAutoCheckEnabled = settings.appAutoCheckEnabled
+        self.appAutoInstallEnabled = settings.appAutoInstallEnabled
+        self.coreAutoUpdateEnabled = settings.coreAutoUpdateEnabled
 
         self.syncBackendKind = settings.syncBackendKind
         self.syncICloudDirectoryPath = settings.syncICloudDirectoryPath
@@ -389,6 +400,7 @@ final class AppState {
         AppUpdateService.cleanupStaleUpdates(currentVersion: currentAppVersion)
         resumeCoreAfterAppUpdateIfNeeded()
         scheduleInitialAppUpdateCheck()
+        startPeriodicUpdateCheckLoop()
         restartCloudSyncAutoCheckTask()
         Task { [weak self] in
             guard let self else { return }
@@ -446,6 +458,7 @@ final class AppState {
         isSystemSleeping = true
         wakeTask?.cancel()
         wakeTask = nil
+        cancelAutoUpdateIdleTask()
         cancelActiveTasks()
         let previousClient = client
         client = nil
@@ -471,6 +484,7 @@ final class AppState {
             } else {
                 self.reconnect(force: false)
             }
+            self.evaluateAndScheduleAutoUpdates()
         }
     }
 
@@ -478,6 +492,8 @@ final class AppState {
         guard isPanelVisible != visible else { return }
         isPanelVisible = visible
         if visible {
+            cancelAutoUpdateIdleTask()
+            evaluateAndScheduleAutoUpdates()
             speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
             if hasEnabledSubscriptionSources,
@@ -499,7 +515,17 @@ final class AppState {
             modeStreamTask?.cancel()
             modeStreamTask = nil
             restartStatusStreamOnly()
+            evaluateAndScheduleAutoUpdates()
         }
+    }
+
+    func setSettingsWindowVisible(_ visible: Bool) {
+        guard isSettingsWindowVisible != visible else { return }
+        isSettingsWindowVisible = visible
+        if visible {
+            cancelAutoUpdateIdleTask()
+        }
+        evaluateAndScheduleAutoUpdates()
     }
 
     func reconnect(force: Bool = true) {
@@ -728,6 +754,7 @@ final class AppState {
     // MARK: - Phase 2 LaunchDaemon Control
 
     func refreshHelperStatus() async {
+        defer { evaluateAndScheduleAutoUpdates() }
         guard helperClient.isHelperInstalled() else {
             helperInstalled = false
             helperStatus = nil
@@ -894,13 +921,30 @@ final class AppState {
     }
 
     func performCoreUpdate(targetVersion: String? = nil) async {
-        guard !isDaemonBusy else { return }
+        coreAutoUpdateFailedVersion = nil
+        _ = await executeCoreUpdate(targetVersion: targetVersion, isAutomatic: false)
+        evaluateAndScheduleAutoUpdates()
+    }
+
+    func performCoreUpdateAutomatic(targetVersion: String) async {
+        let succeeded = await executeCoreUpdate(targetVersion: targetVersion, isAutomatic: true)
+        if !succeeded {
+            coreAutoUpdateFailedVersion = targetVersion
+            pendingAutoCoreUpdateVersion = nil
+        }
+        evaluateAndScheduleAutoUpdates()
+    }
+
+    private func executeCoreUpdate(targetVersion: String?, isAutomatic: Bool) async -> Bool {
+        guard !isDaemonBusy else { return false }
         if !helperInstalled {
             await refreshHelperStatus()
             if !helperInstalled {
-                openLatestReleaseNotes()
-                showToast("未安装本机守护服务，已打开 GitHub Release Notes（安装 scripts/install-daemon.sh 后可一键更新）")
-                return
+                if !isAutomatic {
+                    openLatestReleaseNotes()
+                    showToast("未安装本机守护服务，已打开 GitHub Release Notes（安装 scripts/install-daemon.sh 后可一键更新）")
+                }
+                return false
             }
         }
 
@@ -928,21 +972,39 @@ final class AppState {
             }
             coreUpdateSteps = response.steps ?? []
             hasCoreUpdate = false
+            pendingAutoCoreUpdateVersion = nil
+            coreAutoUpdateFailedVersion = nil
             let msg = response.message ?? "sing-box 核心已安全更新"
             daemonFeedbackMessage = msg
-            showToast(msg)
+            if !isAutomatic {
+                showToast(msg)
+            }
             onStatusBarNeedsUpdate?()
             try? await Task.sleep(for: .milliseconds(650))
             reconnect()
+            return true
         } catch let err as HelperClientError {
-            handleDaemonClientError(err)
+            if isAutomatic {
+                if case .externalConflict(let pids, let message) = err {
+                    externalConflictPIDs = pids
+                    daemonErrorMessage = message.isEmpty ? err.localizedDescription : message
+                } else {
+                    daemonErrorMessage = err.localizedDescription
+                }
+            } else {
+                handleDaemonClientError(err)
+            }
             await refreshHelperStatus()
             if helperStatus?.running == true { reconnect() }
+            return false
         } catch {
             daemonErrorMessage = error.localizedDescription
-            showToast("核心更新失败：\(error.localizedDescription)")
+            if !isAutomatic {
+                showToast("核心更新失败：\(error.localizedDescription)")
+            }
             await refreshHelperStatus()
             if helperStatus?.running == true { reconnect() }
+            return false
         }
     }
 
@@ -2466,12 +2528,13 @@ final class AppState {
             lastUpdateCheckDate = now
             settings.lastUpdateCheckDate = now
             onStatusBarNeedsUpdate?()
+            evaluateAndScheduleAutoUpdates()
         } catch {
             updateCheckError = error.localizedDescription
         }
     }
 
-    // MARK: - App Self-Update
+    // MARK: - App Self-Update & Idle Auto-Update
 
     /// Current application marketing version, read from the main bundle (injectable for tests via service).
     var currentAppVersion: String {
@@ -2488,6 +2551,23 @@ final class AppState {
             guard self.appAutoCheckEnabled else { return }
             if self.appUpdateCheckState == .checking { return }
             await self.performAppUpdateCheck()
+        }
+    }
+
+    private func startPeriodicUpdateCheckLoop() {
+        guard periodicUpdateCheckTask == nil else { return }
+        periodicUpdateCheckTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3600))
+                guard let self, !Task.isCancelled else { return }
+                guard !self.isSystemSleeping else { continue }
+                if self.appAutoCheckEnabled {
+                    await self.checkAppUpdate(force: false)
+                }
+                if self.connectionState.isConnected || self.helperInstalled {
+                    await self.checkCoreUpdate(force: false)
+                }
+            }
         }
     }
 
@@ -2522,6 +2602,7 @@ final class AppState {
             lastAppUpdateCheckDate = now
             settings.lastAppUpdateCheckDate = now
             onStatusBarNeedsUpdate?()
+            evaluateAndScheduleAutoUpdates()
         } catch {
             appUpdateCheckState = .failed
             appUpdateError = error.localizedDescription
@@ -2532,22 +2613,191 @@ final class AppState {
         appAutoCheckEnabled = enabled
         settings.appAutoCheckEnabled = enabled
         if enabled {
+            startPeriodicUpdateCheckLoop()
             Task { await checkAppUpdate(force: false) }
         }
     }
 
-    func performAppUpdate() async {
+    func updateAppAutoInstallEnabled(_ enabled: Bool) {
+        appAutoInstallEnabled = enabled
+        settings.appAutoInstallEnabled = enabled
+        if enabled {
+            if !appAutoCheckEnabled {
+                appAutoCheckEnabled = true
+                settings.appAutoCheckEnabled = true
+            }
+            if updateCheckFrequency == .manual {
+                updateCheckFrequency = .daily
+                settings.updateCheckFrequency = .daily
+            }
+            startPeriodicUpdateCheckLoop()
+            evaluateAndScheduleAutoUpdates()
+            if !hasAppUpdate {
+                Task { await checkAppUpdate(force: false) }
+            }
+        } else {
+            pendingAutoAppInstallVersion = nil
+            evaluateAndScheduleAutoUpdates()
+        }
+    }
+
+    func updateCoreAutoUpdateEnabled(_ enabled: Bool) {
+        coreAutoUpdateEnabled = enabled
+        settings.coreAutoUpdateEnabled = enabled
+        if enabled {
+            if updateCheckFrequency == .manual {
+                updateCheckFrequency = .daily
+                settings.updateCheckFrequency = .daily
+            }
+            startPeriodicUpdateCheckLoop()
+            evaluateAndScheduleAutoUpdates()
+            if !hasCoreUpdate {
+                Task { await checkCoreUpdate(force: false) }
+            }
+        } else {
+            pendingAutoCoreUpdateVersion = nil
+            evaluateAndScheduleAutoUpdates()
+        }
+    }
+
+    private var isBusyForAutoUpdate: Bool {
+        isDaemonBusy
+            || isAppUpdating
+            || isCloudSyncBusy
+            || isUpgradingHelper
+            || isRunningSetupWizard
+            || isSystemSleeping
+    }
+
+    private func appAutoInstallContext() -> AutoUpdateEligibilityContext {
+        AutoUpdateEligibilityContext(
+            autoInstallEnabled: appAutoInstallEnabled,
+            hasUpdate: hasAppUpdate,
+            targetVersion: latestAppUpdate?.version,
+            isBusy: isBusyForAutoUpdate,
+            isPanelVisible: isPanelVisible,
+            isSettingsVisible: isSettingsWindowVisible,
+            isHelperReady: helperInstalled
+                && AutoUpdatePolicy.helperSupportsSelfInstall(installedVersion: helperStatus?.helperVersion),
+            hasExternalConflict: !externalConflictPIDs.isEmpty,
+            failedVersionInSession: appAutoInstallFailedVersion
+        )
+    }
+
+    private func coreAutoUpdateContext() -> AutoUpdateEligibilityContext {
+        AutoUpdateEligibilityContext(
+            autoInstallEnabled: coreAutoUpdateEnabled,
+            hasUpdate: hasCoreUpdate,
+            targetVersion: latestRelease?.tagName,
+            isBusy: isBusyForAutoUpdate,
+            isPanelVisible: isPanelVisible,
+            isSettingsVisible: isSettingsWindowVisible,
+            isHelperReady: helperInstalled && helperStatus != nil,
+            hasExternalConflict: !externalConflictPIDs.isEmpty,
+            failedVersionInSession: coreAutoUpdateFailedVersion
+        )
+    }
+
+    private func cancelAutoUpdateIdleTask() {
+        autoUpdateIdleTask?.cancel()
+        autoUpdateIdleTask = nil
+    }
+
+    func evaluateAndScheduleAutoUpdates() {
+        let appDecision = AutoUpdatePolicy.evaluateAppAutoInstall(appAutoInstallContext())
+        let coreDecision = AutoUpdatePolicy.evaluateCoreAutoUpdate(coreAutoUpdateContext())
+
+        switch appDecision {
+        case .deferredUntilIdle(let version), .proceed(let version):
+            pendingAutoAppInstallVersion = version
+        case .disabled, .noUpdate, .blockedHelperUnavailable, .blockedExternalConflict, .circuitBroken:
+            pendingAutoAppInstallVersion = nil
+        }
+
+        switch coreDecision {
+        case .deferredUntilIdle(let version), .proceed(let version):
+            pendingAutoCoreUpdateVersion = version
+        case .disabled, .noUpdate, .blockedHelperUnavailable, .blockedExternalConflict, .circuitBroken:
+            pendingAutoCoreUpdateVersion = nil
+        }
+
+        // Priority 1: App self-update (a newer App may bundle a newer helper or core expectations).
+        if case .proceed(let appVersion) = appDecision {
+            scheduleIdleAutoUpdateApp(targetVersion: appVersion)
+            return
+        }
+
+        // Priority 2: Core auto-update when no App auto-install is pending.
+        if case .proceed(let coreVersion) = coreDecision, pendingAutoAppInstallVersion == nil {
+            scheduleIdleAutoUpdateCore(targetVersion: coreVersion)
+            return
+        }
+
+        cancelAutoUpdateIdleTask()
+    }
+
+    private func scheduleIdleAutoUpdateApp(targetVersion: String) {
+        cancelAutoUpdateIdleTask()
+        autoUpdateIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, !Task.isCancelled else { return }
+            self.autoUpdateIdleTask = nil
+            guard AutoUpdatePolicy.evaluateAppAutoInstall(self.appAutoInstallContext()) == .proceed(version: targetVersion) else {
+                self.evaluateAndScheduleAutoUpdates()
+                return
+            }
+            await self.performAppUpdate(isAutomatic: true)
+        }
+    }
+
+    private func scheduleIdleAutoUpdateCore(targetVersion: String) {
+        cancelAutoUpdateIdleTask()
+        autoUpdateIdleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard let self, !Task.isCancelled else { return }
+            self.autoUpdateIdleTask = nil
+            guard AutoUpdatePolicy.evaluateCoreAutoUpdate(self.coreAutoUpdateContext()) == .proceed(version: targetVersion) else {
+                self.evaluateAndScheduleAutoUpdates()
+                return
+            }
+            await self.performCoreUpdateAutomatic(targetVersion: targetVersion)
+        }
+    }
+
+    func performAppUpdate(isAutomatic: Bool = false) async {
+        if !isAutomatic {
+            appAutoInstallFailedVersion = nil
+        }
         guard let info = latestAppUpdate else {
-            appUpdateError = "尚无可用更新信息，请先「检查更新」"
+            if !isAutomatic {
+                appUpdateError = "尚无可用更新信息，请先「检查更新」"
+            }
             return
         }
         guard !isAppUpdating else { return }
+
+        if isAutomatic {
+            let helperReady = helperInstalled
+                && AutoUpdatePolicy.helperSupportsSelfInstall(installedVersion: helperStatus?.helperVersion)
+            guard helperReady else {
+                pendingAutoAppInstallVersion = nil
+                appUpdateError = nil
+                appUpdateFeedback = "自动升级 v\(info.version) 需要先安装或升级守护服务，已静默保留更新提示"
+                return
+            }
+        }
 
         isAppUpdating = true
         appUpdateError = nil
         appUpdateFeedback = nil
         appUpdateProgressText = "正在下载…"
-        defer { isAppUpdating = false }
+        var didTriggerCircuitBreaker = false
+        defer {
+            isAppUpdating = false
+            if didTriggerCircuitBreaker {
+                evaluateAndScheduleAutoUpdates()
+            }
+        }
 
         do {
             let stagedAppURL = try await appUpdateService.downloadAndStage(info: info) { [weak self] phase in
@@ -2556,8 +2806,8 @@ final class AppState {
                 }
             }
 
-            // Install via the LaunchDaemon helper. Fall back to manual drag-install when the
-            // installed helper is missing or too old to understand `install-app-update`.
+            // Install via the LaunchDaemon helper. Fall back to manual drag-install only in manual mode;
+            // automatic idle mode MUST NEVER pop Finder and instead degrades silently with a circuit breaker.
             do {
                 let response = try await helperClient.installAppUpdate(
                     stagedAppPath: stagedAppURL.path,
@@ -2567,14 +2817,29 @@ final class AppState {
                 if wasCoreRunning {
                     settings.pendingResumeCoreAfterUpdate = true
                 }
+                pendingAutoAppInstallVersion = nil
+                appAutoInstallFailedVersion = nil
                 appUpdateFeedback = "应用已更新，正在重启…"
                 appUpdateProgressText = "正在重启…"
                 relaunchApp()
             } catch let err as HelperClientError {
-                if case .daemonError(let code, _) = err, code == HelperErrorCode.unknownCommand.rawValue {
-                    fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
-                } else if err.isNotInstalled {
-                    fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
+                let isUnsupportedHelper: Bool = {
+                    if case .daemonError(let code, _) = err, code == HelperErrorCode.unknownCommand.rawValue {
+                        return true
+                    }
+                    return err.isNotInstalled
+                }()
+                if isUnsupportedHelper {
+                    if isAutomatic {
+                        appAutoInstallFailedVersion = info.version
+                        pendingAutoAppInstallVersion = nil
+                        appUpdateProgressText = nil
+                        appUpdateError = nil
+                        appUpdateFeedback = "自动升级 v\(info.version) 需要较新版本的守护服务，已静默降级为手动更新提示"
+                        didTriggerCircuitBreaker = true
+                    } else {
+                        fallbackToManualAppInstall(stagedAppURL: stagedAppURL)
+                    }
                 } else {
                     throw err
                 }
@@ -2582,6 +2847,11 @@ final class AppState {
         } catch {
             appUpdateError = error.localizedDescription
             appUpdateProgressText = nil
+            if isAutomatic {
+                appAutoInstallFailedVersion = info.version
+                pendingAutoAppInstallVersion = nil
+                didTriggerCircuitBreaker = true
+            }
         }
     }
 

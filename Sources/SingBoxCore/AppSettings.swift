@@ -116,6 +116,8 @@ public final class AppSettings: @unchecked Sendable {
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
         static let appAutoCheckEnabled = "appAutoCheckEnabled"
+        static let appAutoInstallEnabled = "appAutoInstallEnabled"
+        static let coreAutoUpdateEnabled = "coreAutoUpdateEnabled"
         static let lastAppUpdateCheckTimestamp = "lastAppUpdateCheckTimestamp"
         static let pendingResumeCoreAfterUpdate = "pendingResumeCoreAfterUpdate"
         static let syncBackendKind = "syncBackendKind"
@@ -335,6 +337,18 @@ public final class AppSettings: @unchecked Sendable {
     public var appAutoCheckEnabled: Bool {
         get { defaults.object(forKey: Keys.appAutoCheckEnabled) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.appAutoCheckEnabled) }
+    }
+
+    /// 检测到新版应用后，是否在窗口关闭空闲时自动下载并静默免密替换重启（缺省关闭，本机独立配置）。
+    public var appAutoInstallEnabled: Bool {
+        get { defaults.object(forKey: Keys.appAutoInstallEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Keys.appAutoInstallEnabled) }
+    }
+
+    /// 检测到新版 sing-box 核心后，是否在窗口关闭空闲时自动校验替换（缺省关闭，本机独立配置）。
+    public var coreAutoUpdateEnabled: Bool {
+        get { defaults.object(forKey: Keys.coreAutoUpdateEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Keys.coreAutoUpdateEnabled) }
     }
 
     /// 最近一次应用更新检查时间戳。

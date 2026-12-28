@@ -138,6 +138,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+        appState.setSettingsWindowVisible(true)
     }
 
     func showCoreAndUpdates() {
@@ -183,6 +184,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         closingWindow.contentViewController = nil
         closingWindow.contentView = nil
         self.window = nil
+        appState.setSettingsWindowVisible(false)
     }
 
     private func ensureWindow() -> NSWindow {

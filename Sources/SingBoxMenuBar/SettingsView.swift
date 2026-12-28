@@ -1576,6 +1576,43 @@ struct SettingsView: View {
                     tokens: tokens
                 )
 
+                settingsToggleRow(
+                    title: "自动升级核心",
+                    subtitle: "检测到新核心后在空闲时自动校验替换，失败自动回滚",
+                    isOn: Binding(
+                        get: { appState.coreAutoUpdateEnabled },
+                        set: { appState.updateCoreAutoUpdateEnabled($0) }
+                    ),
+                    tokens: tokens
+                )
+
+                if appState.coreAutoUpdateEnabled && !appState.helperInstalled {
+                    inlineNoticeRow(
+                        symbol: "exclamationmark.circle.fill",
+                        tint: tokens.warnAccent,
+                        text: "需先安装本机守护服务后才可自动升级核心，目前仅保留更新提醒",
+                        tokens: tokens
+                    )
+                }
+
+                if let pendingCore = appState.pendingAutoCoreUpdateVersion {
+                    inlineNoticeRow(
+                        symbol: "clock.arrow.circlepath",
+                        tint: tokens.primaryAccent,
+                        text: "\(Self.displayVersionTag(pendingCore)) 已就绪，关闭窗口空闲后将自动升级",
+                        tokens: tokens
+                    )
+                }
+
+                if let failedCore = appState.coreAutoUpdateFailedVersion {
+                    inlineNoticeRow(
+                        symbol: "exclamationmark.triangle.fill",
+                        tint: tokens.warnAccent,
+                        text: "\(Self.displayVersionTag(failedCore)) 上次自动升级未完成，可手动点击一键更新",
+                        tokens: tokens
+                    )
+                }
+
                 if let err = appState.updateCheckError {
                     inlineFeedbackRow(success: false, text: err, tokens: tokens)
                 } else if appState.isDaemonBusy, let label = appState.daemonOperationLabel {
@@ -1703,6 +1740,45 @@ struct SettingsView: View {
                     ),
                     tokens: tokens
                 )
+
+                settingsToggleRow(
+                    title: "自动下载并静默升级",
+                    subtitle: "窗口关闭空闲后自动免密码替换并重启（需已安装守护服务）",
+                    isOn: Binding(
+                        get: { appState.appAutoInstallEnabled },
+                        set: { appState.updateAppAutoInstallEnabled($0) }
+                    ),
+                    tokens: tokens
+                )
+
+                if appState.appAutoInstallEnabled
+                    && !(appState.helperInstalled
+                        && AutoUpdatePolicy.helperSupportsSelfInstall(installedVersion: appState.helperStatus?.helperVersion)) {
+                    inlineNoticeRow(
+                        symbol: "exclamationmark.circle.fill",
+                        tint: tokens.warnAccent,
+                        text: "需先安装或升级守护服务（≥ v0.4.0）后才可免密码自动替换，目前仅保留更新角标提醒",
+                        tokens: tokens
+                    )
+                }
+
+                if let pendingApp = appState.pendingAutoAppInstallVersion {
+                    inlineNoticeRow(
+                        symbol: "clock.arrow.circlepath",
+                        tint: tokens.primaryAccent,
+                        text: "\(Self.displayVersionTag(pendingApp)) 已就绪，关闭窗口空闲后将自动升级",
+                        tokens: tokens
+                    )
+                }
+
+                if let failedApp = appState.appAutoInstallFailedVersion {
+                    inlineNoticeRow(
+                        symbol: "exclamationmark.triangle.fill",
+                        tint: tokens.warnAccent,
+                        text: "\(Self.displayVersionTag(failedApp)) 上次自动升级未完成，可手动点击立即更新",
+                        tokens: tokens
+                    )
+                }
 
                 if appState.isAppUpdating, let progress = appState.appUpdateProgressText {
                     HStack(spacing: 6) {
@@ -3100,6 +3176,24 @@ struct SettingsView: View {
                 .foregroundStyle(tint)
                 .lineLimit(3)
         }
+    }
+
+    private func inlineNoticeRow(symbol: String, tint: Color, text: String, tokens: PanelThemeTokens) -> some View {
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 10.5))
+                .foregroundStyle(tint)
+                .padding(.top, 1)
+            Text(text)
+                .font(.system(size: 10.5))
+                .foregroundStyle(tokens.secondaryText)
+                .lineLimit(3)
+        }
+    }
+
+    private static func displayVersionTag(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? trimmed : "v\(trimmed)"
     }
 
     private func keychainStatusBadge(stored: Bool, tokens: PanelThemeTokens) -> some View {
