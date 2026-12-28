@@ -3868,7 +3868,7 @@ final class AppState {
         switch status {
         case .enabled:
             loginItemEnabled = true
-            loginItemStatusMessage = L10n.t("app_state.login_item.enabled")
+            loginItemStatusMessage = nil
         case .requiresApproval:
             loginItemEnabled = false
             loginItemStatusMessage = L10n.t("app_state.login_item.requires_approval")

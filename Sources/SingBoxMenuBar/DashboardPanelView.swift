@@ -790,32 +790,25 @@ struct DashboardPanelView: View {
     private func classicHeaderAndControls(tokens: PanelThemeTokens) -> some View {
         VStack(spacing: 9) {
             HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("SING-BOX CORE")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.8)
+                HStack(spacing: 5) {
+                    StatusBeaconDot(
+                        color: statusDotColor(tokens: tokens),
+                        isActive: isVisualActive,
+                        size: 7,
+                        isVisible: appState.isPanelVisible
+                    )
+                    .frame(width: 14, height: 14)
+
+                    Text(statusLabel)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(tokens.primaryText)
+
+                    Text(headerMetaSuffix)
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
                         .foregroundStyle(tokens.secondaryText)
+                        .lineLimit(1)
 
-                    HStack(spacing: 4) {
-                        StatusBeaconDot(
-                            color: statusDotColor(tokens: tokens),
-                            isActive: isVisualActive,
-                            size: 7,
-                            isVisible: appState.isPanelVisible
-                        )
-                        .frame(width: 14, height: 14)
-
-                        Text(statusLabel)
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(tokens.primaryText)
-
-                        Text(headerMetaSuffix)
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .foregroundStyle(tokens.secondaryText)
-                            .lineLimit(1)
-
-                        checkUpdateIconButton(tokens: tokens)
-                    }
+                    checkUpdateIconButton(tokens: tokens)
                 }
 
                 Spacer()
@@ -832,11 +825,10 @@ struct DashboardPanelView: View {
             }
 
             HStack(spacing: 8) {
-                Text("ROUTING")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
+                Text(L10n.t("panel.routing_label"))
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 50, alignment: .leading)
+                    .frame(width: 46, alignment: .leading)
 
                 ThemedSegmentedControl(
                     items: routingSegmentItems,
@@ -851,10 +843,9 @@ struct DashboardPanelView: View {
 
             HStack(spacing: 8) {
                 Text(L10n.t("panel.takeover_label"))
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .tracking(0.6)
+                    .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 50, alignment: .leading)
+                    .frame(width: 46, alignment: .leading)
 
                 ThemedSegmentedControl(
                     items: takeoverSegmentItems,
@@ -1038,11 +1029,10 @@ struct DashboardPanelView: View {
         ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 9) {
             VStack(spacing: 7) {
                 HStack(spacing: 8) {
-                    Text("ROUTING")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.6)
+                    Text(L10n.t("panel.routing_label"))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 50, alignment: .leading)
+                        .frame(width: 46, alignment: .leading)
 
                     ThemedSegmentedControl(
                         items: routingSegmentItems,
@@ -1057,10 +1047,9 @@ struct DashboardPanelView: View {
 
                 HStack(spacing: 8) {
                     Text(L10n.t("panel.takeover_label"))
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.6)
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 50, alignment: .leading)
+                        .frame(width: 46, alignment: .leading)
 
                     ThemedSegmentedControl(
                         items: takeoverSegmentItems,
@@ -1548,15 +1537,19 @@ struct DashboardPanelView: View {
     private func proxyGroupsHeader(tokens: PanelThemeTokens) -> some View {
         let ordered = appState.orderedGroups
         let isAnyTesting = !appState.testingGroupTags.isEmpty
-        let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : "OUTBOUND GROUPS"
+        let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : L10n.t("panel.groups.header")
         let countText = tokens.isHardware
             ? "\(ordered.count) CH · \(appState.connectionsOut) CONN"
             : L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
 
         return HStack(spacing: 6) {
             Text(titleText)
-                .font(.system(size: 9.5, weight: tokens.isHardware ? .bold : .semibold, design: .monospaced))
-                .tracking(0.6)
+                .font(
+                    tokens.isHardware
+                        ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                        : .system(size: 10.5, weight: .semibold)
+                )
+                .tracking(tokens.isHardware ? 0.6 : 0)
                 .foregroundStyle(tokens.secondaryText)
                 .lineLimit(1)
 

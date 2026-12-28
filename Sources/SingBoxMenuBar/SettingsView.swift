@@ -347,14 +347,9 @@ struct SettingsView: View {
             ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("settings.general.appearance.title"))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(tokens.primaryText)
-                            Text(L10n.t("settings.general.appearance.subtitle"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(tokens.secondaryText)
-                        }
+                        Text(L10n.t("settings.general.appearance.title"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tokens.primaryText)
 
                         Spacer(minLength: 8)
 
@@ -374,14 +369,9 @@ struct SettingsView: View {
 
                     // Interface Language Selector (zero-restart hot switch)
                     HStack(alignment: .center, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("settings.general.language.title"))
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(tokens.primaryText)
-                            Text(L10n.t("settings.general.language.subtitle"))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(tokens.secondaryText)
-                        }
+                        Text(L10n.t("settings.general.language.title"))
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(tokens.primaryText)
 
                         Spacer(minLength: 8)
 
@@ -412,25 +402,23 @@ struct SettingsView: View {
 
                         Spacer(minLength: 8)
 
-                        VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: 10) {
                             Text(L10n.t("settings.general.menubar_speed.title"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(tokens.primaryText)
-                            Text(L10n.t("settings.general.menubar_speed.subtitle"))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(tokens.secondaryText)
-                        }
 
-                        Toggle(
-                            "",
-                            isOn: Binding(
-                                get: { appState.showMenuBarSpeed },
-                                set: { appState.updateShowMenuBarSpeed($0) }
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { appState.showMenuBarSpeed },
+                                    set: { appState.updateShowMenuBarSpeed($0) }
+                                )
                             )
-                        )
-                        .toggleStyle(.switch)
-                        .labelsHidden()
-                        .controlSize(.small)
+                            .toggleStyle(.switch)
+                            .labelsHidden()
+                            .controlSize(.small)
+                        }
+                        .help(L10n.t("settings.general.menubar_speed.help"))
                     }
                 }
             }
@@ -464,16 +452,10 @@ struct SettingsView: View {
                     )
 
                 HStack(alignment: .center, spacing: 6) {
-                    VStack(alignment: .leading, spacing: 1.5) {
-                        Text(theme.displayName)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(tokens.primaryText)
-                            .lineLimit(1)
-                        Text(theme.shortSubtitle)
-                            .font(.system(size: 10))
-                            .foregroundStyle(tokens.secondaryText)
-                            .lineLimit(1)
-                    }
+                    Text(theme.displayName)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(tokens.primaryText)
+                        .lineLimit(1)
                     Spacer(minLength: 4)
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
@@ -898,13 +880,14 @@ struct SettingsView: View {
                     cardDivider(tokens: tokens)
                     settingsToggleRow(
                         title: L10n.t("settings.daemon.autostart.title"),
-                        subtitle: L10n.t("settings.daemon.autostart.subtitle"),
+                        subtitle: nil,
                         isOn: Binding(
                             get: { appState.phase2DaemonAutostart },
                             set: { appState.updatePhase2DaemonAutostart($0) }
                         ),
                         tokens: tokens
                     )
+                    .help(L10n.t("settings.daemon.autostart.help"))
                 }
             }
         }
@@ -941,18 +924,14 @@ struct SettingsView: View {
                 }
 
                 if allGroups.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "square.stack.3d.up.slash")
-                                .font(.system(size: 13))
-                                .foregroundStyle(tokens.tertiaryText)
-                            Text(appState.connectionState.isConnected ? L10n.t("settings.groups.empty_not_loaded") : L10n.t("settings.groups.empty_disconnected"))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(tokens.primaryText)
-                        }
-                        Text(L10n.t("settings.groups.empty_hint"))
-                            .font(.system(size: 10.5))
+                    HStack(spacing: 8) {
+                        Image(systemName: "square.stack.3d.up.slash")
+                            .font(.system(size: 13))
+                            .foregroundStyle(tokens.tertiaryText)
+                        Text(appState.connectionState.isConnected ? L10n.t("settings.groups.empty_not_loaded") : L10n.t("settings.groups.empty_disconnected"))
+                            .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(tokens.secondaryText)
+                        Spacer(minLength: 6)
                         Button(L10n.t("settings.groups.load_now")) {
                             Task { await appState.refreshGroupsSnapshotIfNeeded(force: true) }
                         }
@@ -1099,123 +1078,77 @@ struct SettingsView: View {
         let dashboardTarget = LoopbackURLValidator.dashboardURL(from: draft.draftAPIURL)
 
         return VStack(alignment: .leading, spacing: 12) {
-            // Top Full-Width Loopback Connection Health Hero
-            ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack(alignment: .center, spacing: 12) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill((isValidLoopback ? tokens.goodAccent : tokens.dangerAccent).opacity(tokens.isDark ? 0.18 : 0.12))
-                                .frame(width: 36, height: 36)
-                            Image(systemName: isValidLoopback ? "checkmark.shield.fill" : "xmark.shield.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundStyle(isValidLoopback ? tokens.goodAccent : tokens.dangerAccent)
-                        }
-
-                        VStack(alignment: .leading, spacing: 2.5) {
-                            HStack(spacing: 6) {
-                                Text(L10n.t("settings.connection.health.title"))
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(tokens.primaryText)
-                                Text(appState.endpointHostPortDisplay)
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(tokens.secondaryText)
-                            }
-                            Text(
-                                isValidLoopback
-                                    ? L10n.t("settings.connection.health.valid")
-                                    : L10n.t("settings.connection.health.blocked")
-                            )
-                            .font(.system(size: 11))
-                            .foregroundStyle(isValidLoopback ? tokens.secondaryText : tokens.dangerAccent)
-                        }
-
-                        Spacer(minLength: 8)
-
-                        Button {
-                            draft.isTestingConnection = true
-                            draft.connectionTestStatus = nil
-                            let urlToTest = draft.draftAPIURL
-                            let tempSecret = draft.draftSecret.isEmpty ? nil : draft.draftSecret
-                            Task {
-                                let result = await appState.testConnection(urlString: urlToTest, overrideSecret: tempSecret)
-                                draft.connectionTestStatus = result
-                                draft.isTestingConnection = false
-                            }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if draft.isTestingConnection {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                        .scaleEffect(0.72)
-                                        .frame(width: 11, height: 11)
-                                }
-                                Text(draft.isTestingConnection ? L10n.t("settings.connection.testing") : L10n.t("settings.connection.test_button"))
-                            }
-                        }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 26))
-                        .font(.system(size: 11, weight: .semibold))
-                        .focusEffectDisabled()
-                        .disabled(!isValidLoopback || draft.isTestingConnection)
-
-                        if let dashboardTarget {
-                            Button("Dashboard ↗") {
-                                NSWorkspace.shared.open(dashboardTarget)
-                            }
-                            .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 26))
-                            .font(.system(size: 11, weight: .medium))
-                            .focusEffectDisabled()
-                            .help(L10n.f("settings.connection.open_dashboard_help", dashboardTarget.absoluteString))
-                        }
-                    }
-
-                    if let status = draft.connectionTestStatus {
-                        inlineFeedbackRow(success: status.success, text: status.message, tokens: tokens)
-                    }
-                }
-            }
-
-            // Middle 2-Column Bento: Left gRPC-Web Endpoint | Right Keychain Vault
+            // Top 2-Column Bento: Left Control API | Right API Secret
             HStack(alignment: .top, spacing: 11) {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text(L10n.t("settings.connection.endpoint.title"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(tokens.primaryText)
+                        HStack(spacing: 7) {
+                            Text(L10n.t("settings.connection.endpoint.title"))
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(tokens.primaryText)
 
-                        Text(L10n.t("settings.connection.endpoint.subtitle"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(tokens.secondaryText)
+                            if isValidLoopback {
+                                Text(L10n.t("settings.connection.loopback_badge"))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(tokens.goodAccent.opacity(tokens.isDark ? 0.20 : 0.14), in: Capsule())
+                                    .foregroundStyle(tokens.goodAccent)
+                                    .help(L10n.t("settings.connection.loopback.help"))
+                            }
+
+                            Spacer(minLength: 4)
+
+                            if let dashboardTarget {
+                                Button("Dashboard ↗") {
+                                    NSWorkspace.shared.open(dashboardTarget)
+                                }
+                                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
+                                .font(.system(size: 10, weight: .medium))
+                                .focusEffectDisabled()
+                                .help(L10n.f("settings.connection.open_dashboard_help", dashboardTarget.absoluteString))
+                            }
+                        }
 
                         TextField("http://127.0.0.1:20124", text: $draft.draftAPIURL)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11.5, design: .monospaced))
+                            .help(L10n.t("settings.connection.loopback.help"))
                             .onChange(of: draft.draftAPIURL) { _, _ in
                                 draft.connectionTestStatus = nil
                                 draft.apiSaveFeedback = nil
                             }
 
-                        HStack(spacing: 6) {
-                            Image(systemName: isValidLoopback ? "checkmark.shield.fill" : "xmark.shield.fill")
-                                .foregroundStyle(isValidLoopback ? tokens.goodAccent : tokens.dangerAccent)
-                                .font(.system(size: 10.5))
-                            Text(isValidLoopback ? L10n.t("settings.connection.loopback_ok") : L10n.t("settings.connection.loopback_only"))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(isValidLoopback ? tokens.secondaryText : tokens.dangerAccent)
-                            Spacer()
+                        if !isValidLoopback {
+                            inlineFeedbackRow(success: false, text: L10n.t("settings.connection.loopback_only"), tokens: tokens)
                         }
 
-                        HStack(spacing: 8) {
-                            Button(L10n.t("common.reset_default")) {
-                                draft.draftAPIURL = AppSettings.defaultAPIBaseURL
+                        HStack(spacing: 7) {
+                            Button {
+                                draft.isTestingConnection = true
                                 draft.connectionTestStatus = nil
-                                draft.apiSaveFeedback = nil
+                                let urlToTest = draft.draftAPIURL
+                                let tempSecret = draft.draftSecret.isEmpty ? nil : draft.draftSecret
+                                Task {
+                                    let result = await appState.testConnection(urlString: urlToTest, overrideSecret: tempSecret)
+                                    draft.connectionTestStatus = result
+                                    draft.isTestingConnection = false
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if draft.isTestingConnection {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.7)
+                                            .frame(width: 11, height: 11)
+                                    }
+                                    Text(draft.isTestingConnection ? L10n.t("settings.connection.testing") : L10n.t("settings.connection.test_button"))
+                                }
                             }
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
                             .font(.system(size: 11, weight: .medium))
                             .focusEffectDisabled()
-                            .disabled(trimmedDraftURL == AppSettings.defaultAPIBaseURL)
-                            .opacity(trimmedDraftURL == AppSettings.defaultAPIBaseURL ? 0.45 : 1.0)
+                            .disabled(!isValidLoopback || draft.isTestingConnection)
 
                             Button(L10n.t("settings.connection.save_reconnect")) {
                                 appState.updateAPIBaseURL(draft.draftAPIURL)
@@ -1234,7 +1167,22 @@ struct SettingsView: View {
                             .disabled(!isValidLoopback || (!isDirtyURL && appState.connectionState.isConnected))
                             .opacity((!isValidLoopback || (!isDirtyURL && appState.connectionState.isConnected)) ? 0.45 : 1.0)
 
-                            Spacer()
+                            Button(L10n.t("common.reset_default")) {
+                                draft.draftAPIURL = AppSettings.defaultAPIBaseURL
+                                draft.connectionTestStatus = nil
+                                draft.apiSaveFeedback = nil
+                            }
+                            .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
+                            .font(.system(size: 11, weight: .medium))
+                            .focusEffectDisabled()
+                            .disabled(trimmedDraftURL == AppSettings.defaultAPIBaseURL)
+                            .opacity(trimmedDraftURL == AppSettings.defaultAPIBaseURL ? 0.45 : 1.0)
+
+                            Spacer(minLength: 0)
+                        }
+
+                        if let status = draft.connectionTestStatus {
+                            inlineFeedbackRow(success: status.success, text: status.message, tokens: tokens)
                         }
 
                         if let apiFeedback = draft.apiSaveFeedback {
@@ -1253,14 +1201,11 @@ struct SettingsView: View {
                             keychainStatusBadge(stored: appState.hasStoredAPISecret, storedLabel: L10n.t("settings.connection.secret.paired"), tokens: tokens)
                             Spacer()
                         }
-
-                        Text(L10n.t("settings.connection.secret.subtitle"))
-                            .font(.system(size: 11))
-                            .foregroundStyle(tokens.secondaryText)
-                            .fixedSize(horizontal: false, vertical: true)
+                        .help(L10n.t("settings.connection.secret.help"))
 
                         SecureField(L10n.t("settings.connection.secret.placeholder"), text: $draft.draftSecret)
                             .textFieldStyle(.roundedBorder)
+                            .help(L10n.t("settings.connection.secret.help"))
 
                         HStack(spacing: 8) {
                             Button(L10n.t("settings.connection.secret.update")) {
@@ -1320,20 +1265,16 @@ struct SettingsView: View {
             // Bottom Full-Width Terminal Card: Proxy Env Template
             ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                 VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Text(L10n.t("settings.connection.proxy_env.title"))
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(tokens.primaryText)
-                        Spacer()
-                        Text(L10n.t("settings.connection.proxy_env.subtitle"))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(tokens.secondaryText)
-                    }
+                    Text(L10n.t("settings.connection.proxy_env.title"))
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(tokens.primaryText)
+                        .help(L10n.t("settings.connection.proxy_env.help"))
 
                     TextField("export https_proxy=...", text: $draft.draftProxyEnv, axis: .vertical)
                         .lineLimit(2...3)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 11.5, design: .monospaced))
+                        .help(L10n.t("settings.connection.proxy_env.help"))
                         .onChange(of: draft.draftProxyEnv) { _, _ in
                             draft.proxyEnvFeedback = nil
                         }
@@ -1449,12 +1390,6 @@ struct SettingsView: View {
     }
 
     private func coreSafeUpdateCard(tokens: PanelThemeTokens) -> some View {
-        let stepTitles = [
-            L10n.t("settings.core.step.sha256"),
-            L10n.t("settings.core.step.backup"),
-            L10n.t("settings.core.step.check"),
-            L10n.t("settings.core.step.swap")
-        ]
         let completedSteps = appState.coreUpdateSteps.count
 
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
@@ -1507,30 +1442,9 @@ struct SettingsView: View {
                     }
                 }
 
-                // 4-Step Safe Transaction Visual Stepper
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 4) {
-                        ForEach(Array(stepTitles.enumerated()), id: \.offset) { idx, title in
-                            let lit = idx < completedSteps
-                            Text(title)
-                                .font(.system(size: 9.5, weight: lit ? .bold : .medium, design: .monospaced))
-                                .foregroundStyle(lit ? tokens.goodAccent : tokens.secondaryText)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 4)
-                                .background(
-                                    lit
-                                        ? tokens.goodAccent.opacity(tokens.isDark ? 0.18 : 0.12)
-                                        : tokens.segmentWellBackground,
-                                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .strokeBorder(lit ? tokens.goodAccent.opacity(0.45) : tokens.hairline, lineWidth: 0.6)
-                                )
-                        }
-                    }
-
-                    if !appState.coreUpdateSteps.isEmpty {
+                // Step log disclosure (shown only when an update transaction actually produced logs)
+                if !appState.coreUpdateSteps.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
                         Button(draft.showCoreStepsDetail ? L10n.t("settings.core.hide_steps") : L10n.f("settings.core.show_steps", completedSteps)) {
                             draft.showCoreStepsDetail.toggle()
                         }
@@ -1628,13 +1542,14 @@ struct SettingsView: View {
 
                 settingsToggleRow(
                     title: L10n.t("settings.core.auto_update.title"),
-                    subtitle: L10n.t("settings.core.auto_update.subtitle"),
+                    subtitle: nil,
                     isOn: Binding(
                         get: { appState.coreAutoUpdateEnabled },
                         set: { appState.updateCoreAutoUpdateEnabled($0) }
                     ),
                     tokens: tokens
                 )
+                .help(L10n.t("settings.core.auto_update.help"))
 
                 if appState.coreAutoUpdateEnabled && !appState.helperInstalled {
                     inlineNoticeRow(
@@ -1771,23 +1686,25 @@ struct SettingsView: View {
 
                 settingsToggleRow(
                     title: L10n.t("settings.app_update.auto_check.title"),
-                    subtitle: L10n.t("settings.app_update.auto_check.subtitle"),
+                    subtitle: nil,
                     isOn: Binding(
                         get: { appState.appAutoCheckEnabled },
                         set: { appState.updateAppAutoCheckEnabled($0) }
                     ),
                     tokens: tokens
                 )
+                .help(L10n.t("settings.app_update.auto_check.help"))
 
                 settingsToggleRow(
                     title: L10n.t("settings.app_update.auto_install.title"),
-                    subtitle: L10n.t("settings.app_update.auto_install.subtitle"),
+                    subtitle: nil,
                     isOn: Binding(
                         get: { appState.appAutoInstallEnabled },
                         set: { appState.updateAppAutoInstallEnabled($0) }
                     ),
                     tokens: tokens
                 )
+                .help(L10n.t("settings.app_update.auto_install.help"))
 
                 if appState.appAutoInstallEnabled
                     && !(appState.helperInstalled
@@ -2095,6 +2012,7 @@ struct SettingsView: View {
                 .focusEffectDisabled()
                 .disabled(!appState.helperInstalled || appState.isDaemonBusy)
                 .opacity((!appState.helperInstalled || appState.isDaemonBusy) ? 0.45 : 1.0)
+                .help(L10n.t("settings.ruleset.refresh_now.help"))
             }
         }
     }
@@ -2251,16 +2169,13 @@ struct SettingsView: View {
 
                     Spacer(minLength: 0)
                 }
+                .help(L10n.t("settings.sync.disabled.help"))
 
                 // Backend-Specific Configuration (Ultra-Clean)
                 if appState.syncBackendKind == .icloudDrive {
                     cloudSyncICloudStatusStrip(tokens: tokens)
                 } else if appState.syncBackendKind == .webdav {
                     cloudSyncWebDAVSection(tokens: tokens)
-                } else {
-                    Text(L10n.t("settings.sync.disabled_hint"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(tokens.secondaryText)
                 }
 
                 // Active Backend Sections (Encryption + 2 Primary Switches + Collapsible Advanced)
@@ -2312,9 +2227,6 @@ struct SettingsView: View {
         let statusLabel = appState.isICloudDriveReady
             ? L10n.t("settings.sync.icloud_ready")
             : L10n.f("settings.sync.icloud_status", appState.iCloudDriveReadyStatus ?? L10n.t("settings.core.checking"))
-        let detailSuffix = appState.isCustomICloudSyncDirectory
-            ? " · \(appState.iCloudSyncFolderDisplayName)"
-            : ""
 
         return HStack(spacing: 7) {
             Circle()
@@ -2328,11 +2240,13 @@ struct SettingsView: View {
 
             Spacer(minLength: 8)
 
-            Text("\(L10n.t("settings.sync.icloud_same_apple_id"))\(detailSuffix)")
-                .font(.system(size: 10))
-                .foregroundStyle(tokens.secondaryText)
-                .lineLimit(1)
-                .truncationMode(.tail)
+            if appState.isCustomICloudSyncDirectory {
+                Text(appState.iCloudSyncFolderDisplayName)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(tokens.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -2341,6 +2255,7 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(tokens.hairline, lineWidth: 0.6)
         )
+        .help(L10n.t("settings.sync.icloud.help"))
     }
 
     private func cloudSyncWebDAVSection(tokens: PanelThemeTokens) -> some View {
@@ -2453,13 +2368,14 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
                 title: L10n.t("settings.sync.encryption.title"),
-                subtitle: L10n.t("settings.sync.encryption.subtitle"),
+                subtitle: nil,
                 isOn: Binding(
                     get: { appState.syncEncryptionEnabled },
                     set: { appState.updateSyncEncryptionEnabled($0) }
                 ),
                 tokens: tokens
             )
+            .help(L10n.t("settings.sync.encryption.help"))
 
             if appState.syncEncryptionEnabled {
                 if appState.hasSyncPassphrase && !draft.isEditingSyncPassphrase {
@@ -2567,23 +2483,25 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
                 title: L10n.t("settings.sync.scope.app_profile.title"),
-                subtitle: L10n.t("settings.sync.scope.app_profile.subtitle"),
+                subtitle: nil,
                 isOn: Binding(
                     get: { appState.syncIncludeAppProfile },
                     set: { appState.updateSyncIncludeAppProfile($0) }
                 ),
                 tokens: tokens
             )
+            .help(L10n.t("settings.sync.scope.app_profile.help"))
 
             settingsToggleRow(
                 title: L10n.t("settings.sync.scope.core_config.title"),
-                subtitle: L10n.t("settings.sync.scope.core_config.subtitle"),
+                subtitle: nil,
                 isOn: Binding(
                     get: { appState.syncIncludeCoreConfig },
                     set: { appState.updateSyncIncludeCoreConfig($0) }
                 ),
                 tokens: tokens
             )
+            .help(L10n.t("settings.sync.scope.core_config.help"))
 
             if appState.syncIncludeCoreConfig && (!appState.helperInstalled || appState.helperNeedsUpgrade) {
                 let helperWarningText = appState.helperInstalled
@@ -2633,7 +2551,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     settingsToggleRow(
                         title: L10n.t("settings.sync.adv.auto_apply_core.title"),
-                        subtitle: L10n.t("settings.sync.adv.auto_apply_core.subtitle"),
+                        subtitle: nil,
                         isOn: Binding(
                             get: { appState.syncAutoApplyCoreConfig },
                             set: { appState.updateSyncAutoApplyCoreConfig($0) }
@@ -2641,20 +2559,22 @@ struct SettingsView: View {
                         tokens: tokens,
                         disabled: !appState.syncIncludeCoreConfig
                     )
+                    .help(L10n.t("settings.sync.adv.auto_apply_core.help"))
 
                     settingsToggleRow(
                         title: L10n.t("settings.sync.adv.auto_check.title"),
-                        subtitle: L10n.t("settings.sync.adv.auto_check.subtitle"),
+                        subtitle: nil,
                         isOn: Binding(
                             get: { appState.syncAutoCheckEnabled },
                             set: { appState.updateSyncAutoCheckEnabled($0) }
                         ),
                         tokens: tokens
                     )
+                    .help(L10n.t("settings.sync.adv.auto_check.help"))
 
                     settingsToggleRow(
                         title: L10n.t("settings.sync.adv.auto_apply_app.title"),
-                        subtitle: L10n.t("settings.sync.adv.auto_apply_app.subtitle"),
+                        subtitle: nil,
                         isOn: Binding(
                             get: { appState.syncAutoApplyAppProfile },
                             set: { appState.updateSyncAutoApplyAppProfile($0) }
@@ -2662,6 +2582,7 @@ struct SettingsView: View {
                         tokens: tokens,
                         disabled: !appState.syncIncludeAppProfile
                     )
+                    .help(L10n.t("settings.sync.adv.auto_apply_app.help"))
                 }
                 .padding(.top, 6)
             } label: {
@@ -2797,18 +2718,13 @@ struct SettingsView: View {
         let canAddSource = !trimmedNewURL.isEmpty && isValidNewURL
 
         return VStack(alignment: .leading, spacing: 12) {
-            // Top Full-Width Live Panel Preview Card (with instant switches + 2-column preview wells)
+            // Top Full-Width Live Panel Preview Card (with instant switches + conditional preview wells)
             ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack(alignment: .center, spacing: 14) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L10n.t("settings.sub.preview.title"))
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(tokens.primaryText)
-                            Text(L10n.t("settings.sub.preview.subtitle"))
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(tokens.secondaryText)
-                        }
+                        Text(L10n.t("settings.sub.preview.title"))
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(tokens.primaryText)
 
                         Spacer(minLength: 8)
 
@@ -2847,16 +2763,22 @@ struct SettingsView: View {
                         }
                     }
 
-                    HStack(alignment: .top, spacing: 11) {
-                        instrumentReadoutWell(tokens: tokens) {
-                            subscriptionQuotaPreviewContent(tokens: tokens)
-                        }
-                        .frame(maxWidth: .infinity)
+                    if appState.showQuotaBars || appState.showSessionTraffic {
+                        HStack(alignment: .top, spacing: 11) {
+                            if appState.showQuotaBars {
+                                instrumentReadoutWell(tokens: tokens) {
+                                    subscriptionQuotaPreviewContent(tokens: tokens)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
 
-                        instrumentReadoutWell(tokens: tokens) {
-                            sessionTrafficPreviewContent(tokens: tokens)
+                            if appState.showSessionTraffic {
+                                instrumentReadoutWell(tokens: tokens) {
+                                    sessionTrafficPreviewContent(tokens: tokens)
+                                }
+                                .frame(maxWidth: .infinity)
+                            }
                         }
-                        .frame(maxWidth: .infinity)
                     }
                 }
             }
@@ -2868,6 +2790,7 @@ struct SettingsView: View {
                         Text(L10n.t("settings.sub.sources.title"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
+                            .help(L10n.t("settings.sub.sources.help"))
                         Spacer()
                         Button {
                             Task { await appState.refreshSubscriptionQuota(force: true) }
@@ -2890,22 +2813,18 @@ struct SettingsView: View {
                     }
 
                     if appState.subscriptionSources.isEmpty {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 8) {
                             Image(systemName: "chart.bar.doc.horizontal")
-                                .font(.system(size: 14))
+                                .font(.system(size: 13))
                                 .foregroundStyle(tokens.tertiaryText)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L10n.t("settings.sub.sources.empty_title"))
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundStyle(tokens.primaryText)
-                                Text(L10n.t("settings.sub.sources.empty_subtitle"))
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(tokens.secondaryText)
-                            }
+                            Text(L10n.t("settings.sub.sources.empty_title"))
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(tokens.secondaryText)
                             Spacer()
                         }
                         .padding(10)
                         .background(tokens.segmentWellBackground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .help(L10n.t("settings.sub.sources.help"))
                     } else {
                         VStack(spacing: 0) {
                             ForEach(Array(appState.subscriptionSources.enumerated()), id: \.element.id) { index, source in
@@ -2976,9 +2895,11 @@ struct SettingsView: View {
                             keychainStatusBadge(stored: appState.hasStoredSubscriptionToken, tokens: tokens)
                             Spacer()
                         }
+                        .help(L10n.t("settings.sub.token.help"))
 
                         SecureField(L10n.t("settings.sub.token.placeholder"), text: $draft.draftSubToken)
                             .textFieldStyle(.roundedBorder)
+                            .help(L10n.t("settings.sub.token.help"))
 
                         HStack(spacing: 7) {
                             Button(L10n.t("settings.sub.token.save")) {
@@ -3198,11 +3119,7 @@ struct SettingsView: View {
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(labelColor)
 
-            if !appState.showQuotaBars {
-                Text(L10n.t("settings.sub.quota_bars_off"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(labelColor)
-            } else if !validSnapshots.isEmpty {
+            if !validSnapshots.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(validSnapshots) { snapshot in
                         if let info = snapshot.quota {
@@ -3279,34 +3196,28 @@ struct SettingsView: View {
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(labelColor)
 
-            if appState.showSessionTraffic {
-                VStack(spacing: 5) {
-                    HStack {
-                        Text(L10n.t("panel.session_traffic"))
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(labelColor)
-                        Spacer()
-                        Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
-                            .font(.system(size: 10, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(valueColor)
-                    }
-
-                    ThemedMeterBar(
-                        primaryRatio: downRatio,
-                        secondaryRatio: upRatio,
-                        primaryColor: tokens.downloadAccent.opacity(0.90),
-                        secondaryColor: tokens.uploadAccent.opacity(0.90),
-                        tokens: tokens,
-                        height: tokens.isHardware ? 6 : 4.5,
-                        segmentCount: 24,
-                        usesDisplaySurfacePalette: tokens.isHardware
-                    )
+            VStack(spacing: 5) {
+                HStack {
+                    Text(L10n.t("panel.session_traffic"))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(labelColor)
+                    Spacer()
+                    Text("↓ \(SpeedSmoother.formatByteCount(UInt64(downBytes)))  ·  ↑ \(SpeedSmoother.formatByteCount(UInt64(upBytes)))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(valueColor)
                 }
-            } else {
-                Text(L10n.t("settings.sub.session_bar_off"))
-                    .font(.system(size: 11))
-                    .foregroundStyle(labelColor)
+
+                ThemedMeterBar(
+                    primaryRatio: downRatio,
+                    secondaryRatio: upRatio,
+                    primaryColor: tokens.downloadAccent.opacity(0.90),
+                    secondaryColor: tokens.uploadAccent.opacity(0.90),
+                    tokens: tokens,
+                    height: tokens.isHardware ? 6 : 4.5,
+                    segmentCount: 24,
+                    usesDisplaySurfacePalette: tokens.isHardware
+                )
             }
         }
     }
