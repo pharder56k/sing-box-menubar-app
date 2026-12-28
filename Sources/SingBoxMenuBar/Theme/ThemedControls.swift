@@ -1,4 +1,5 @@
 import Combine
+import CoreGraphics
 import SingBoxCore
 import SwiftUI
 
@@ -965,6 +966,102 @@ struct PingSweepOverlay: View {
                 }
             }
         }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 8. Tactile Hardware Material Overlays (Brushed Aluminum & Glass Sheen)
+
+/// Statically cached 2× Retina brushed aluminum vertical micro-grain tile + top machined bevel highlight.
+/// Zero third-party dependencies, < 1 KB GPU-tiled texture, 0% idle CPU, non-interactive.
+struct HardwareBrushedMetalOverlay: View {
+    let isDark: Bool
+
+    private static let darkTile: CGImage? = makeBrushedMetalTile(isDark: true)
+    private static let lightTile: CGImage? = makeBrushedMetalTile(isDark: false)
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            if let tile = isDark ? Self.darkTile : Self.lightTile {
+                Image(decorative: tile, scale: 2.0)
+                    .resizable(resizingMode: .tile)
+            }
+
+            Rectangle()
+                .fill(Color.white.opacity(isDark ? 0.08 : 0.85))
+                .frame(height: 1)
+        }
+        .allowsHitTesting(false)
+    }
+
+    /// Generates a 6×2 px (3×1 pt @2x) vertical micro-brushed strand tile:
+    /// - x=0..1: bright strand
+    /// - x=2..3: dark strand
+    /// - x=4..5: transparent gap
+    private static func makeBrushedMetalTile(isDark: Bool) -> CGImage? {
+        let width = 6
+        let height = 2
+        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              )
+        else {
+            return nil
+        }
+
+        ctx.clear(CGRect(x: 0, y: 0, width: width, height: height))
+
+        if isDark {
+            // Dark carbon (1.0x moderate): bright white 0.028, dark black 0.055
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.028)
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: height))
+
+            ctx.setFillColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 0.055)
+            ctx.fill(CGRect(x: 2, y: 0, width: 2, height: height))
+        } else {
+            // Light anodized aluminum (0.62x gentle): bright white 0.16, dark rgb(48,44,36) 0.022
+            ctx.setFillColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.16)
+            ctx.fill(CGRect(x: 0, y: 0, width: 2, height: height))
+
+            ctx.setFillColor(
+                red: 48.0 / 255.0,
+                green: 44.0 / 255.0,
+                blue: 36.0 / 255.0,
+                alpha: 0.022
+            )
+            ctx.fill(CGRect(x: 2, y: 0, width: 2, height: height))
+        }
+
+        return ctx.makeImage()
+    }
+}
+
+/// Diagonal top-left glass reflection sheen for Tactile Hardware reflective LCD / obsidian OLED bays.
+struct HardwareDisplaySheenOverlay: View {
+    let isDark: Bool
+
+    var body: some View {
+        LinearGradient(
+            stops: isDark
+                ? [
+                    .init(color: Color.white.opacity(0.07), location: 0.0),
+                    .init(color: Color.white.opacity(0.015), location: 0.34),
+                    .init(color: .clear, location: 0.44)
+                ]
+                : [
+                    .init(color: Color.white.opacity(0.30), location: 0.0),
+                    .init(color: Color.white.opacity(0.05), location: 0.36),
+                    .init(color: .clear, location: 0.46)
+                ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
         .allowsHitTesting(false)
     }
 }

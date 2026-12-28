@@ -184,6 +184,10 @@ struct DashboardPanelView: View {
         ZStack(alignment: .top) {
             tokens.panelSurfaceGradient
 
+            if tokens.isHardware {
+                HardwareBrushedMetalOverlay(isDark: tokens.isDark)
+            }
+
             // Subtle static ambient aurora for Liquid Kinetic — dims smoothly when stopped or hidden (0% idle timer).
             if tokens.isLiquid {
                 let auroraActive = appState.isPanelVisible && appState.isCoreEffectivelyRunning
@@ -1320,18 +1324,8 @@ struct DashboardPanelView: View {
         .padding(.vertical, 9)
         .background(tokens.displaySurfaceGradient, in: bayShape)
         .overlay(
-            Group {
-                if !tokens.isDark {
-                    bayShape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.22), Color.clear, Color.black.opacity(0.025)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
-            }
-            .allowsHitTesting(false)
+            HardwareDisplaySheenOverlay(isDark: tokens.isDark)
+                .clipShape(bayShape)
         )
         .overlay(bayShape.strokeBorder(tokens.displayBorder, lineWidth: 1.0))
         .overlay(

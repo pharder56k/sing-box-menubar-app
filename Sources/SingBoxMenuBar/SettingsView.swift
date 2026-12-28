@@ -71,6 +71,10 @@ struct SettingsView: View {
         ZStack(alignment: .top) {
             tokens.settingsBackground
 
+            if tokens.isHardware {
+                HardwareBrushedMetalOverlay(isDark: tokens.isDark)
+            }
+
             if tokens.isLiquid {
                 ZStack {
                     RadialGradient(
@@ -160,7 +164,14 @@ struct SettingsView: View {
                     .frame(height: tokens.isHardware ? 1.0 : 0.6)
             }
         }
-        .background(tokens.topChromeBackground)
+        .background {
+            ZStack {
+                tokens.topChromeBackground
+                if tokens.isHardware {
+                    HardwareBrushedMetalOverlay(isDark: tokens.isDark)
+                }
+            }
+        }
     }
 
     private func liveHeaderStatusCapsule(tokens: PanelThemeTokens) -> some View {
@@ -1909,6 +1920,10 @@ struct SettingsView: View {
             if tokens.isHardware {
                 shape
                     .fill(tokens.displaySurfaceGradient)
+                    .overlay(
+                        HardwareDisplaySheenOverlay(isDark: tokens.isDark)
+                            .clipShape(shape)
+                    )
                     .overlay(shape.strokeBorder(tokens.displayBorder, lineWidth: 0.9))
             } else {
                 shape
@@ -3312,6 +3327,10 @@ struct SettingsView: View {
                 if tokens.isHardware {
                     shape
                         .fill(tokens.displaySurfaceGradient)
+                        .overlay(
+                            HardwareDisplaySheenOverlay(isDark: tokens.isDark)
+                                .clipShape(shape)
+                        )
                         .overlay(shape.strokeBorder(tokens.displayBorder, lineWidth: 0.9))
                 } else {
                     shape
