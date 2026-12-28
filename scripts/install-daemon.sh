@@ -175,12 +175,54 @@ chmod 0644 "${PLIST_PATH}"
 
 echo "==> Bootstrapping LaunchDaemon ${LABEL}..."
 launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
-sleep 0.5
-launchctl bootstrap system "${PLIST_PATH}"
+
+# Wait up to ~5s (0.3s cadence) for launchd to finish tearing down any previous service
+# so launchctl bootstrap does not race into "Bootstrap failed: 5: Input/output error".
+for _ in $(seq 1 17); do
+    if ! launchctl print "system/${LABEL}" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.3
+done
+
+# Remove any orphaned Unix socket only when no SingBoxHelper process is holding it.
+if [[ -S "${SOCKET_PATH}" || -e "${SOCKET_PATH}" ]] && ! pgrep -f "${HELPER_DEST}" >/dev/null 2>&1; then
+    rm -f "${SOCKET_PATH}"
+fi
+
+# Ensure service is enabled in the system domain before bootstrapping.
 launchctl enable "system/${LABEL}" >/dev/null 2>&1 || true
 
-sleep 1
-if [[ -S "${SOCKET_PATH}" ]]; then
+BOOTSTRAP_OK=0
+for attempt in 1 2 3 4 5; do
+    if launchctl bootstrap system "${PLIST_PATH}"; then
+        BOOTSTRAP_OK=1
+        break
+    fi
+    if [[ "${attempt}" -lt 5 ]]; then
+        echo "    launchctl bootstrap attempt ${attempt}/5 failed; cleaning up and retrying..." >&2
+        launchctl bootout "system/${LABEL}" >/dev/null 2>&1 || true
+        sleep 0.8
+    fi
+done
+
+if [[ "${BOOTSTRAP_OK}" -ne 1 ]]; then
+    echo "ERROR: Failed to bootstrap LaunchDaemon ${LABEL} after 5 attempts." >&2
+    exit 1
+fi
+
+launchctl kickstart -k "system/${LABEL}" >/dev/null 2>&1 || true
+
+SOCKET_READY=0
+for _ in $(seq 1 20); do
+    if [[ -S "${SOCKET_PATH}" ]]; then
+        SOCKET_READY=1
+        break
+    fi
+    sleep 0.25
+done
+
+if [[ "${SOCKET_READY}" -eq 1 ]]; then
     echo "==> Success! Helper socket is live at ${SOCKET_PATH}"
     ls -l "${SOCKET_PATH}"
 else

@@ -28,9 +28,9 @@ public enum PanelTheme: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .classic: return "经典精密仪表盘"
-        case .liquidKinetic: return "液态流光台"
-        case .tactileHardware: return "精密信号硬件台"
+        case .classic: return "经典仪表"
+        case .liquidKinetic: return "流光玻璃"
+        case .tactileHardware: return "复古硬件"
         }
     }
 
@@ -116,6 +116,8 @@ public final class AppSettings: @unchecked Sendable {
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
         static let appAutoCheckEnabled = "appAutoCheckEnabled"
+        static let appAutoInstallEnabled = "appAutoInstallEnabled"
+        static let coreAutoUpdateEnabled = "coreAutoUpdateEnabled"
         static let lastAppUpdateCheckTimestamp = "lastAppUpdateCheckTimestamp"
         static let pendingResumeCoreAfterUpdate = "pendingResumeCoreAfterUpdate"
         static let syncBackendKind = "syncBackendKind"
@@ -126,6 +128,7 @@ public final class AppSettings: @unchecked Sendable {
         static let syncIncludeAppProfile = "syncIncludeAppProfile"
         static let syncIncludeCoreConfig = "syncIncludeCoreConfig"
         static let syncAutoApplyAppProfile = "syncAutoApplyAppProfile"
+        static let syncAutoApplyCoreConfig = "syncAutoApplyCoreConfig"
         static let syncAutoCheckEnabled = "syncAutoCheckEnabled"
         static let syncDeviceName = "syncDeviceName"
         static let lastSyncedRevision = "lastSyncedRevision"
@@ -337,6 +340,18 @@ public final class AppSettings: @unchecked Sendable {
         set { defaults.set(newValue, forKey: Keys.appAutoCheckEnabled) }
     }
 
+    /// 检测到新版应用后，是否在窗口关闭空闲时自动下载并静默免密替换重启（缺省关闭，本机独立配置）。
+    public var appAutoInstallEnabled: Bool {
+        get { defaults.object(forKey: Keys.appAutoInstallEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Keys.appAutoInstallEnabled) }
+    }
+
+    /// 检测到新版 sing-box 核心后，是否在窗口关闭空闲时自动校验替换（缺省关闭，本机独立配置）。
+    public var coreAutoUpdateEnabled: Bool {
+        get { defaults.object(forKey: Keys.coreAutoUpdateEnabled) as? Bool ?? false }
+        set { defaults.set(newValue, forKey: Keys.coreAutoUpdateEnabled) }
+    }
+
     /// 最近一次应用更新检查时间戳。
     public var lastAppUpdateCheckDate: Date? {
         get {
@@ -412,6 +427,12 @@ public final class AppSettings: @unchecked Sendable {
     public var syncAutoApplyAppProfile: Bool {
         get { defaults.object(forKey: Keys.syncAutoApplyAppProfile) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.syncAutoApplyAppProfile) }
+    }
+
+    /// 检测到远端新 sing-box 核心配置时，是否在窗口关闭空闲后自动校验并重载（缺省开启，本机独立配置）。
+    public var syncAutoApplyCoreConfig: Bool {
+        get { defaults.object(forKey: Keys.syncAutoApplyCoreConfig) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncAutoApplyCoreConfig) }
     }
 
     public var syncAutoCheckEnabled: Bool {

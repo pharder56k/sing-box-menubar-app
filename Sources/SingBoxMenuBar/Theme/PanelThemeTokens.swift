@@ -203,7 +203,7 @@ struct PanelThemeTokens: Sendable {
         }
     }
 
-    // MARK: - 1. Classic (经典精密仪表盘 · 精修版)
+    // MARK: - 1. Classic (经典仪表 · 精修版)
 
     private static let classicDark = PanelThemeTokens(
         theme: .classic,
@@ -301,7 +301,7 @@ struct PanelThemeTokens: Sendable {
         toastBorder: Color(hex: 0xFFFFFF, opacity: 0.14)
     )
 
-    // MARK: - 2. Liquid Kinetic (液态流光台)
+    // MARK: - 2. Liquid Kinetic (流光玻璃)
 
     private static let liquidKineticDark = PanelThemeTokens(
         theme: .liquidKinetic,
@@ -399,7 +399,7 @@ struct PanelThemeTokens: Sendable {
         toastBorder: Color.white.opacity(0.18)
     )
 
-    // MARK: - 3. Tactile Hardware (精密信号硬件台)
+    // MARK: - 3. Tactile Hardware (复古硬件)
 
     /// Light Mode: Anodized silver-warm aluminum + Reflective Silver-Sage LCD (ZERO black hole!).
     private static let tactileHardwareLight = PanelThemeTokens(

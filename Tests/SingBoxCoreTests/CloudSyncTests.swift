@@ -381,4 +381,65 @@ struct CoordinatorTests {
         #expect(insp.comparison == .inSync)
         #expect(insp.hasRemoteAppProfileUpdate == false)
     }
+
+    @Test("preserveExistingRemoteCoreConfig keeps remote core config when pushing app profile only")
+    func preserveRemoteCoreConfigOnProfileOnlyPush() async throws {
+        let (backend, dir) = tempBackend(); defer { cleanup(dir) }
+        let coord = CloudSyncCoordinator()
+        let initialCore = sampleCore()
+        let passphrase = "shared-passphrase-123"
+
+        // MacA pushes both encrypted App profile and encrypted sing-box core config.
+        let m1 = try await coord.push(
+            backend: backend,
+            deviceName: "MacStudio",
+            passphrase: passphrase,
+            encrypt: true,
+            appProfile: sampleProfile(),
+            coreConfigData: initialCore,
+            expectedBaseRevision: 0
+        )
+        #expect(m1.revision == 1)
+        #expect(m1.coreConfigFile == "sing-box-config.sbmbsync")
+        #expect(m1.coreConfigSHA256 != nil)
+
+        // MacB updates only App profile with preserveExistingRemoteCoreConfig = true.
+        let updatedProfile = SyncAppProfileSnapshot(panelTheme: .classic, showMenuBarSpeed: true, groupOrder: ["hk", "jp"])
+        let m2 = try await coord.push(
+            backend: backend,
+            deviceName: "MacBookAir",
+            passphrase: passphrase,
+            encrypt: true,
+            appProfile: updatedProfile,
+            coreConfigData: nil,
+            expectedBaseRevision: m1.revision,
+            forceOverwrite: false,
+            preserveExistingRemoteCoreConfig: true
+        )
+        #expect(m2.revision == 2)
+        #expect(m2.appProfileSHA256 != m1.appProfileSHA256)
+        #expect(m2.coreConfigFile == m1.coreConfigFile)
+        #expect(m2.coreConfigSHA256 == m1.coreConfigSHA256)
+
+        // Both updated profile and preserved core config pull cleanly.
+        #expect(try await coord.pullAppProfile(backend: backend, manifest: m2, passphrase: passphrase) == updatedProfile)
+        #expect(try await coord.pullCoreConfig(backend: backend, manifest: m2, passphrase: passphrase) == initialCore)
+
+        // Encryption-mode mismatch must NOT inherit encrypted core config metadata into a plaintext manifest.
+        let m3 = try await coord.push(
+            backend: backend,
+            deviceName: "MacBookAir",
+            passphrase: nil,
+            encrypt: false,
+            appProfile: updatedProfile,
+            coreConfigData: nil,
+            expectedBaseRevision: m2.revision,
+            forceOverwrite: false,
+            preserveExistingRemoteCoreConfig: true
+        )
+        #expect(m3.revision == 3)
+        #expect(m3.encrypted == false)
+        #expect(m3.coreConfigFile == nil)
+        #expect(m3.coreConfigSHA256 == nil)
+    }
 }

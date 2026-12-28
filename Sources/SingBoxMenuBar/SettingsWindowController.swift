@@ -64,6 +64,8 @@ final class SettingsDraftModel {
     var draftSyncWebDAVUsername: String = ""
     var draftSyncWebDAVPassword: String = ""
     var draftSyncPassphrase: String = ""
+    var isEditingSyncPassphrase: Bool = false
+    var showCloudSyncAdvanced: Bool = false
     var webdavPasswordFeedback: (success: Bool, message: String)?
     var syncPassphraseFeedback: (success: Bool, message: String)?
 
@@ -92,6 +94,8 @@ final class SettingsDraftModel {
         secretFeedback = nil
         proxyEnvFeedback = nil
         showClearSecretConfirmation = false
+        isEditingSyncPassphrase = false
+        showCloudSyncAdvanced = false
         webdavPasswordFeedback = nil
         syncPassphraseFeedback = nil
         draftNewSourceName = ""
@@ -132,12 +136,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 draft.draftConfigPath = appState.effectiveDisplayConfigPath
             }
             await appState.refreshGroupsSnapshotIfNeeded()
+            if appState.syncBackendKind == .icloudDrive {
+                await appState.refreshICloudDriveReadiness()
+            }
             if appState.syncBackendKind != .disabled {
                 await appState.inspectCloudSync(silent: true)
             }
         }
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
+        appState.setSettingsWindowVisible(true)
     }
 
     func showCoreAndUpdates() {
@@ -183,6 +191,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         closingWindow.contentViewController = nil
         closingWindow.contentView = nil
         self.window = nil
+        appState.setSettingsWindowVisible(false)
     }
 
     private func ensureWindow() -> NSWindow {

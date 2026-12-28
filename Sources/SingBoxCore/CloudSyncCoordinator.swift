@@ -20,6 +20,30 @@ public struct CloudSyncCoordinator: Sendable {
         let e = JSONEncoder(); e.outputFormatting = [.sortedKeys, .prettyPrinted]; return e
     }
 
+    /// Computes a deterministic SHA-256 fingerprint of shared sing-box core configuration by
+    /// stripping machine-local `experimental.clash_api` (and removing `experimental` if empty)
+    /// and canonically sorting JSON keys. Falls back to raw SHA-256 for non-object payloads.
+    public static func normalizedCoreConfigHash(from rawConfigData: Data) -> String {
+        guard var root = (try? JSONSerialization.jsonObject(with: rawConfigData)) as? [String: Any] else {
+            return SyncCrypto.sha256Hex(rawConfigData)
+        }
+        if var experimental = root["experimental"] as? [String: Any] {
+            experimental.removeValue(forKey: "clash_api")
+            if experimental.isEmpty {
+                root.removeValue(forKey: "experimental")
+            } else {
+                root["experimental"] = experimental
+            }
+        }
+        guard let canonical = try? JSONSerialization.data(
+            withJSONObject: root,
+            options: [.sortedKeys, .withoutEscapingSlashes]
+        ) else {
+            return SyncCrypto.sha256Hex(rawConfigData)
+        }
+        return SyncCrypto.sha256Hex(canonical)
+    }
+
     public func inspect(
         backend: any CloudSyncBackend,
         backendKind: SyncBackendKind = .disabled,
@@ -38,9 +62,21 @@ public struct CloudSyncCoordinator: Sendable {
         if remote.schemaVersion > 1 { throw CloudSyncError.incompatibleVersion(remote.schemaVersion) }
 
         let appHash = remote.appProfileSHA256 ?? ""
-        let coreHash = remote.coreConfigSHA256 ?? ""
+        let remoteCorePreferredHash = remote.coreConfigNormalizedSHA256 ?? remote.coreConfigSHA256 ?? ""
+        let coreMatchesLocal: Bool = {
+            if remoteCorePreferredHash.isEmpty {
+                return localCoreConfigHash.isEmpty
+            }
+            if localCoreConfigHash == remoteCorePreferredHash {
+                return true
+            }
+            if let rawHash = remote.coreConfigSHA256, !rawHash.isEmpty, localCoreConfigHash == rawHash {
+                return true
+            }
+            return false
+        }()
         let hasAppUpdate = !appHash.isEmpty && appHash != localAppProfileHash
-        let hasCoreUpdate = !coreHash.isEmpty && coreHash != localCoreConfigHash
+        let hasCoreUpdate = !remoteCorePreferredHash.isEmpty && !coreMatchesLocal
 
         let comparison: SyncComparisonState
         if remote.revision == lastSyncedRevision {
@@ -48,7 +84,7 @@ public struct CloudSyncCoordinator: Sendable {
             // was advanced by another device which bumps revision; keep simple: if hashes differ from
             // local and revision equal to lastSynced, treat as inSync when hashes match, else localNewer.
             // However if local hashes are empty (never synced locally tracked) fall back to inSync when revision matches.
-            if appHash == localAppProfileHash && coreHash == localCoreConfigHash {
+            if appHash == localAppProfileHash && coreMatchesLocal {
                 comparison = .inSync
             } else if localAppProfileHash.isEmpty && localCoreConfigHash.isEmpty {
                 comparison = .inSync
@@ -87,15 +123,18 @@ public struct CloudSyncCoordinator: Sendable {
         appProfile: SyncAppProfileSnapshot?,
         coreConfigData: Data?,
         expectedBaseRevision: Int,
-        forceOverwrite: Bool = false
+        forceOverwrite: Bool = false,
+        preserveExistingRemoteCoreConfig: Bool = false
     ) async throws -> SyncManifest {
         // Conflict check first
         var remoteRevision = 0
+        var existingRemoteManifest: SyncManifest?
         if let data = try await backend.readFile(named: Self.manifestName) {
             do {
                 let remote = try Self.manifestDecoder.decode(SyncManifest.self, from: data)
                 if remote.schemaVersion > 1 { throw CloudSyncError.incompatibleVersion(remote.schemaVersion) }
                 remoteRevision = remote.revision
+                existingRemoteManifest = remote
                 if !forceOverwrite && remote.revision > expectedBaseRevision {
                     throw CloudSyncError.conflictDetected(remoteDevice: remote.deviceName,
                                                            remoteUpdatedAt: remote.updatedAt,
@@ -109,7 +148,7 @@ public struct CloudSyncCoordinator: Sendable {
         }
 
         var appFile: String?; var appHash: String?
-        var coreFile: String?; var coreHash: String?
+        var coreFile: String?; var coreHash: String?; var coreNormalizedHash: String?
 
         // Write data files BEFORE manifest (atomic commit point)
         if let appProfile {
@@ -131,6 +170,7 @@ public struct CloudSyncCoordinator: Sendable {
                 throw CloudSyncError.invalidData("核心配置不是合法的 JSON 对象")
             }
             coreHash = SyncCrypto.sha256Hex(coreConfigData)
+            coreNormalizedHash = Self.normalizedCoreConfigHash(from: coreConfigData)
             if encrypt {
                 coreFile = Self.coreConfigEncrypted
                 try await backend.writeFile(named: coreFile!, data: try SyncCrypto.encrypt(coreConfigData, passphrase: passphrase ?? ""))
@@ -140,12 +180,19 @@ public struct CloudSyncCoordinator: Sendable {
                 try await backend.writeFile(named: coreFile!, data: coreConfigData)
                 try await backend.deleteFile(named: Self.coreConfigEncrypted)
             }
+        } else if preserveExistingRemoteCoreConfig,
+                  let existingRemote = existingRemoteManifest,
+                  existingRemote.encrypted == encrypt {
+            coreFile = existingRemote.coreConfigFile
+            coreHash = existingRemote.coreConfigSHA256
+            coreNormalizedHash = existingRemote.coreConfigNormalizedSHA256
         }
 
         let newRevision = max(remoteRevision, expectedBaseRevision) + 1
         let manifest = SyncManifest(revision: newRevision, updatedAt: Date(), deviceName: deviceName,
                                     encrypted: encrypt, appProfileFile: appFile, appProfileSHA256: appHash,
-                                    coreConfigFile: coreFile, coreConfigSHA256: coreHash)
+                                    coreConfigFile: coreFile, coreConfigSHA256: coreHash,
+                                    coreConfigNormalizedSHA256: coreNormalizedHash)
         let mdata = try Self.manifestEncoder.encode(manifest)
         try await backend.writeFile(named: Self.manifestName, data: mdata)
         return manifest

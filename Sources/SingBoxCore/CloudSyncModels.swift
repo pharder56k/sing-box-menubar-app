@@ -103,6 +103,9 @@ public struct SyncManifest: Codable, Equatable, Sendable {
     public var appProfileSHA256: String?
     public var coreConfigFile: String?
     public var coreConfigSHA256: String?
+    /// SHA-256 of canonical JSON after stripping machine-local `experimental.clash_api`.
+    /// Optional for full backward compatibility with manifests written by earlier versions.
+    public var coreConfigNormalizedSHA256: String?
 
     public init(
         schemaVersion: Int = 1,
@@ -113,7 +116,8 @@ public struct SyncManifest: Codable, Equatable, Sendable {
         appProfileFile: String? = nil,
         appProfileSHA256: String? = nil,
         coreConfigFile: String? = nil,
-        coreConfigSHA256: String? = nil
+        coreConfigSHA256: String? = nil,
+        coreConfigNormalizedSHA256: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.revision = revision
@@ -124,6 +128,7 @@ public struct SyncManifest: Codable, Equatable, Sendable {
         self.appProfileSHA256 = appProfileSHA256
         self.coreConfigFile = coreConfigFile
         self.coreConfigSHA256 = coreConfigSHA256
+        self.coreConfigNormalizedSHA256 = coreConfigNormalizedSHA256
     }
 }
 

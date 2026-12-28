@@ -17,6 +17,7 @@ cd "${ROOT_DIR}"
 GH_REPO="pharder56k/sing-box-menubar-app"
 DRY_RUN=0
 CORE_BIN_ARG=""
+HIGHLIGHTS_FILE_ARG=""
 SING_BOX_VERSION="${SING_BOX_VERSION:-1.14.8}"
 
 usage() {
@@ -28,12 +29,14 @@ Arguments:
 
 Options:
   --core-bin <path>      Explicit sing-box binary to bundle (highest priority)
+  --highlights <path>    Optional Markdown file with curated Chinese highlights (overrides RELEASE_HIGHLIGHTS_FILE)
   --dry-run              Build & generate checksum/notes only; do NOT commit/tag/push/release
   -h, --help             Show this help
 
 Environment:
   SING_BOX_BIN           Path to sing-box binary (lower priority than --core-bin)
   SING_BOX_VERSION       Pinned sing-box core version to download as fallback (default: ${SING_BOX_VERSION})
+  RELEASE_HIGHLIGHTS_FILE Optional Markdown file with curated highlights for the GitHub Release notes
 EOF
 }
 
@@ -54,6 +57,14 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             CORE_BIN_ARG="$2"
+            shift 2
+            ;;
+        --highlights)
+            if [[ $# -lt 2 ]]; then
+                echo "ERROR: --highlights requires a file path argument." >&2
+                exit 1
+            fi
+            HIGHLIGHTS_FILE_ARG="$2"
             shift 2
             ;;
         --dry-run)
@@ -312,17 +323,84 @@ if [[ -n "${LAST_TAG}" ]]; then
     LOG_RANGE="${LAST_TAG}..HEAD"
 fi
 
+RAW_COMMIT_LOG="$(git log --oneline --no-merges "${LOG_RANGE}" 2>/dev/null || true)"
+HIGHLIGHTS_SOURCE="${HIGHLIGHTS_FILE_ARG:-${RELEASE_HIGHLIGHTS_FILE:-}}"
+
+if [[ -n "${HIGHLIGHTS_SOURCE}" && ! -r "${HIGHLIGHTS_SOURCE}" ]]; then
+    echo "ERROR: highlights file not found or not readable: ${HIGHLIGHTS_SOURCE}" >&2
+    exit 1
+fi
+
+GENERATED_HIGHLIGHTS=""
+if [[ -n "${HIGHLIGHTS_SOURCE}" ]]; then
+    GENERATED_HIGHLIGHTS="$(cat "${HIGHLIGHTS_SOURCE}")"
+else
+    GENERATED_HIGHLIGHTS="$(python3 - "${RAW_COMMIT_LOG}" <<'PY'
+import re, sys
+
+raw = sys.argv[1]
+noise_prefixes = (
+    "chore(release)",
+    "chore(homebrew)",
+    "fix(tests)",
+    "fix(test)",
+    "test(",
+    "test:",
+    "ci(",
+    "ci:",
+    "merge pull request",
+    "merge branch",
+)
+conv_re = re.compile(r'^(feat|fix|perf|refactor|style|docs|chore|build|revert)(?:\([^)]*\))?!?\s*:\s*(.+)$', re.I)
+
+items = []
+for line in raw.splitlines():
+    line = line.strip()
+    if not line:
+        continue
+    parts = line.split(None, 1)
+    if len(parts) < 2:
+        continue
+    subject = parts[1].strip()
+    low = subject.lower()
+    if any(low.startswith(p) for p in noise_prefixes):
+        continue
+    m = conv_re.match(subject)
+    if m:
+        kind_raw = m.group(1).lower()
+        body = m.group(2).strip()
+        tag = "新功能" if kind_raw == "feat" else ("修复" if kind_raw in ("fix", "revert") else "优化")
+        if body:
+            items.append(f"- [{tag}] {body}")
+    else:
+        items.append(f"- [优化] {subject}")
+
+if not items:
+    items.append("- [优化] 稳定性与细节维护更新")
+
+print("\n".join(items))
+PY
+)"
+fi
+
 {
     echo "# SingBoxMenuBar v${RELEASE_VERSION}"
     echo ""
     echo "- 发布日期：$(date '+%Y-%m-%d')"
     echo "- 内置 sing-box 核心：${CORE_VERSION_FOR_NOTES}"
     echo ""
-    echo "## 更新内容"
+    echo "## 更新亮点"
+    echo ""
+    printf '%s\n' "${GENERATED_HIGHLIGHTS}"
+    echo ""
+    echo "<details>"
+    echo "<summary>完整提交记录</summary>"
     echo ""
     echo '```'
-    git log --oneline --no-merges "${LOG_RANGE}" 2>/dev/null || true
+    printf '%s\n' "${RAW_COMMIT_LOG}"
     echo '```'
+    echo ""
+    echo "</details>"
     echo ""
     echo "## 许可说明"
     echo ""
