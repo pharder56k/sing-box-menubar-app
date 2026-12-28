@@ -107,7 +107,8 @@ public struct SyncManifest: Codable, Equatable, Sendable {
     public var appProfileSHA256: String?
     public var coreConfigFile: String?
     public var coreConfigSHA256: String?
-    /// SHA-256 of canonical JSON after stripping machine-local `experimental.clash_api`.
+    /// SHA-256 of canonical JSON after stripping machine-local `experimental.clash_api`
+    /// and `services[type=="api"]`.
     /// Optional for full backward compatibility with manifests written by earlier versions.
     public var coreConfigNormalizedSHA256: String?
 

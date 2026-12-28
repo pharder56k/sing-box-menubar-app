@@ -22,7 +22,9 @@ public struct CloudSyncCoordinator: Sendable {
 
     /// Computes a deterministic SHA-256 fingerprint of shared sing-box core configuration by
     /// stripping machine-local `experimental.clash_api` (and removing `experimental` if empty)
-    /// and canonically sorting JSON keys. Falls back to raw SHA-256 for non-object payloads.
+    /// and stripping machine-local `services` entries with `type == "api"` (removing `services`
+    /// if empty while keeping non-`api` services), then canonically sorting JSON keys.
+    /// Falls back to raw SHA-256 for non-object payloads.
     public static func normalizedCoreConfigHash(from rawConfigData: Data) -> String {
         guard var root = (try? JSONSerialization.jsonObject(with: rawConfigData)) as? [String: Any] else {
             return SyncCrypto.sha256Hex(rawConfigData)
@@ -33,6 +35,20 @@ public struct CloudSyncCoordinator: Sendable {
                 root.removeValue(forKey: "experimental")
             } else {
                 root["experimental"] = experimental
+            }
+        }
+        if let services = root["services"] as? [Any] {
+            let filteredServices = services.filter { item in
+                guard let dict = item as? [String: Any],
+                      (dict["type"] as? String) == "api" else {
+                    return true
+                }
+                return false
+            }
+            if filteredServices.isEmpty {
+                root.removeValue(forKey: "services")
+            } else {
+                root["services"] = filteredServices
             }
         }
         guard let canonical = try? JSONSerialization.data(

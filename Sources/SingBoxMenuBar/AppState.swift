@@ -2726,7 +2726,7 @@ final class AppState {
             let coreData = try await exportCoreConfigViaHelper()
             let normalizedHash = CloudSyncCoordinator.normalizedCoreConfigHash(from: coreData)
 
-            // Anti-ping-pong guardrail: if shared config excluding clash_api is unchanged, stop silently.
+            // Anti-ping-pong guardrail: if shared config excluding clash_api and services[type=="api"] is unchanged, stop silently.
             if !settings.lastSyncedCoreConfigHash.isEmpty && normalizedHash == settings.lastSyncedCoreConfigHash {
                 lastObservedCoreFileStamp = currentStamp
                 return
@@ -3901,6 +3901,8 @@ final class AppState {
 
 /// Per-connection Keychain reader that loads `api-bearer-secret` once off the MainActor
 /// and reuses it across all RPCs/streams of that client to avoid repeated Keychain ACL prompts.
+/// Only caches a successful read (value or `errSecItemNotFound` -> `nil`); ACL/auth read errors
+/// leave `hasLoaded = false` so subsequent calls can retry after authorization or re-saving.
 private final class CachedAPISecretProvider: @unchecked Sendable {
     private let lock = NSLock()
     private let keychain: KeychainStore
@@ -3920,14 +3922,20 @@ private final class CachedAPISecretProvider: @unchecked Sendable {
         }
         lock.unlock()
 
-        let loaded = try? keychain.read(for: .apiSecret)
-        lock.lock()
-        if !hasLoaded {
-            cachedSecret = loaded
-            hasLoaded = true
+        do {
+            let loaded = try keychain.read(for: .apiSecret)
+            lock.lock()
+            if !hasLoaded {
+                cachedSecret = loaded
+                hasLoaded = true
+            }
+            let result = cachedSecret
+            lock.unlock()
+            return result
+        } catch {
+            // Do not cache transient or ACL/auth errors (anything other than errSecItemNotFound,
+            // which KeychainStore.read returns as `nil` without throwing).
+            return nil
         }
-        let result = cachedSecret
-        lock.unlock()
-        return result
     }
 }

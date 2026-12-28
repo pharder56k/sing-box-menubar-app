@@ -1330,6 +1330,34 @@ public actor HelperDaemonEngine {
         return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
+    /// Strict loopback-only check for sing-box 1.14 `services[type=="api"].listen`.
+    /// Unlike `experimental.clash_api.external_controller`, `listen` must be explicitly
+    /// present and non-empty (only `127.0.0.1`, `localhost`, `::1`, or `[::1]` are allowed).
+    public static func isLoopbackAPIServiceListen(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return trimmed == "127.0.0.1"
+            || trimmed == "localhost"
+            || trimmed == "::1"
+            || trimmed == "[::1]"
+    }
+
+    private static func hasOnlyLoopbackAPIServices(in root: [String: Any]) -> Bool {
+        guard let services = root["services"] as? [Any] else {
+            return true
+        }
+        for item in services {
+            guard let serviceDict = item as? [String: Any],
+                  (serviceDict["type"] as? String) == "api" else {
+                continue
+            }
+            guard let listenString = serviceDict["listen"] as? String,
+                  isLoopbackAPIServiceListen(listenString) else {
+                return false
+            }
+        }
+        return true
+    }
+
     public func handleExportConfig(stagedPath: String?) async -> HelperResponse {
         guard let stagedPath else {
             return .failure(
@@ -1455,18 +1483,53 @@ public actor HelperDaemonEngine {
             )
         }
 
-        // Preserve local experimental.clash_api (port, dashboard path, secret) when requested.
+        // Mandatory loopback security check on incoming sing-box 1.14 services[type=="api"].listen
+        // (enforced regardless of preserveLocalAPI so non-loopback staged configs are always rejected).
+        guard Self.hasOnlyLoopbackAPIServices(in: candidateRoot) else {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: L10n.t("helper_daemon.non_loopback_api_service_rejected"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Preserve local API configuration when requested:
+        // - sing-box 1.14 native `services[type=="api"]` (listen, listen_port, secret, dashboard)
+        // - legacy `experimental.clash_api` (port, dashboard path, secret)
         if preserveLocalAPI,
            existingConfigExists,
            let existingData = try? Data(contentsOf: config.configPath),
-           let existingRoot = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any],
-           let existingExperimental = existingRoot["experimental"] as? [String: Any],
-           let existingClashAPI = existingExperimental["clash_api"],
-           !(existingClashAPI is NSNull) {
-            var candidateExperimental = (candidateRoot["experimental"] as? [String: Any]) ?? [:]
-            candidateExperimental["clash_api"] = existingClashAPI
-            candidateRoot["experimental"] = candidateExperimental
-            steps.append("preserved_local_clash_api")
+           let existingRoot = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+            if let existingServices = existingRoot["services"] as? [Any] {
+                let localAPIServices = existingServices.compactMap { item -> [String: Any]? in
+                    guard let dict = item as? [String: Any],
+                          (dict["type"] as? String) == "api" else {
+                        return nil
+                    }
+                    return dict
+                }
+                if !localAPIServices.isEmpty {
+                    let candidateNonAPIServices = (candidateRoot["services"] as? [Any] ?? []).filter { item in
+                        guard let dict = item as? [String: Any],
+                              (dict["type"] as? String) == "api" else {
+                            return true
+                        }
+                        return false
+                    }
+                    candidateRoot["services"] = candidateNonAPIServices + localAPIServices
+                    steps.append("preserved_local_api_service")
+                }
+            }
+
+            if let existingExperimental = existingRoot["experimental"] as? [String: Any],
+               let existingClashAPI = existingExperimental["clash_api"],
+               !(existingClashAPI is NSNull) {
+                var candidateExperimental = (candidateRoot["experimental"] as? [String: Any]) ?? [:]
+                candidateExperimental["clash_api"] = existingClashAPI
+                candidateRoot["experimental"] = candidateExperimental
+                steps.append("preserved_local_clash_api")
+            }
         }
 
         // Mandatory loopback security check on experimental.clash_api.external_controller (regardless of preserveLocalAPI).
@@ -1483,6 +1546,16 @@ public actor HelperDaemonEngine {
                     steps: steps
                 )
             }
+        }
+
+        // Re-verify final candidate services[type=="api"].listen after any local preservation.
+        guard Self.hasOnlyLoopbackAPIServices(in: candidateRoot) else {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: L10n.t("helper_daemon.non_loopback_api_service_rejected"),
+                status: currentStatus(),
+                steps: steps
+            )
         }
         steps.append("loopback_api_check_passed")
 

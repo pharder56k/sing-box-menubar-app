@@ -460,6 +460,229 @@ struct HelperConfigSyncTests {
         #expect(replacedClash?["secret"] as? String == "other-mac-secret-999")
     }
 
+    // MARK: - 4b. sing-box 1.14 services[type=="api"] Preservation & Loopback Guard
+
+    @Test("applyConfig preserves local sing-box 1.14 services[type==api] while updating outbounds/route and keeping remote non-api services")
+    func preservesLocal114APIServiceAndKeepsRemoteNonAPIServices() async throws {
+        let local114Config = """
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "local-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "air-local-114-secret-keep",
+              "dashboard": { "enabled": true, "path": "/dashboard/" }
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "local-direct" }
+          ],
+          "route": {
+            "final": "local-direct"
+          }
+        }
+        """
+        let sandbox = try makeConfigSyncSandbox(initialConfigJSON: local114Config)
+        defer { sandbox.cleanup() }
+
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: SyncTestProcessDetector(),
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let incomingStudioConfig = """
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "studio-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20199,
+              "secret": "studio-remote-secret-must-not-overwrite",
+              "dashboard": { "enabled": false }
+            },
+            {
+              "type": "resolved",
+              "tag": "remote-resolved-service",
+              "listen": "127.0.0.1",
+              "listen_port": 5353
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "studio-direct" },
+            { "type": "block", "tag": "studio-block" }
+          ],
+          "route": {
+            "final": "studio-direct"
+          }
+        }
+        """
+        let stagedURL = sandbox.stagingDir.appendingPathComponent("studio-114.json")
+        try Data(incomingStudioConfig.utf8).write(to: stagedURL)
+
+        // 1. preserveLocalAPI = true -> keeps local API service, updates outbounds/route, retains remote non-api service
+        let respPreserve = await engine.handle(HelperRequest(
+            command: .applyConfig,
+            stagedConfigPath: stagedURL.path,
+            preserveLocalAPI: true
+        ))
+        #expect(respPreserve.ok == true)
+        #expect(respPreserve.steps?.contains("preserved_local_api_service") == true)
+        #expect(respPreserve.steps?.contains("loopback_api_check_passed") == true)
+
+        let afterPreserve = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: sandbox.daemonConfig.configPath)
+        ) as? [String: Any]
+        let preservedServices = afterPreserve?["services"] as? [[String: Any]] ?? []
+        #expect(preservedServices.count == 2)
+
+        let apiServices = preservedServices.filter { ($0["type"] as? String) == "api" }
+        #expect(apiServices.count == 1)
+        #expect(apiServices.first?["tag"] as? String == "local-api")
+        #expect(apiServices.first?["listen"] as? String == "127.0.0.1")
+        #expect(apiServices.first?["listen_port"] as? Int == 20124)
+        #expect(apiServices.first?["secret"] as? String == "air-local-114-secret-keep")
+        let preservedDashboard = apiServices.first?["dashboard"] as? [String: Any]
+        #expect(preservedDashboard?["enabled"] as? Bool == true)
+        #expect(preservedDashboard?["path"] as? String == "/dashboard/")
+
+        let nonAPIServices = preservedServices.filter { ($0["type"] as? String) != "api" }
+        #expect(nonAPIServices.count == 1)
+        #expect(nonAPIServices.first?["type"] as? String == "resolved")
+        #expect(nonAPIServices.first?["tag"] as? String == "remote-resolved-service")
+
+        #expect((afterPreserve?["route"] as? [String: Any])?["final"] as? String == "studio-direct")
+        #expect((afterPreserve?["outbounds"] as? [[String: Any]])?.count == 2)
+
+        // 2. preserveLocalAPI = false with valid loopback listen replaces services[type=="api"]
+        let respReplace = await engine.handle(HelperRequest(
+            command: .applyConfig,
+            stagedConfigPath: stagedURL.path,
+            preserveLocalAPI: false
+        ))
+        #expect(respReplace.ok == true)
+        #expect(respReplace.steps?.contains("preserved_local_api_service") != true)
+
+        let afterReplace = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: sandbox.daemonConfig.configPath)
+        ) as? [String: Any]
+        let replacedAPIServices = (afterReplace?["services"] as? [[String: Any]] ?? [])
+            .filter { ($0["type"] as? String) == "api" }
+        #expect(replacedAPIServices.count == 1)
+        #expect(replacedAPIServices.first?["secret"] as? String == "studio-remote-secret-must-not-overwrite")
+        #expect(replacedAPIServices.first?["listen_port"] as? Int == 20199)
+    }
+
+    @Test("applyConfig rejects non-loopback or missing services[type==api].listen regardless of preserveLocalAPI")
+    func rejectsNonLoopbackAndMissingAPIServiceListen() async throws {
+        let local114Config = """
+        {
+          "services": [
+            {
+              "type": "api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "local-secret-untouched"
+            }
+          ],
+          "outbounds": [{ "type": "direct", "tag": "direct" }]
+        }
+        """
+        let sandbox = try makeConfigSyncSandbox(initialConfigJSON: local114Config, includeBinary: false)
+        defer { sandbox.cleanup() }
+
+        let originalData = try Data(contentsOf: sandbox.daemonConfig.configPath)
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: SyncTestProcessDetector(),
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let badConfigs: [(name: String, json: String)] = [
+            ("api-wildcard-v4.json", """
+            {
+              "services": [
+                { "type": "api", "listen": "0.0.0.0", "listen_port": 20124, "secret": "bad-secret-1" }
+              ]
+            }
+            """),
+            ("api-wildcard-v6.json", """
+            {
+              "services": [
+                { "type": "api", "listen": "::", "listen_port": 20124, "secret": "bad-secret-2" }
+              ]
+            }
+            """),
+            ("api-lan-ip.json", """
+            {
+              "services": [
+                { "type": "api", "listen": "192.168.1.2", "listen_port": 20124, "secret": "bad-secret-3" }
+              ]
+            }
+            """),
+            ("api-missing-listen.json", """
+            {
+              "services": [
+                { "type": "api", "listen_port": 20124, "secret": "bad-secret-4" }
+              ]
+            }
+            """),
+            ("api-empty-listen.json", """
+            {
+              "services": [
+                { "type": "api", "listen": "", "listen_port": 20124, "secret": "bad-secret-5" }
+              ]
+            }
+            """),
+            ("api-nonstring-listen.json", """
+            {
+              "services": [
+                { "type": "api", "listen": 127, "listen_port": 20124, "secret": "bad-secret-6" }
+              ]
+            }
+            """)
+        ]
+
+        for item in badConfigs {
+            let stagedURL = sandbox.stagingDir.appendingPathComponent(item.name)
+            try Data(item.json.utf8).write(to: stagedURL)
+
+            for preserve in [true, false] {
+                let resp = await engine.handle(HelperRequest(
+                    command: .applyConfig,
+                    stagedConfigPath: stagedURL.path,
+                    preserveLocalAPI: preserve
+                ))
+                #expect(resp.ok == false, "Expected rejection for \(item.name) with preserveLocalAPI=\(preserve)")
+                #expect(
+                    resp.code == HelperErrorCode.stagedConfigRejected.rawValue,
+                    "Expected stagedConfigRejected for \(item.name) with preserveLocalAPI=\(preserve)"
+                )
+                #expect(resp.message?.contains("bad-secret-") != true)
+                #expect(resp.message?.contains("local-secret-untouched") != true)
+            }
+        }
+
+        // Original config.json must remain byte-for-byte untouched
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalData)
+
+        // Direct unit assertions on isLoopbackAPIServiceListen
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("127.0.0.1") == true)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("localhost") == true)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("LOCALHOST") == true)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("::1") == true)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("[::1]") == true)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("") == false)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("0.0.0.0") == false)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("::") == false)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("[::]") == false)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("192.168.1.2") == false)
+        #expect(HelperDaemonEngine.isLoopbackAPIServiceListen("127.0.0.1:20124") == false)
+    }
+
     // MARK: - 5. sing-box check Failure Preserves Original Config
 
     @Test("applyConfig returns configCheckFailed and leaves config.json untouched when sing-box check fails")
@@ -610,9 +833,9 @@ struct HelperConfigSyncTests {
 
     // MARK: - 8. HelperProtocol Codable, Validation, Version & Real UDS Round-Trip
 
-    @Test("HelperProtocol validates and round-trips export-config / apply-config with helperVersion 0.5.1 over real UDS")
+    @Test("HelperProtocol validates and round-trips export-config / apply-config with helperVersion 0.6.8 over real UDS")
     func protocolValidationVersionAndUDSRoundTrip() async throws {
-        #expect(HelperConstants.helperVersion == "0.5.1")
+        #expect(HelperConstants.helperVersion == "0.6.8")
 
         let expectedStaging = HelperConstants.defaultSyncStagingDir(
             homeDirectory: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
@@ -665,7 +888,7 @@ struct HelperConfigSyncTests {
         let exportedPath = sandbox.stagingDir.appendingPathComponent("uds-export.json").path
         let exportResp = try await client.exportConfig(toStagedPath: exportedPath)
         #expect(exportResp.ok == true)
-        #expect(exportResp.status?.helperVersion == "0.5.1")
+        #expect(exportResp.status?.helperVersion == "0.6.8")
 
         let incomingPath = sandbox.stagingDir.appendingPathComponent("uds-apply.json").path
         try Data("""

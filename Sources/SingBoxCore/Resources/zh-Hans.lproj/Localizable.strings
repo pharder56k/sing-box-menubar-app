@@ -261,6 +261,7 @@
 "helper_daemon.new_core_health_failed_rolled_back" = "新核心 v%@ 启动健康检查失败（%@），已自动回滚至备份版本。";
 "helper_daemon.new_core_not_executable" = "下载的新核心无法执行或无法解析版本号，已中止更新";
 "helper_daemon.no_backup_available" = "backups 目录中没有可用的历史核心备份";
+"helper_daemon.non_loopback_api_service_rejected" = "已拒绝非回环或缺失 listen 地址的 services[type=api]（仅允许 127.0.0.1 / localhost / ::1）";
 "helper_daemon.non_loopback_controller_rejected" = "已拒绝非回环地址的 experimental.clash_api.external_controller（仅允许 127.0.0.1 / localhost / ::1）";
 "helper_daemon.not_singbox_app" = "非 SingBoxMenuBar.app：%@";
 "helper_daemon.path_component_not_dir" = "路径中间节点不是目录：%@";

@@ -6,10 +6,12 @@ public enum HelperConstants {
     /// the `install-app-update` command; 0.4.2 added TUN-mode system-DNS
     /// adoption/restore; 0.4.3 fixed repeated self-update staging; 0.4.4
     /// excludes virtual/tunnel/bridge services from TUN DNS adoption; 0.5.1
-    /// added privileged `export-config` / `apply-config` for cloud config sync);
+    /// added privileged `export-config` / `apply-config` for cloud config sync;
+    /// 0.6.8 preserves sing-box 1.14 `services[type=="api"]` during config sync
+    /// and enforces loopback validation on API service `listen`);
     /// the App compares the installed daemon's reported version against it to
     /// offer a one-click daemon upgrade.
-    public static let helperVersion = "0.5.1"
+    public static let helperVersion = "0.6.8"
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)
