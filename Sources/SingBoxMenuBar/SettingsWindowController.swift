@@ -54,10 +54,18 @@ final class SettingsDraftModel {
 
     // Core tab drafts & UI state
     var draftConfigPath: String = ""
-    var draftSyncRepoPath: String = ""
     var showAllRuleSets: Bool = false
     var showAllAppNotes: Bool = false
     var showCoreStepsDetail: Bool = false
+
+    // Cloud Sync drafts & feedback (Core tab)
+    var draftSyncICloudPath: String = ""
+    var draftSyncWebDAVURL: String = ""
+    var draftSyncWebDAVUsername: String = ""
+    var draftSyncWebDAVPassword: String = ""
+    var draftSyncPassphrase: String = ""
+    var webdavPasswordFeedback: (success: Bool, message: String)?
+    var syncPassphraseFeedback: (success: Bool, message: String)?
 
     // Subscription tab drafts & feedback
     var draftNewSourceName: String = ""
@@ -70,7 +78,11 @@ final class SettingsDraftModel {
         draftAPIURL = appState.apiBaseURLString
         draftProxyEnv = appState.proxyEnvTemplate
         draftConfigPath = appState.effectiveDisplayConfigPath
-        draftSyncRepoPath = appState.configSyncRepoPath
+        draftSyncICloudPath = appState.syncICloudDirectoryPath
+        draftSyncWebDAVURL = appState.syncWebDAVURL
+        draftSyncWebDAVUsername = appState.syncWebDAVUsername
+        draftSyncWebDAVPassword = ""
+        draftSyncPassphrase = ""
 
         // Reset stale inline feedback whenever Settings is reopened
         dropTargetGroupTag = nil
@@ -80,6 +92,8 @@ final class SettingsDraftModel {
         secretFeedback = nil
         proxyEnvFeedback = nil
         showClearSecretConfirmation = false
+        webdavPasswordFeedback = nil
+        syncPassphraseFeedback = nil
         draftNewSourceName = ""
         draftNewSourceURL = ""
         subTokenFeedback = nil
@@ -118,8 +132,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 draft.draftConfigPath = appState.effectiveDisplayConfigPath
             }
             await appState.refreshGroupsSnapshotIfNeeded()
-            if !appState.configSyncRepoPath.isEmpty {
-                await appState.refreshConfigSyncStatus(fetchRemote: false)
+            if appState.syncBackendKind != .disabled {
+                await appState.inspectCloudSync(silent: true)
             }
         }
         NSApp.activate(ignoringOtherApps: true)

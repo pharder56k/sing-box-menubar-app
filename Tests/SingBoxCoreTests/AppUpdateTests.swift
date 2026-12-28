@@ -388,9 +388,9 @@ struct AppUpdateTests {
 
     // MARK: - Helper version gating (outdated-daemon upgrade)
 
-    @Test("Helper version: 0.4.3 daemon needs upgrade to bundled 0.4.4; current/newer do not")
+    @Test("Helper version: 0.4.4/0.5.0 daemon needs upgrade to bundled 0.5.1; current/newer do not")
     func helperVersionNeedsUpgrade() {
-        #expect(HelperConstants.helperVersion == "0.4.4")
+        #expect(HelperConstants.helperVersion == "0.5.1")
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.0"))
@@ -400,9 +400,13 @@ struct AppUpdateTests {
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.4.2"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.3"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.4.3"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.4"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.4.4"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.5.0"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.4"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.4.4"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.5.0"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.5.0"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.5.1"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.5.1"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.0"))
         // Uninstalled daemon is not an "upgrade" candidate.
         #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: nil))
         // Unparseable legacy strings fall back to inequality (still outdated).

@@ -21,6 +21,8 @@ public enum KeychainError: Error, LocalizedError, Equatable, Sendable {
 public enum KeychainAccount: String, Sendable {
     case apiSecret = "api-bearer-secret"
     case subscriptionToken = "subscription-token"
+    case webdavPassword = "webdav-password"
+    case syncPassphrase = "sync-passphrase"
 }
 
 public final class KeychainStore: Sendable {

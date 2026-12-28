@@ -62,7 +62,7 @@ public struct SubscriptionSourceConfig: Codable, Equatable, Sendable, Identifiab
     }
 }
 
-public enum SubscriptionRefreshFrequency: String, CaseIterable, Identifiable, Sendable {
+public enum SubscriptionRefreshFrequency: String, Codable, CaseIterable, Identifiable, Sendable {
     case every30Minutes = "30m"
     case every60Minutes = "60m"
     case manual = "manual"
@@ -92,6 +92,7 @@ public final class AppSettings: @unchecked Sendable {
     public static let defaultAPIBaseURL = "http://127.0.0.1:20124"
     public static let defaultConfigPath = "~/Library/Application Support/GUI.for.SingBox/sing-box/config.json"
     public static let defaultProxyEnvTemplate = "export https_proxy=http://127.0.0.1:20122 http_proxy=http://127.0.0.1:20122 all_proxy=socks5://127.0.0.1:20122"
+    public static let defaultICloudSyncPath = "~/Library/Mobile Documents/com~apple~CloudDocs/SingBoxMenuBar"
 
     private enum Keys {
         static let apiBaseURL = "apiBaseURL"
@@ -111,13 +112,26 @@ public final class AppSettings: @unchecked Sendable {
         static let subscriptionSourcesJSON = "subscriptionSourcesJSON"
         static let subscriptionRefreshFrequency = "subscriptionRefreshFrequency"
         static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
-        static let configSyncRepoPath = "configSyncRepoPath"
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
         static let appAutoCheckEnabled = "appAutoCheckEnabled"
         static let lastAppUpdateCheckTimestamp = "lastAppUpdateCheckTimestamp"
         static let pendingResumeCoreAfterUpdate = "pendingResumeCoreAfterUpdate"
+        static let syncBackendKind = "syncBackendKind"
+        static let syncICloudDirectoryPath = "syncICloudDirectoryPath"
+        static let syncWebDAVURL = "syncWebDAVURL"
+        static let syncWebDAVUsername = "syncWebDAVUsername"
+        static let syncEncryptionEnabled = "syncEncryptionEnabled"
+        static let syncIncludeAppProfile = "syncIncludeAppProfile"
+        static let syncIncludeCoreConfig = "syncIncludeCoreConfig"
+        static let syncAutoApplyAppProfile = "syncAutoApplyAppProfile"
+        static let syncAutoCheckEnabled = "syncAutoCheckEnabled"
+        static let syncDeviceName = "syncDeviceName"
+        static let lastSyncedRevision = "lastSyncedRevision"
+        static let lastSyncedAtTimestamp = "lastSyncedAtTimestamp"
+        static let lastSyncedAppProfileHash = "lastSyncedAppProfileHash"
+        static let lastSyncedCoreConfigHash = "lastSyncedCoreConfigHash"
     }
 
     private let defaults: UserDefaults
@@ -300,11 +314,6 @@ public final class AppSettings: @unchecked Sendable {
         }
     }
 
-    public var configSyncRepoPath: String {
-        get { defaults.string(forKey: Keys.configSyncRepoPath) ?? "" }
-        set { defaults.set(newValue, forKey: Keys.configSyncRepoPath) }
-    }
-
     public var phase2DaemonAutostart: Bool {
         get { defaults.bool(forKey: Keys.phase2DaemonAutostart) }
         set { defaults.set(newValue, forKey: Keys.phase2DaemonAutostart) }
@@ -356,5 +365,131 @@ public final class AppSettings: @unchecked Sendable {
                 defaults.removeObject(forKey: Keys.pendingResumeCoreAfterUpdate)
             }
         }
+    }
+
+    // MARK: - Cloud sync (non-sensitive settings only)
+
+    public var syncBackendKind: SyncBackendKind {
+        get {
+            guard let raw = defaults.string(forKey: Keys.syncBackendKind),
+                  let parsed = SyncBackendKind(rawValue: raw) else { return .disabled }
+            return parsed
+        }
+        set { defaults.set(newValue.rawValue, forKey: Keys.syncBackendKind) }
+    }
+
+    public var syncICloudDirectoryPath: String {
+        get { defaults.string(forKey: Keys.syncICloudDirectoryPath) ?? Self.defaultICloudSyncPath }
+        set { defaults.set(newValue, forKey: Keys.syncICloudDirectoryPath) }
+    }
+
+    public var syncWebDAVURL: String {
+        get { defaults.string(forKey: Keys.syncWebDAVURL) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.syncWebDAVURL) }
+    }
+
+    /// WebDAV username only — password lives exclusively in KeychainStore (.webdavPassword).
+    public var syncWebDAVUsername: String {
+        get { defaults.string(forKey: Keys.syncWebDAVUsername) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.syncWebDAVUsername) }
+    }
+
+    public var syncEncryptionEnabled: Bool {
+        get { defaults.object(forKey: Keys.syncEncryptionEnabled) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncEncryptionEnabled) }
+    }
+
+    public var syncIncludeAppProfile: Bool {
+        get { defaults.object(forKey: Keys.syncIncludeAppProfile) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncIncludeAppProfile) }
+    }
+
+    public var syncIncludeCoreConfig: Bool {
+        get { defaults.object(forKey: Keys.syncIncludeCoreConfig) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncIncludeCoreConfig) }
+    }
+
+    public var syncAutoApplyAppProfile: Bool {
+        get { defaults.object(forKey: Keys.syncAutoApplyAppProfile) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncAutoApplyAppProfile) }
+    }
+
+    public var syncAutoCheckEnabled: Bool {
+        get { defaults.object(forKey: Keys.syncAutoCheckEnabled) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncAutoCheckEnabled) }
+    }
+
+    public var syncDeviceName: String {
+        get {
+            if let stored = defaults.string(forKey: Keys.syncDeviceName),
+               !stored.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return stored
+            }
+            return Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+        }
+        set { defaults.set(newValue, forKey: Keys.syncDeviceName) }
+    }
+
+    public var lastSyncedRevision: Int {
+        get { defaults.integer(forKey: Keys.lastSyncedRevision) }
+        set { defaults.set(newValue, forKey: Keys.lastSyncedRevision) }
+    }
+
+    public var lastSyncedAt: Date? {
+        get {
+            let ts = defaults.double(forKey: Keys.lastSyncedAtTimestamp)
+            return ts > 0 ? Date(timeIntervalSince1970: ts) : nil
+        }
+        set {
+            if let newValue {
+                defaults.set(newValue.timeIntervalSince1970, forKey: Keys.lastSyncedAtTimestamp)
+            } else {
+                defaults.removeObject(forKey: Keys.lastSyncedAtTimestamp)
+            }
+        }
+    }
+
+    public var lastSyncedAppProfileHash: String {
+        get { defaults.string(forKey: Keys.lastSyncedAppProfileHash) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.lastSyncedAppProfileHash) }
+    }
+
+    public var lastSyncedCoreConfigHash: String {
+        get { defaults.string(forKey: Keys.lastSyncedCoreConfigHash) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.lastSyncedCoreConfigHash) }
+    }
+
+    // MARK: - Sync profile export/apply (never includes secrets)
+
+    public func exportSyncAppProfile() -> SyncAppProfileSnapshot {
+        SyncAppProfileSnapshot(
+            panelTheme: panelTheme,
+            appearanceMode: appearanceMode,
+            showMenuBarSpeed: showMenuBarSpeed,
+            showUpdateBadge: showUpdateBadge,
+            showQuotaBars: showQuotaBars,
+            showSessionTraffic: showSessionTraffic,
+            groupOrder: groupOrder,
+            hiddenGroupTags: hiddenGroupTags,
+            expandedGroupTags: expandedGroupTags,
+            proxyEnvTemplate: proxyEnvTemplate,
+            subscriptionSources: subscriptionSources,
+            subscriptionRefreshFrequency: subscriptionRefreshFrequency
+        )
+    }
+
+    public func applySyncAppProfile(_ snapshot: SyncAppProfileSnapshot) {
+        panelTheme = snapshot.panelTheme
+        appearanceMode = snapshot.appearanceMode
+        showMenuBarSpeed = snapshot.showMenuBarSpeed
+        showUpdateBadge = snapshot.showUpdateBadge
+        showQuotaBars = snapshot.showQuotaBars
+        showSessionTraffic = snapshot.showSessionTraffic
+        groupOrder = snapshot.groupOrder
+        hiddenGroupTags = snapshot.hiddenGroupTags
+        expandedGroupTags = snapshot.expandedGroupTags
+        proxyEnvTemplate = snapshot.proxyEnvTemplate
+        subscriptionSources = snapshot.subscriptionSources
+        subscriptionRefreshFrequency = snapshot.subscriptionRefreshFrequency
     }
 }
