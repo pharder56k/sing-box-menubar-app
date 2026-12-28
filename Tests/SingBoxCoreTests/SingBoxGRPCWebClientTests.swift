@@ -287,7 +287,6 @@ struct SingBoxGRPCWebClientTests {
         #expect(gBlock.isPureBuiltinGroup == true)
         #expect(gBlock.canURLTest == false)
         #expect(gBlock.selectedDelay == nil)
-        #expect(gBlock.categoryBadgeTitle == "工具")
 
         #expect(gDirect.isPureBuiltinGroup == true)
         #expect(gDirect.canURLTest == false)
@@ -296,13 +295,22 @@ struct SingBoxGRPCWebClientTests {
         #expect(gMain.canURLTest == true)
         #expect(gMain.isSelectedNestedGroup == true)
         #expect(gMain.selectedDelay == 385)
-        #expect(gMain.categoryBadgeTitle == "手选")
 
         #expect(gAutoUS.canURLTest == true)
         #expect(gAutoUS.isSelectedNestedGroup == false)
-        #expect(gAutoUS.categoryBadgeTitle == "自动")
 
-        #expect(gGlobal.categoryBadgeTitle == "工具")
+        L10n.withLanguage(.zhHans) {
+            #expect(gBlock.categoryBadgeTitle == "工具")
+            #expect(gMain.categoryBadgeTitle == "手选")
+            #expect(gAutoUS.categoryBadgeTitle == "自动")
+            #expect(gGlobal.categoryBadgeTitle == "工具")
+        }
+        L10n.withLanguage(.en) {
+            #expect(gBlock.categoryBadgeTitle == "Util")
+            #expect(gMain.categoryBadgeTitle == "Manual")
+            #expect(gAutoUS.categoryBadgeTitle == "Auto")
+            #expect(gGlobal.categoryBadgeTitle == "Util")
+        }
 
         // 4-tier smart default order:
         // Tier 0: primary selectors (🤖 AI 服务, 🚀 节点选择 — preserving relative order)

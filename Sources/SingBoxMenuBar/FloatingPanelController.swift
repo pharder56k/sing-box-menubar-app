@@ -139,6 +139,13 @@ final class FloatingPanelController: NSObject {
         appState.setPanelVisible(false)
     }
 
+    func refreshLocalization() {
+        guard let panel else { return }
+        hostingView?.needsLayout = true
+        hostingView?.needsDisplay = true
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
     private func currentMaxPanelHeight(for screen: NSScreen?) -> CGFloat {
         let visibleHeight = Double((screen ?? anchorButton?.window?.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)
         return CGFloat(

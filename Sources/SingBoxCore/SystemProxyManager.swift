@@ -9,11 +9,11 @@ public enum SystemProxyError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidLoopbackHost(let host):
-            return "系统代理仅允许指向本机回环地址，已拒绝：\(host)"
+            return L10n.f("proxy_error.invalid_loopback_host", host)
         case .invalidPort(let port):
-            return "无效代理端口：\(port)"
+            return L10n.f("proxy_error.invalid_port", port)
         case .commandFailed(let detail):
-            return "设置 macOS 系统代理失败：\(detail)"
+            return L10n.f("proxy_error.command_failed", detail)
         }
     }
 }
@@ -175,13 +175,13 @@ public enum TakeoverConfigError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .configReadFailed(let detail):
-            return "读取源 config.json 失败：\(detail)"
+            return L10n.f("proxy_error.config_read_failed", detail)
         case .invalidJSON(let detail):
-            return "解析源 config.json 失败：\(detail)"
+            return L10n.f("proxy_error.config_parse_failed", detail)
         case .noLoopbackProxyInbound:
-            return "未在源配置中检测到监听回环地址（127.0.0.1 / localhost / ::1）的 mixed / http / socks 入站端口，无法切换到系统代理模式。请先在 config.json 中配置本地 mixed 入站（例如 127.0.0.1:20122）。"
+            return L10n.t("proxy_error.no_loopback_inbound")
         case .directoryConfigUnsupportedForSystemProxy:
-            return "当前配置为多文件目录模式（config.d），系统代理模式需要单一 config.json 以安全派生去 TUN 配置。"
+            return L10n.t("proxy_error.dir_config_unsupported")
         }
     }
 }
@@ -251,7 +251,7 @@ public enum TakeoverConfigDeriver {
             throw TakeoverConfigError.invalidJSON(error.localizedDescription)
         }
         guard var root = obj as? [String: Any] else {
-            throw TakeoverConfigError.invalidJSON("根节点不是 JSON 对象")
+            throw TakeoverConfigError.invalidJSON(L10n.t("core_error.json_root_must_be_object"))
         }
 
         guard let inbound = detectLoopbackProxyInbound(from: root) else {
@@ -284,7 +284,7 @@ public enum TakeoverConfigDeriver {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "无法将 .runtime 目录属主设为 root:wheel"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.t("proxy_error.runtime_chown_failed")]
                 )
             }
         }
@@ -292,7 +292,7 @@ public enum TakeoverConfigDeriver {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "无法将 .runtime 目录权限设为 0700"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.t("proxy_error.runtime_chmod_failed")]
             )
         }
 
@@ -333,7 +333,7 @@ public enum TakeoverConfigDeriver {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "创建受保护临时文件失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.create_temp_file_failed", String(cString: strerror(errno)))]
             )
         }
 
@@ -358,7 +358,7 @@ public enum TakeoverConfigDeriver {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(writeErr),
-                userInfo: [NSLocalizedDescriptionKey: "写入受保护文件失败：\(String(cString: strerror(writeErr)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.write_file_failed", String(cString: strerror(writeErr)))]
             )
         }
 
@@ -369,7 +369,7 @@ public enum TakeoverConfigDeriver {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(err),
-                    userInfo: [NSLocalizedDescriptionKey: "chown root:wheel 失败：\(String(cString: strerror(err)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chown_root_failed", String(cString: strerror(err)))]
                 )
             }
         }
@@ -380,7 +380,7 @@ public enum TakeoverConfigDeriver {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(err),
-                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(String(cString: strerror(err)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chmod_failed", String(cString: strerror(err)))]
             )
         }
 
@@ -390,7 +390,7 @@ public enum TakeoverConfigDeriver {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(err),
-                userInfo: [NSLocalizedDescriptionKey: "原子替换失败：\(String(cString: strerror(err)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.atomic_rename_failed", String(cString: strerror(err)))]
             )
         }
     }

@@ -9,9 +9,9 @@ public enum UpdateCheckFrequency: String, CaseIterable, Identifiable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .daily: return "每日检查"
-        case .weekly: return "每周检查"
-        case .manual: return "仅手动检查"
+        case .daily: return L10n.t("update_freq.daily")
+        case .weekly: return L10n.t("update_freq.weekly")
+        case .manual: return L10n.t("update_freq.manual")
         }
     }
 
@@ -144,9 +144,9 @@ public enum CoreUpdateError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .httpStatus(let code):
-            return "GitHub Releases 查询失败（HTTP \(code)）"
+            return L10n.f("update_error.github_http", code)
         case .invalidReleasePayload:
-            return "无法解析 GitHub Releases 响应"
+            return L10n.t("update_error.github_invalid_payload")
         }
     }
 }

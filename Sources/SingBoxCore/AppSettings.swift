@@ -1,5 +1,45 @@
 import Foundation
 
+public enum AppLanguage: String, Codable, CaseIterable, Identifiable, Sendable {
+    case system = "system"
+    case zhHans = "zh-Hans"
+    case en = "en"
+
+    public var id: String { rawValue }
+
+    /// Native / self-describing title shown in language selectors so users can always
+    /// recognize their language even after switching away.
+    public var displayName: String {
+        switch self {
+        case .system: return L10n.t("language.system")
+        case .zhHans: return "简体中文"
+        case .en: return "English"
+        }
+    }
+
+    /// Resolves `.system` against `preferredLanguages`:
+    /// any language starting with `"zh"` resolves to `"zh-Hans"`, everything else resolves to `"en"`.
+    public static func resolveSystemCode(
+        preferredLanguages: [String] = Locale.preferredLanguages
+    ) -> String {
+        guard let first = preferredLanguages.first?.lowercased() else {
+            return "en"
+        }
+        return first.hasPrefix("zh") ? "zh-Hans" : "en"
+    }
+
+    public func resolvedCode(preferredLanguages: [String] = Locale.preferredLanguages) -> String {
+        switch self {
+        case .system:
+            return Self.resolveSystemCode(preferredLanguages: preferredLanguages)
+        case .zhHans:
+            return "zh-Hans"
+        case .en:
+            return "en"
+        }
+    }
+}
+
 public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Identifiable {
     case system
     case light
@@ -9,9 +49,9 @@ public enum AppearanceMode: String, Codable, Sendable, CaseIterable, Identifiabl
 
     public var displayName: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L10n.t("appearance.system")
+        case .light: return L10n.t("appearance.light")
+        case .dark: return L10n.t("appearance.dark")
         }
     }
 }
@@ -28,17 +68,17 @@ public enum PanelTheme: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .classic: return "经典仪表"
-        case .liquidKinetic: return "流光玻璃"
-        case .tactileHardware: return "复古硬件"
+        case .classic: return L10n.t("theme.classic.name")
+        case .liquidKinetic: return L10n.t("theme.liquid.name")
+        case .tactileHardware: return L10n.t("theme.hardware.name")
         }
     }
 
     public var shortSubtitle: String {
         switch self {
-        case .classic: return "深海岩蓝 · 原版精修"
-        case .liquidKinetic: return "琉璃分舱 · 变速流光"
-        case .tactileHardware: return "阳极铝 · 反射液晶 / OLED"
+        case .classic: return L10n.t("theme.classic.subtitle")
+        case .liquidKinetic: return L10n.t("theme.liquid.subtitle")
+        case .tactileHardware: return L10n.t("theme.hardware.subtitle")
         }
     }
 }
@@ -71,9 +111,9 @@ public enum SubscriptionRefreshFrequency: String, Codable, CaseIterable, Identif
 
     public var displayName: String {
         switch self {
-        case .every30Minutes: return "每 30 分钟"
-        case .every60Minutes: return "每 60 分钟"
-        case .manual: return "仅手动"
+        case .every30Minutes: return L10n.t("sub_freq.30m")
+        case .every60Minutes: return L10n.t("sub_freq.60m")
+        case .manual: return L10n.t("sub_freq.manual")
         }
     }
 
@@ -97,6 +137,7 @@ public final class AppSettings: @unchecked Sendable {
     private enum Keys {
         static let apiBaseURL = "apiBaseURL"
         static let showMenuBarSpeed = "showMenuBarSpeed"
+        static let appLanguage = "appLanguage"
         static let appearanceMode = "appearanceMode"
         static let panelTheme = "panelTheme"
         static let showUpdateBadge = "showUpdateBadge"
@@ -155,6 +196,19 @@ public final class AppSettings: @unchecked Sendable {
     public var showMenuBarSpeed: Bool {
         get { defaults.object(forKey: Keys.showMenuBarSpeed) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.showMenuBarSpeed) }
+    }
+
+    public var appLanguage: AppLanguage {
+        get {
+            guard let raw = defaults.string(forKey: Keys.appLanguage),
+                  let parsed = AppLanguage(rawValue: raw) else {
+                return .system
+            }
+            return parsed
+        }
+        set {
+            defaults.set(newValue.rawValue, forKey: Keys.appLanguage)
+        }
     }
 
     public var appearanceMode: AppearanceMode {
@@ -275,7 +329,7 @@ public final class AppSettings: @unchecked Sendable {
                 return [
                     SubscriptionSourceConfig(
                         id: "legacy-default",
-                        name: "订阅流量",
+                        name: L10n.t("sub.legacy_default_name"),
                         urlString: legacy,
                         enabled: true
                     )
@@ -486,6 +540,7 @@ public final class AppSettings: @unchecked Sendable {
         SyncAppProfileSnapshot(
             panelTheme: panelTheme,
             appearanceMode: appearanceMode,
+            appLanguage: appLanguage,
             showMenuBarSpeed: showMenuBarSpeed,
             showUpdateBadge: showUpdateBadge,
             showQuotaBars: showQuotaBars,
@@ -502,6 +557,7 @@ public final class AppSettings: @unchecked Sendable {
     public func applySyncAppProfile(_ snapshot: SyncAppProfileSnapshot) {
         panelTheme = snapshot.panelTheme
         appearanceMode = snapshot.appearanceMode
+        appLanguage = snapshot.appLanguage
         showMenuBarSpeed = snapshot.showMenuBarSpeed
         showUpdateBadge = snapshot.showUpdateBadge
         showQuotaBars = snapshot.showQuotaBars

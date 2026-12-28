@@ -10,6 +10,7 @@ let testSwiftSettings: [SwiftSetting] = FileManager.default.fileExists(atPath: c
 
 let package = Package(
     name: "SingBoxMenuBar",
+    defaultLocalization: "zh-Hans",
     platforms: [
         .macOS(.v14)
     ],
@@ -30,7 +31,10 @@ let package = Package(
     targets: [
         .target(
             name: "SingBoxCore",
-            path: "Sources/SingBoxCore"
+            path: "Sources/SingBoxCore",
+            resources: [
+                .process("Resources")
+            ]
         ),
         .executableTarget(
             name: "SingBoxMenuBar",

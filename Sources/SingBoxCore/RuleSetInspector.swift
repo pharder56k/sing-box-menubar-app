@@ -86,9 +86,9 @@ public enum RuleSetInspectorError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .fileNotFound(let path):
-            return "未找到配置文件：\(path)"
+            return L10n.f("core_error.config_file_not_found", path)
         case .invalidJSON(let detail):
-            return "配置 JSON 解析失败：\(detail)"
+            return L10n.f("core_error.config_invalid_json", detail)
         }
     }
 }
@@ -143,7 +143,7 @@ public enum RuleSetInspector {
             throw RuleSetInspectorError.invalidJSON(error.localizedDescription)
         }
         guard let root = rawObject as? [String: Any] else {
-            throw RuleSetInspectorError.invalidJSON("根对象必须是 JSON 字典")
+            throw RuleSetInspectorError.invalidJSON(L10n.t("core_error.json_root_must_be_object"))
         }
 
         var entries: [RuleSetEntry] = []

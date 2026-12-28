@@ -390,7 +390,7 @@ struct ThemedPowerControl: View {
         .disabled(isBusy)
         .onHover { hoverState.isHovered = $0 }
         .opacity(isBusy ? 0.72 : 1.0)
-        .accessibilityLabel(isRunning ? "停止核心" : "启动核心")
+        .accessibilityLabel(isRunning ? L10n.t("panel.power.stop") : L10n.t("panel.power.start"))
     }
 
     // Classic: Compact native-feel pill toggle switch

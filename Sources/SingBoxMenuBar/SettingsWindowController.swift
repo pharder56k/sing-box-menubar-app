@@ -13,10 +13,10 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .general: return "外观与面板"
-        case .connection: return "连接与安全"
-        case .core: return "核心与同步"
-        case .subscription: return "订阅与流量"
+        case .general: return L10n.t("settings.tab.general")
+        case .connection: return L10n.t("settings.tab.connection")
+        case .core: return L10n.t("settings.tab.core")
+        case .subscription: return L10n.t("settings.tab.subscription")
         }
     }
 
@@ -126,7 +126,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         let win = ensureWindow()
         applyAppearance(appState.appearanceMode)
         applyTheme(appState.panelTheme)
-        win.title = "SingBoxMenuBar 偏好设置"
+        win.title = L10n.t("settings.window.title")
 
         appState.refreshLoginItemStatus()
         appState.inspectRuleSets()
@@ -174,6 +174,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
         window.invalidateShadow()
     }
 
+    func refreshLocalization() {
+        guard let window else { return }
+        window.title = L10n.t("settings.window.title")
+        window.contentView?.needsLayout = true
+        window.contentView?.needsDisplay = true
+    }
+
     private func updateTitlebarBackground() {
         guard let window else { return }
         window.backgroundColor = PanelThemeTokens.settingsWindowBackgroundColor(
@@ -208,7 +215,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "SingBoxMenuBar 偏好设置"
+        win.title = L10n.t("settings.window.title")
         win.titleVisibility = .hidden
         win.titlebarAppearsTransparent = true
         win.titlebarSeparatorStyle = .none

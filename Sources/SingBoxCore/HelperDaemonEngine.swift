@@ -50,7 +50,7 @@ public enum ProcessDetectionError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .psFailed(let detail):
-            return "无法执行进程冲突检测（/bin/ps 失败：\(detail)），为防止双 TUN 冲突已拒绝操作"
+            return L10n.f("helper_daemon.ps_failed", detail)
         }
     }
 }
@@ -117,9 +117,9 @@ public enum CacheDBPathError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsafePath(let detail):
-            return "cache.db 路径未通过安全边界校验（必须位于 coreDir 内）：\(detail)"
+            return L10n.f("helper_daemon.cache_unsafe_path", detail)
         case .notRegularFile(let detail):
-            return "cache.db 目标不是普通文件（拒绝符号链接或目录）：\(detail)"
+            return L10n.f("helper_daemon.cache_not_regular", detail)
         }
     }
 }
@@ -135,17 +135,17 @@ public enum StagedAppPathError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsafePath(let detail):
-            return "暂存应用路径未通过安全边界校验（必须位于用户主目录下 Updates/Staged/ 内）：\(detail)"
+            return L10n.f("helper_daemon.staged_app_unsafe_path", detail)
         case .notDirectory(let detail):
-            return "暂存应用路径不是目录或不存在：\(detail)"
+            return L10n.f("helper_daemon.staged_app_not_dir", detail)
         case .bundleInfoMissing(let detail):
-            return "暂存应用 Info.plist 缺失或无效（\(detail)）"
+            return L10n.f("helper_daemon.staged_app_info_missing", detail)
         case .bundleIdentifierMismatch(let actual):
-            return "暂存应用 Bundle ID 不符（期望 \(AppUpdateService.bundleIdentifier)，实际 \(actual)），已拒绝"
+            return L10n.f("helper_daemon.staged_app_id_mismatch", AppUpdateService.bundleIdentifier, actual)
         case .bundleVersionMismatch(let expected, let actual):
-            return "暂存应用版本不符（期望 \(expected)，实际 \(actual)），已拒绝"
+            return L10n.f("helper_daemon.staged_app_version_mismatch", expected, actual)
         case .versionNotNewer(let current, let target):
-            return "新版本未严格高于当前已安装版本（当前 \(current)，目标 \(target)），已拒绝"
+            return L10n.f("helper_daemon.staged_app_not_newer", current, target)
         }
     }
 }
@@ -159,13 +159,13 @@ public enum StagedConfigPathError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsafePath(let detail):
-            return "暂存配置路径未通过安全边界校验（必须为 SyncStaging 目录下直接的 .json 文件）：\(detail)"
+            return L10n.f("helper_daemon.staged_config_unsafe_path", detail)
         case .symlinkRejected(let detail):
-            return "暂存配置路径或父目录包含符号链接，已拒绝：\(detail)"
+            return L10n.f("helper_daemon.staged_config_symlink", detail)
         case .notRegularFile(let detail):
-            return "暂存配置目标不是普通文件：\(detail)"
+            return L10n.f("helper_daemon.staged_config_not_regular", detail)
         case .invalidSize(let bytes):
-            return "暂存配置文件大小超出允许范围（1B–10MB，实际 \(bytes)B）"
+            return L10n.f("helper_daemon.staged_config_invalid_size", bytes)
         }
     }
 }
@@ -214,12 +214,12 @@ public actor HelperDaemonEngine {
         // TUN start will re-adopt from the then-current values.
         if self.takeoverMode == .systemProxy, self.tunDNSManager.hasBackup() {
             let restored = self.tunDNSManager.restore()
-            fputs("[SingBoxHelper] TUN DNS 启动恢复：已按残留备份还原 \(restored.count) 个网卡\n", stderr)
+            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.count) interface(s) from leftover backup\n", stderr)
         } else if self.tunDNSManager.hasBackup() {
             // TUN mode but no core running at engine birth: same reasoning —
             // restore leaked DNS before anything else. Best-effort, logged.
             let restored = self.tunDNSManager.restore()
-            fputs("[SingBoxHelper] TUN DNS 启动恢复：已按残留备份还原 \(restored.count) 个网卡（核心未运行）\n", stderr)
+            fputs("[SingBoxHelper] TUN DNS startup recovery: restored \(restored.count) interface(s) from leftover backup (core stopped)\n", stderr)
         }
     }
 
@@ -236,7 +236,7 @@ public actor HelperDaemonEngine {
             }
             return adopted.isEmpty ? nil : "tun_dns_adopted:\(adopted.joined(separator: ","))"
         } catch {
-            fputs("[SingBoxHelper] TUN DNS 托管失败（继续启动核心）：\(error.localizedDescription)\n", stderr)
+            fputs("[SingBoxHelper] TUN DNS adoption failed (continuing core start): \(error.localizedDescription)\n", stderr)
             return nil
         }
     }
@@ -263,7 +263,7 @@ public actor HelperDaemonEngine {
             guard !isMutatingOperationInProgress else {
                 return .failure(
                     code: .internalError,
-                    message: "另一项守护操作正在进行中，请稍候重试",
+                    message: L10n.t("helper_daemon.busy"),
                     status: currentStatus()
                 )
             }
@@ -373,7 +373,7 @@ public actor HelperDaemonEngine {
             let pidList = externalPIDs.map(String.init).joined(separator: ", ")
             return .failure(
                 code: .externalConflict,
-                message: "检测到外部 sing-box 进程正在运行（PID: \(pidList)），请先退出 GUI.for.SingBox 或停止旧核心后再操作。",
+                message: L10n.f("helper_daemon.external_conflict", pidList),
                 status: currentStatus()
             )
         }
@@ -387,7 +387,7 @@ public actor HelperDaemonEngine {
             if takeoverMode == .tun && !tunDNSAdopted {
                 _ = adoptTunDNSIfNeeded()
             }
-            return .success(message: "sing-box 核心已在运行（PID \(existingPID)）", status: currentStatus())
+            return .success(message: L10n.f("helper_daemon.already_running", Int(existingPID)), status: currentStatus())
         }
 
         if let conflictResp = checkExternalConflicts(excludingManagedPID: nil) {
@@ -397,7 +397,7 @@ public actor HelperDaemonEngine {
         guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
             return .failure(
                 code: .binaryNotFound,
-                message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
                 status: currentStatus()
             )
         }
@@ -419,7 +419,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "准备运行配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.prepare_config_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
@@ -427,7 +427,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
             return .failure(
                 code: .configCheckFailed,
-                message: "配置校验失败（sing-box check）：\(checkFailure)",
+                message: L10n.f("helper_daemon.config_check_failed", checkFailure),
                 status: currentStatus()
             )
         }
@@ -451,7 +451,7 @@ public actor HelperDaemonEngine {
                     await terminateManagedChild()
                     return .failure(
                         code: .systemProxyFailed,
-                        message: "已启动核心但开启 macOS 系统代理失败，已自动清理代理并停止核心：\(error.localizedDescription)",
+                        message: L10n.f("helper_daemon.start_proxy_failed_cleaned", error.localizedDescription),
                         status: currentStatus()
                     )
                 }
@@ -461,15 +461,15 @@ public actor HelperDaemonEngine {
             }
             intentionallyStopped = false
             let msg = takeoverMode == .systemProxy
-                ? "sing-box 核心已启动（系统代理模式）"
-                : "sing-box 核心已启动（TUN 模式）"
+                ? L10n.t("helper_daemon.started_system_proxy")
+                : L10n.t("helper_daemon.started_tun")
             return .success(message: msg, status: currentStatus())
         } catch {
             try? systemProxyManager.disableAll()
             _ = restoreTunDNSIfAdopted()
             return .failure(
                 code: .startupFailed,
-                message: "启动 sing-box 核心失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.start_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
@@ -482,14 +482,14 @@ public actor HelperDaemonEngine {
         // Anti-blackhole guarantee: unconditionally disable macOS system proxies whenever core stops.
         try? systemProxyManager.disableAll()
         _ = restoreTunDNSIfAdopted()
-        return .success(message: "sing-box 核心已停止", status: currentStatus())
+        return .success(message: L10n.t("helper_daemon.stopped"), status: currentStatus())
     }
 
     public func restartCore() async -> HelperResponse {
         guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
             return .failure(
                 code: .binaryNotFound,
-                message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
                 status: currentStatus()
             )
         }
@@ -511,7 +511,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "准备重启配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.prepare_restart_config_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
@@ -520,7 +520,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
             return .failure(
                 code: .configCheckFailed,
-                message: "重启前配置校验失败，已保持当前进程运行：\(checkFailure)",
+                message: L10n.f("helper_daemon.restart_check_failed", checkFailure),
                 status: currentStatus()
             )
         }
@@ -557,7 +557,7 @@ public actor HelperDaemonEngine {
                     await terminateManagedChild()
                     return .failure(
                         code: .systemProxyFailed,
-                        message: "重启后设置系统代理失败，已自动清除系统代理：\(error.localizedDescription)",
+                        message: L10n.f("helper_daemon.restart_proxy_failed_cleaned", error.localizedDescription),
                         status: currentStatus()
                     )
                 }
@@ -566,13 +566,13 @@ public actor HelperDaemonEngine {
                 _ = adoptTunDNSIfNeeded()
             }
             intentionallyStopped = false
-            return .success(message: "sing-box 核心已重启", status: currentStatus())
+            return .success(message: L10n.t("helper_daemon.restarted"), status: currentStatus())
         } catch {
             try? systemProxyManager.disableAll()
             _ = restoreTunDNSIfAdopted()
             return .failure(
                 code: .startupFailed,
-                message: "重启后启动失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.restart_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
@@ -590,7 +590,7 @@ public actor HelperDaemonEngine {
         guard FileManager.default.isExecutableFile(atPath: config.binaryPath.path) else {
             return .failure(
                 code: .binaryNotFound,
-                message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
                 status: currentStatus()
             )
         }
@@ -604,7 +604,7 @@ public actor HelperDaemonEngine {
             if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: sourceArg) {
                 return .failure(
                     code: .configCheckFailed,
-                    message: "切换至 TUN 前源配置校验失败：\(checkFailure)",
+                    message: L10n.f("helper_daemon.tun_source_check_failed", checkFailure),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -631,14 +631,14 @@ public actor HelperDaemonEngine {
                     if let step = restoreTunDNSIfAdopted() { steps.append(step) }
                     return .failure(
                         code: .startupFailed,
-                        message: "切换至 TUN 模式启动失败：\(error.localizedDescription)",
+                        message: L10n.f("helper_daemon.tun_switch_start_failed", error.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
                 }
             }
             return .success(
-                message: wasRunning ? "已切换至 TUN 接管模式并重启核心" : "已切换至 TUN 接管模式（下次启动生效）",
+                message: wasRunning ? L10n.t("helper_daemon.switched_tun_restarted") : L10n.t("helper_daemon.switched_tun_next_start"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -660,7 +660,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "派生系统代理运行配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.derive_proxy_config_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -670,7 +670,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
             return .failure(
                 code: .configCheckFailed,
-                message: "派生去 TUN 配置校验失败，已保持原模式运行：\(checkFailure)",
+                message: L10n.f("helper_daemon.derived_config_check_failed", checkFailure),
                 status: currentStatus(),
                 steps: steps
             )
@@ -694,7 +694,7 @@ public actor HelperDaemonEngine {
             try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: config.coreDir)
             steps.append("persisted_system_proxy_mode_stopped")
             return .success(
-                message: "已设为系统代理模式（127.0.0.1:\(inbound.port)，启动核心后自动开启系统代理）",
+                message: L10n.f("helper_daemon.set_system_proxy_stopped", inbound.port),
                 status: currentStatus(),
                 steps: steps
             )
@@ -730,7 +730,7 @@ public actor HelperDaemonEngine {
                     steps.append("rolled_back_to_tun")
                     return .failure(
                         code: .startupFailedRolledBack,
-                        message: "系统代理模式启动健康检查失败（\(startError.localizedDescription)），已清除系统代理并自动回滚至 TUN 模式。",
+                        message: L10n.f("helper_daemon.system_proxy_health_failed_rolled_back", startError.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -738,7 +738,7 @@ public actor HelperDaemonEngine {
             }
             return .failure(
                 code: .startupFailed,
-                message: "系统代理模式启动失败，已清除系统代理：\(startError.localizedDescription)",
+                message: L10n.f("helper_daemon.system_proxy_start_failed", startError.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -768,7 +768,7 @@ public actor HelperDaemonEngine {
             }
             return .failure(
                 code: .systemProxyFailed,
-                message: "开启 macOS 系统代理失败，已清除系统代理并回滚：\(proxyError.localizedDescription)",
+                message: L10n.f("helper_daemon.system_proxy_enable_rolled_back", proxyError.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -778,7 +778,7 @@ public actor HelperDaemonEngine {
         intentionallyStopped = false
         try? TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: config.coreDir)
         return .success(
-            message: "已切换至系统代理模式（\(inbound.host):\(inbound.port)）",
+            message: L10n.f("helper_daemon.switched_system_proxy", inbound.host, inbound.port),
             status: currentStatus(),
             steps: steps
         )
@@ -800,7 +800,7 @@ public actor HelperDaemonEngine {
                     throw NSError(
                         domain: "SingBoxHelper",
                         code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "无法将临时更新目录属主设为 root:wheel"]
+                        userInfo: [NSLocalizedDescriptionKey: L10n.t("helper_daemon.staging_chown_failed")]
                     )
                 }
             }
@@ -808,13 +808,13 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "无法将临时更新目录权限设为 0700"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.t("helper_daemon.staging_chmod_failed")]
                 )
             }
         } catch {
             return .failure(
                 code: .internalError,
-                message: "无法创建受保护的临时更新目录：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.staging_create_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -844,7 +844,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .downloadFailed,
-                message: "下载核心失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.download_core_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -855,7 +855,7 @@ public actor HelperDaemonEngine {
               let stagedVersion = readBinaryVersion(at: staged.stagedBinaryURL) else {
             return .failure(
                 code: .downloadFailed,
-                message: "下载的新核心无法执行或无法解析版本号，已中止更新",
+                message: L10n.t("helper_daemon.new_core_not_executable"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -866,7 +866,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: staged.stagedBinaryURL) {
             return .failure(
                 code: .configCheckFailed,
-                message: "新核心配置校验失败，已中止更新且未影响当前运行进程：\(checkFailure)",
+                message: L10n.f("helper_daemon.new_core_check_failed", checkFailure),
                 status: currentStatus(),
                 steps: steps
             )
@@ -884,7 +884,7 @@ public actor HelperDaemonEngine {
             } catch {
                 return .failure(
                     code: .internalError,
-                    message: "备份旧核心失败，已中止更新：\(error.localizedDescription)",
+                    message: L10n.f("helper_daemon.backup_old_core_failed", error.localizedDescription),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -914,7 +914,7 @@ public actor HelperDaemonEngine {
             }
             return .failure(
                 code: .internalError,
-                message: "原子替换核心二进制失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.atomic_swap_core_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -928,7 +928,7 @@ public actor HelperDaemonEngine {
             intentionallyStopped = false
             steps.append("step4c_health_verified:\(stagedVersion)")
             return .success(
-                message: "核心已安全更新至 v\(stagedVersion) 并通过健康校验",
+                message: L10n.f("helper_daemon.core_updated_verified", stagedVersion),
                 status: currentStatus(),
                 steps: steps
             )
@@ -949,7 +949,7 @@ public actor HelperDaemonEngine {
                     }
                     return .failure(
                         code: .startupFailedRolledBack,
-                        message: "新核心 v\(stagedVersion) 启动健康检查失败（\(startError.localizedDescription)），已自动回滚至备份版本。",
+                        message: L10n.f("helper_daemon.new_core_health_failed_rolled_back", stagedVersion, startError.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -957,7 +957,7 @@ public actor HelperDaemonEngine {
                     try? systemProxyManager.disableAll()
                     return .failure(
                         code: .internalError,
-                        message: "新核心启动失败且自动回滚异常：\(rollbackError.localizedDescription)",
+                        message: L10n.f("helper_daemon.new_core_failed_rollback_failed", rollbackError.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -967,7 +967,7 @@ public actor HelperDaemonEngine {
             try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
-                message: "新核心启动失败且无旧版备份可回滚：\(startError.localizedDescription)",
+                message: L10n.f("helper_daemon.new_core_failed_no_backup", startError.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -981,7 +981,7 @@ public actor HelperDaemonEngine {
         guard let backup = latestBackup() else {
             return .failure(
                 code: .noBackupAvailable,
-                message: "backups 目录中没有可用的历史核心备份",
+                message: L10n.t("helper_daemon.no_backup_available"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -995,7 +995,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: backup.url) {
             return .failure(
                 code: .configCheckFailed,
-                message: "备份版本（\(backup.version)）配置校验失败，已取消回滚：\(checkFailure)",
+                message: L10n.f("helper_daemon.backup_check_failed", backup.version, checkFailure),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1020,7 +1020,7 @@ public actor HelperDaemonEngine {
             intentionallyStopped = false
             steps.append("rollback_restarted:\(backup.version)")
             return .success(
-                message: "已回滚至备份核心 v\(backup.version) 并重启运行",
+                message: L10n.f("helper_daemon.rollback_succeeded", backup.version),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1028,7 +1028,7 @@ public actor HelperDaemonEngine {
             try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
-                message: "回滚核心后启动失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.rollback_start_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1044,7 +1044,7 @@ public actor HelperDaemonEngine {
         guard fm.isExecutableFile(atPath: config.binaryPath.path) else {
             return .failure(
                 code: .binaryNotFound,
-                message: "未找到可执行 sing-box 核心：\(config.binaryPath.path)",
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1057,7 +1057,7 @@ public actor HelperDaemonEngine {
         if let checkFailure = runConfigCheck(binaryURL: config.binaryPath) {
             return .failure(
                 code: .configCheckFailed,
-                message: "刷新规则集前配置校验失败，已保持当前进程运行：\(checkFailure)",
+                message: L10n.f("helper_daemon.ruleset_check_failed", checkFailure),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1111,7 +1111,7 @@ public actor HelperDaemonEngine {
             } catch {
                 return .failure(
                     code: .internalError,
-                    message: "备份 cache.db 失败，已中止清理：\(error.localizedDescription)",
+                    message: L10n.f("helper_daemon.cache_backup_failed", error.localizedDescription),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -1127,7 +1127,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "清理 cache.db 失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.cache_clear_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1138,7 +1138,7 @@ public actor HelperDaemonEngine {
             intentionallyStopped = false
             steps.append("core_restarted_ruleset_refresh_triggered")
             return .success(
-                message: "已停核备份并清理 cache.db，核心已重启以拉取最新远程规则集",
+                message: L10n.t("helper_daemon.ruleset_refreshed"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1159,7 +1159,7 @@ public actor HelperDaemonEngine {
                     steps.append("core_restarted_with_restored_cache_db")
                     return .failure(
                         code: .startupFailedRolledBack,
-                        message: "清理缓存后重启失败（\(startError.localizedDescription)），已原子恢复备份的 cache.db 并重启核心。",
+                        message: L10n.f("helper_daemon.cache_clear_restart_failed_rolled_back", startError.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -1167,7 +1167,7 @@ public actor HelperDaemonEngine {
                     try? systemProxyManager.disableAll()
                     return .failure(
                         code: .internalError,
-                        message: "清理缓存后重启失败（\(startError.localizedDescription)），且恢复 cache.db 或重启失败：\(rollbackError.localizedDescription)",
+                        message: L10n.f("helper_daemon.cache_clear_restart_and_restore_failed", startError.localizedDescription, rollbackError.localizedDescription),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -1176,7 +1176,7 @@ public actor HelperDaemonEngine {
             try? systemProxyManager.disableAll()
             return .failure(
                 code: .startupFailed,
-                message: "清理缓存后重启失败：\(startError.localizedDescription)",
+                message: L10n.f("helper_daemon.cache_clear_restart_failed", startError.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1212,21 +1212,21 @@ public actor HelperDaemonEngine {
     ) throws -> URL {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw StagedConfigPathError.unsafePath("空路径")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_empty"))
         }
         guard !trimmed.contains("\0") else {
-            throw StagedConfigPathError.unsafePath("包含非法空字符")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_null_byte"))
         }
         guard trimmed.hasPrefix("/") else {
-            throw StagedConfigPathError.unsafePath("必须为绝对路径")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_must_be_absolute"))
         }
         guard !trimmed.hasSuffix("/") else {
-            throw StagedConfigPathError.unsafePath("目标不能是目录")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_not_dir"))
         }
 
         let rawComponents = trimmed.split(separator: "/", omittingEmptySubsequences: false)
         if rawComponents.contains("..") || rawComponents.contains(".") {
-            throw StagedConfigPathError.unsafePath("禁止包含路径穿越组件")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_traversal_forbidden"))
         }
 
         // Verify no symlinks in allowedSyncStagingDir chain.
@@ -1239,7 +1239,7 @@ public actor HelperDaemonEngine {
               !fileName.contains("/"),
               fileName != ".",
               fileName != ".." else {
-            throw StagedConfigPathError.unsafePath("文件名必须以 .json 结尾")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_must_end_json"))
         }
 
         let candidateParent = candidateURL.deletingLastPathComponent()
@@ -1248,7 +1248,7 @@ public actor HelperDaemonEngine {
         let canonicalAllowedDir = canonicalizePathResolvingExistingPrefix(allowedSyncStagingDir)
         let canonicalParent = canonicalizePathResolvingExistingPrefix(candidateParent)
         guard canonicalParent.path == canonicalAllowedDir.path else {
-            throw StagedConfigPathError.unsafePath("路径必须直接位于 SyncStaging 目录内")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.path_must_be_in_sync_staging"))
         }
 
         let canonicalTarget = canonicalAllowedDir.appendingPathComponent(fileName, isDirectory: false)
@@ -1273,7 +1273,7 @@ public actor HelperDaemonEngine {
             let err = errno
             if err == ENOENT {
                 if mustExist {
-                    throw StagedConfigPathError.notRegularFile("文件不存在")
+                    throw StagedConfigPathError.notRegularFile(L10n.t("helper_daemon.file_not_found"))
                 }
             } else {
                 throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
@@ -1355,14 +1355,14 @@ public actor HelperDaemonEngine {
         guard fm.fileExists(atPath: config.configPath.path, isDirectory: &isConfigDir) else {
             return .failure(
                 code: .configCheckFailed,
-                message: "未找到现行 sing-box 配置文件：\(config.configPath.path)",
+                message: L10n.f("helper_daemon.current_config_not_found", config.configPath.path),
                 status: currentStatus()
             )
         }
         guard !isConfigDir.boolValue else {
             return .failure(
                 code: .stagedConfigRejected,
-                message: "当前使用目录模式配置（config.d），暂不支持单文件同步导出",
+                message: L10n.t("helper_daemon.dir_config_export_unsupported"),
                 status: currentStatus()
             )
         }
@@ -1373,7 +1373,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "读取现行 sing-box 配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.read_current_config_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
@@ -1390,12 +1390,12 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "安全导出配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.export_config_failed", error.localizedDescription),
                 status: currentStatus()
             )
         }
 
-        return .success(message: "当前配置已安全导出", status: currentStatus())
+        return .success(message: L10n.t("helper_daemon.config_exported"), status: currentStatus())
     }
 
     public func handleApplyConfig(stagedPath: String?, preserveLocalAPI: Bool = true) async -> HelperResponse {
@@ -1429,7 +1429,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .stagedConfigRejected,
-                message: "暂存配置文件不是有效的 JSON 格式",
+                message: L10n.t("helper_daemon.staged_config_invalid_json"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1437,7 +1437,7 @@ public actor HelperDaemonEngine {
         guard var candidateRoot = parsedObject as? [String: Any] else {
             return .failure(
                 code: .stagedConfigRejected,
-                message: "暂存配置文件根节点必须是 JSON 对象",
+                message: L10n.t("helper_daemon.staged_config_not_object"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1449,7 +1449,7 @@ public actor HelperDaemonEngine {
         if existingConfigExists && isConfigDir.boolValue {
             return .failure(
                 code: .stagedConfigRejected,
-                message: "当前使用目录模式配置（config.d），暂不支持单文件同步覆盖",
+                message: L10n.t("helper_daemon.dir_config_apply_unsupported"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1478,7 +1478,7 @@ public actor HelperDaemonEngine {
                   Self.isLoopbackExternalController(controllerString) else {
                 return .failure(
                     code: .stagedConfigRejected,
-                    message: "已拒绝非回环地址的 experimental.clash_api.external_controller（仅允许 127.0.0.1 / localhost / ::1）",
+                    message: L10n.t("helper_daemon.non_loopback_controller_rejected"),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -1495,7 +1495,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .stagedConfigRejected,
-                message: "序列化候选配置 JSON 失败",
+                message: L10n.t("helper_daemon.serialize_candidate_failed"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1511,7 +1511,7 @@ public actor HelperDaemonEngine {
                     throw NSError(
                         domain: "SingBoxHelper",
                         code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "无法将临时暂存目录属主设为 root:wheel"]
+                        userInfo: [NSLocalizedDescriptionKey: L10n.t("helper_daemon.staging_chown_failed")]
                     )
                 }
             }
@@ -1519,14 +1519,14 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "无法将临时暂存目录权限设为 0700"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.t("helper_daemon.staging_chmod_failed")]
                 )
             }
             try Self.writePrivateFileNoFollow(data: serializedCandidate, to: candidateURL, mode: 0o600)
         } catch {
             return .failure(
                 code: .internalError,
-                message: "写入校验候选配置失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.write_candidate_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1538,7 +1538,7 @@ public actor HelperDaemonEngine {
             if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: ("-c", candidateURL.path)) {
                 return .failure(
                     code: .configCheckFailed,
-                    message: "同步配置校验失败（sing-box check），现行配置未改动：\(Self.sanitizeDiagnosticOutput(checkFailure))",
+                    message: L10n.f("helper_daemon.sync_config_check_failed", Self.sanitizeDiagnosticOutput(checkFailure)),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -1556,7 +1556,7 @@ public actor HelperDaemonEngine {
             } catch {
                 return .failure(
                     code: .internalError,
-                    message: "备份现行 config.json 失败，已中止应用：\(error.localizedDescription)",
+                    message: L10n.f("helper_daemon.backup_current_config_failed", error.localizedDescription),
                     status: currentStatus(),
                     steps: steps
                 )
@@ -1573,7 +1573,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .internalError,
-                message: "原子替换 config.json 失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.atomic_swap_config_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1581,7 +1581,7 @@ public actor HelperDaemonEngine {
 
         guard wasRunning else {
             return .success(
-                message: "同步配置已校验并写入（核心未运行，下次启动生效）",
+                message: L10n.t("helper_daemon.sync_config_applied_stopped"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1591,7 +1591,7 @@ public actor HelperDaemonEngine {
         let externalPIDs = try? processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)
         guard let externalPIDs, externalPIDs.isEmpty else {
             return .success(
-                message: "同步配置已校验并写入，检测到外部 sing-box 进程冲突，已跳过核心重启",
+                message: L10n.t("helper_daemon.sync_config_applied_conflict_skipped"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1616,14 +1616,14 @@ public actor HelperDaemonEngine {
                 steps.append("sync_config_rolled_back:\(backupURL.lastPathComponent)")
                 return .failure(
                     code: .startupFailedRolledBack,
-                    message: "派生运行配置校验失败（\(Self.sanitizeDiagnosticOutput(prepError.localizedDescription))），已自动回滚至原配置并保持当前核心运行。",
+                    message: L10n.f("helper_daemon.sync_derived_check_failed_rolled_back", Self.sanitizeDiagnosticOutput(prepError.localizedDescription)),
                     status: currentStatus(),
                     steps: steps
                 )
             }
             return .failure(
                 code: .startupFailed,
-                message: "派生运行配置校验失败：\(Self.sanitizeDiagnosticOutput(prepError.localizedDescription))",
+                message: L10n.f("helper_daemon.sync_derived_check_failed", Self.sanitizeDiagnosticOutput(prepError.localizedDescription)),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1652,7 +1652,7 @@ public actor HelperDaemonEngine {
             intentionallyStopped = false
             steps.append("sync_core_restarted_healthy")
             return .success(
-                message: "同步配置已校验并生效，sing-box 核心已平滑重启",
+                message: L10n.t("helper_daemon.sync_config_applied_restarted"),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1687,7 +1687,7 @@ public actor HelperDaemonEngine {
                     steps.append("rollback_old_core_restarted")
                     return .failure(
                         code: .startupFailedRolledBack,
-                        message: "应用同步配置后核心启动健康检查失败（\(Self.sanitizeDiagnosticOutput(startError.localizedDescription))），已自动回滚至备份配置并恢复运行。",
+                        message: L10n.f("helper_daemon.sync_start_failed_rolled_back", Self.sanitizeDiagnosticOutput(startError.localizedDescription)),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -1696,7 +1696,7 @@ public actor HelperDaemonEngine {
                     _ = restoreTunDNSIfAdopted()
                     return .failure(
                         code: .startupFailedRolledBack,
-                        message: "应用同步配置后核心启动失败，已回滚配置文件但恢复核心异常：\(Self.sanitizeDiagnosticOutput(rollbackError.localizedDescription))",
+                        message: L10n.f("helper_daemon.sync_start_failed_restore_error", Self.sanitizeDiagnosticOutput(rollbackError.localizedDescription)),
                         status: currentStatus(),
                         steps: steps
                     )
@@ -1707,7 +1707,7 @@ public actor HelperDaemonEngine {
             _ = restoreTunDNSIfAdopted()
             return .failure(
                 code: .startupFailed,
-                message: "应用同步配置后核心启动失败且无旧配置备份可回滚：\(Self.sanitizeDiagnosticOutput(startError.localizedDescription))",
+                message: L10n.f("helper_daemon.sync_start_failed_no_backup", Self.sanitizeDiagnosticOutput(startError.localizedDescription)),
                 status: currentStatus(),
                 steps: steps
             )
@@ -1731,7 +1731,7 @@ public actor HelperDaemonEngine {
     private static func verifyNoSymlinksInDirectoryChain(_ rawPath: String, allowMissingTail: Bool) throws {
         let parts = rawPath.split(separator: "/").map(String.init)
         guard !parts.isEmpty else {
-            throw StagedConfigPathError.unsafePath("无效目录路径")
+            throw StagedConfigPathError.unsafePath(L10n.t("helper_daemon.invalid_dir_path"))
         }
         var current = ""
         for part in parts {
@@ -1747,7 +1747,7 @@ public actor HelperDaemonEngine {
                     throw StagedConfigPathError.symlinkRejected(part)
                 }
                 if fileType != S_IFDIR {
-                    throw StagedConfigPathError.unsafePath("路径中间节点不是目录：\(part)")
+                    throw StagedConfigPathError.unsafePath(L10n.f("helper_daemon.path_component_not_dir", part))
                 }
             } else {
                 let err = errno
@@ -1755,7 +1755,7 @@ public actor HelperDaemonEngine {
                     if allowMissingTail {
                         return
                     }
-                    throw StagedConfigPathError.unsafePath("目录不存在：\(part)")
+                    throw StagedConfigPathError.unsafePath(L10n.f("helper_daemon.dir_not_found", part))
                 }
                 throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
             }
@@ -1793,7 +1793,7 @@ public actor HelperDaemonEngine {
                     throw NSError(
                         domain: "SingBoxHelper",
                         code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "chown SyncStaging 目录失败：\(String(cString: strerror(errno)))"]
+                        userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.chown_sync_staging_failed", String(cString: strerror(errno)))]
                     )
                 }
             }
@@ -1809,7 +1809,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "chown SyncStaging 目录失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.chown_sync_staging_failed", String(cString: strerror(errno)))]
                 )
             }
         }
@@ -1817,7 +1817,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "chmod SyncStaging 0700 失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.chmod_sync_staging_failed", String(cString: strerror(errno)))]
             )
         }
     }
@@ -1830,7 +1830,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "创建导出临时文件失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.create_export_temp_failed", String(cString: strerror(errno)))]
             )
         }
         var closed = false
@@ -1844,7 +1844,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "设置导出文件权限 0600 失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.chmod_export_failed", String(cString: strerror(errno)))]
                 )
             }
             if geteuid() == 0 {
@@ -1853,7 +1853,7 @@ public actor HelperDaemonEngine {
                     throw NSError(
                         domain: "SingBoxHelper",
                         code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "设置导出文件属主失败：\(String(cString: strerror(errno)))"]
+                        userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.chown_export_failed", String(cString: strerror(errno)))]
                     )
                 }
             }
@@ -1875,7 +1875,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "原子落盘导出文件失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.rename_export_failed", String(cString: strerror(errno)))]
                 )
             }
         } catch {
@@ -1894,7 +1894,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "创建私有暂存文件失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.create_temp_file_failed", String(cString: strerror(errno)))]
             )
         }
         var closed = false
@@ -1907,14 +1907,14 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "设置文件权限失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chmod_failed", String(cString: strerror(errno)))]
                 )
             }
             if geteuid() == 0, Darwin.fchown(fd, 0, 0) != 0 {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "设置文件 root 属主失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chown_root_failed", String(cString: strerror(errno)))]
                 )
             }
             _ = Darwin.close(fd)
@@ -1940,7 +1940,7 @@ public actor HelperDaemonEngine {
                     throw NSError(
                         domain: "SingBoxHelper",
                         code: Int(errno),
-                        userInfo: [NSLocalizedDescriptionKey: "写入文件失败：\(String(cString: strerror(errno)))"]
+                        userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.write_file_failed", String(cString: strerror(errno)))]
                     )
                 }
                 offset += written
@@ -1956,7 +1956,7 @@ public actor HelperDaemonEngine {
                 throw StagedConfigPathError.symlinkRejected(url.lastPathComponent)
             }
             if err == ENOENT {
-                throw StagedConfigPathError.notRegularFile("文件不存在")
+                throw StagedConfigPathError.notRegularFile(L10n.t("helper_daemon.file_not_found"))
             }
             throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
         }
@@ -2065,7 +2065,7 @@ public actor HelperDaemonEngine {
         guard !trimmedPath.isEmpty, !trimmedVersion.isEmpty else {
             return .failure(
                 code: .invalidArgument,
-                message: "install-app-update 缺少 stagedAppPath 或 expectedVersion",
+                message: L10n.t("helper_daemon.install_app_missing_args"),
                 status: currentStatus()
             )
         }
@@ -2103,7 +2103,7 @@ public actor HelperDaemonEngine {
         guard codesignCheck?.exitCode == 0 else {
             return .failure(
                 code: .stagedAppRejected,
-                message: "暂存应用代码签名校验失败：\(codesignCheck?.truncatedCombinedOutput() ?? "无法执行 codesign")",
+                message: L10n.f("helper_daemon.staged_app_codesign_failed", codesignCheck?.truncatedCombinedOutput() ?? L10n.t("helper_daemon.codesign_unavailable")),
                 status: currentStatus()
             )
         }
@@ -2113,7 +2113,7 @@ public actor HelperDaemonEngine {
         guard fm.isExecutableFile(atPath: newHelperURL.path) else {
             return .failure(
                 code: .stagedAppRejected,
-                message: "暂存应用缺少可执行 SingBoxHelper",
+                message: L10n.t("helper_daemon.staged_app_missing_helper"),
                 status: currentStatus()
             )
         }
@@ -2143,7 +2143,7 @@ public actor HelperDaemonEngine {
             guard runningManagedPID() == nil else {
                 return .failure(
                     code: .appUpdateFailed,
-                    message: "停止核心失败，已中止应用更新",
+                    message: L10n.t("helper_daemon.app_update_stop_core_failed"),
                     status: currentStatus(),
                     steps: steps,
                     wasCoreRunning: wasCoreRunning
@@ -2173,7 +2173,7 @@ public actor HelperDaemonEngine {
         } catch {
             return .failure(
                 code: .appUpdateFailed,
-                message: "备份当前应用失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.app_update_backup_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps,
                 wasCoreRunning: wasCoreRunning
@@ -2193,7 +2193,7 @@ public actor HelperDaemonEngine {
             }
             return .failure(
                 code: .appUpdateFailed,
-                message: "暂存新应用到 /Applications 失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.app_update_stage_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps,
                 wasCoreRunning: wasCoreRunning
@@ -2210,7 +2210,7 @@ public actor HelperDaemonEngine {
             }
             return .failure(
                 code: .appUpdateFailed,
-                message: "原子替换应用失败：\(error.localizedDescription)",
+                message: L10n.f("helper_daemon.app_update_swap_failed", error.localizedDescription),
                 status: currentStatus(),
                 steps: steps,
                 wasCoreRunning: wasCoreRunning
@@ -2241,7 +2241,7 @@ public actor HelperDaemonEngine {
                 }
                 return .failure(
                     code: .appUpdateFailed,
-                    message: "安装新守护服务失败：\(error.localizedDescription)",
+                    message: L10n.f("helper_daemon.app_update_helper_failed", error.localizedDescription),
                     status: currentStatus(),
                     steps: steps,
                     wasCoreRunning: wasCoreRunning
@@ -2261,8 +2261,8 @@ public actor HelperDaemonEngine {
 
         return .success(
             message: helperChanged
-                ? "应用已更新，守护服务将自动重启"
-                : "应用已更新（守护服务无变化）",
+                ? L10n.t("helper_daemon.app_updated_helper_restarting")
+                : L10n.t("helper_daemon.app_updated_helper_unchanged"),
             status: currentStatus(),
             steps: steps,
             helperRestarted: helperChanged,
@@ -2288,7 +2288,7 @@ public actor HelperDaemonEngine {
         let fm = FileManager.default
         let trimmed = stagedAppPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            throw StagedAppPathError.unsafePath("空路径")
+            throw StagedAppPathError.unsafePath(L10n.t("helper_daemon.path_empty"))
         }
         if trimmed.contains("\0") || trimmed.split(separator: "/").contains("..") {
             throw StagedAppPathError.unsafePath(trimmed)
@@ -2308,7 +2308,7 @@ public actor HelperDaemonEngine {
             throw StagedAppPathError.unsafePath(trimmed)
         }
         guard canonicalTarget.lastPathComponent == "SingBoxMenuBar.app" else {
-            throw StagedAppPathError.unsafePath("非 SingBoxMenuBar.app：\(canonicalTarget.lastPathComponent)")
+            throw StagedAppPathError.unsafePath(L10n.f("helper_daemon.not_singbox_app", canonicalTarget.lastPathComponent))
         }
         return canonicalTarget
     }
@@ -2390,7 +2390,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(ditto.exitCode),
-                userInfo: [NSLocalizedDescriptionKey: "ditto 失败：\(ditto.truncatedCombinedOutput())"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.ditto_failed", ditto.truncatedCombinedOutput())]
             )
         }
         if geteuid() == 0 {
@@ -2399,7 +2399,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(chown.exitCode),
-                    userInfo: [NSLocalizedDescriptionKey: "chown 失败：\(chown.truncatedCombinedOutput())"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chown_failed", chown.truncatedCombinedOutput())]
                 )
             }
         }
@@ -2408,7 +2408,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chmod_failed", String(cString: strerror(errno)))]
             )
         }
         let binariesDir = destination.appendingPathComponent("Contents/MacOS", isDirectory: true)
@@ -2432,7 +2432,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(ditto.exitCode),
-                userInfo: [NSLocalizedDescriptionKey: "ditto 失败：\(ditto.truncatedCombinedOutput())"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.ditto_failed", ditto.truncatedCombinedOutput())]
             )
         }
         if geteuid() == 0 {
@@ -2442,7 +2442,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(chown.exitCode),
-                    userInfo: [NSLocalizedDescriptionKey: "chown 失败：\(chown.truncatedCombinedOutput())"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chown_failed", chown.truncatedCombinedOutput())]
                 )
             }
         }
@@ -2452,7 +2452,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chmod_failed", String(cString: strerror(errno)))]
             )
         }
         let renameResult = Darwin.rename(tempURL.path, destURL.path)
@@ -2461,7 +2461,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "原子替换守护失败：\(String(cString: strerror(errno)))"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.atomic_swap_helper_failed", String(cString: strerror(errno)))]
             )
         }
     }
@@ -2486,7 +2486,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "移出当前应用失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.move_current_app_failed", String(cString: strerror(errno)))]
                 )
             }
             guard Darwin.rename(newPath, currentPath) == 0 else {
@@ -2494,7 +2494,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "替换应用失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.replace_app_failed", String(cString: strerror(errno)))]
                 )
             }
             try? fm.removeItem(atPath: oldPath)
@@ -2503,7 +2503,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "安装应用失败：\(String(cString: strerror(errno)))"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.install_app_failed", String(cString: strerror(errno)))]
                 )
             }
         }
@@ -2601,13 +2601,13 @@ public actor HelperDaemonEngine {
         }
         let fileType = st.st_mode & S_IFMT
         if fileType == S_IFLNK {
-            throw CacheDBPathError.notRegularFile("符号链接 \(url.path)")
+            throw CacheDBPathError.notRegularFile(L10n.f("helper_daemon.file_type_symlink", url.path))
         }
         if fileType == S_IFDIR {
-            throw CacheDBPathError.notRegularFile("目录 \(url.path)")
+            throw CacheDBPathError.notRegularFile(L10n.f("helper_daemon.file_type_directory", url.path))
         }
         if fileType != S_IFREG {
-            throw CacheDBPathError.notRegularFile("非常规文件 \(url.path)")
+            throw CacheDBPathError.notRegularFile(L10n.f("helper_daemon.file_type_non_regular", url.path))
         }
     }
 
@@ -2790,7 +2790,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(code),
-                    userInfo: [NSLocalizedDescriptionKey: "sing-box 进程在启动健康窗口内提前退出（exit code \(code)，详情见 \(config.logFilePath.path)）"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.process_exited_early", Int(code), config.logFilePath.path)]
                 )
             }
             try? await Task.sleep(for: .milliseconds(50))
@@ -2802,7 +2802,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(code),
-                userInfo: [NSLocalizedDescriptionKey: "sing-box 进程退出（exit code \(code)，详情见 \(config.logFilePath.path)）"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.process_exited", Int(code), config.logFilePath.path)]
             )
         }
     }
@@ -2826,7 +2826,7 @@ public actor HelperDaemonEngine {
         guard managedProcess?.processIdentifier == pid, managedProcess?.isRunning == false else { return }
         managedProcess = nil
         guard takeoverMode == .tun, tunDNSAdopted || tunDNSManager.hasBackup() else { return }
-        fputs("[SingBoxHelper] 检测到 sing-box 核心异常退出（PID \(pid)），正在还原 TUN 托管 DNS\n", stderr)
+        fputs("[SingBoxHelper] Detected unexpected sing-box exit (PID \(pid)); restoring managed TUN DNS\n", stderr)
         _ = restoreTunDNSIfAdopted()
     }
 
@@ -2898,7 +2898,7 @@ public actor HelperDaemonEngine {
                 throw NSError(
                     domain: "SingBoxHelper",
                     code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: "chown root:wheel 失败：\(errMsg)"]
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chown_root_failed", errMsg)]
                 )
             }
         }
@@ -2909,7 +2909,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "chmod 失败：\(errMsg)"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.chmod_failed", errMsg)]
             )
         }
 
@@ -2920,7 +2920,7 @@ public actor HelperDaemonEngine {
             throw NSError(
                 domain: "SingBoxHelper",
                 code: Int(errno),
-                userInfo: [NSLocalizedDescriptionKey: "原子替换 rename 失败：\(errMsg)"]
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_error.atomic_rename_failed", errMsg)]
             )
         }
     }

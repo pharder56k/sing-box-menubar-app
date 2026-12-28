@@ -6,8 +6,8 @@ public enum SubscriptionQuotaSource: String, Codable, Equatable, Sendable {
 
     public var displayName: String {
         switch self {
-        case .headerUserinfo: return "Subscription-Userinfo 响应头"
-        case .jsonBody: return "JSON 用量接口"
+        case .headerUserinfo: return L10n.t("sub_source.header_userinfo")
+        case .jsonBody: return L10n.t("sub_source.json_body")
         }
     }
 }
@@ -277,7 +277,7 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
                     let state = await self.fetchQuota(urlString: source.urlString, bearerToken: bearerToken)
                     let snapshot = SubscriptionQuotaSnapshot(
                         sourceID: source.id,
-                        sourceName: source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "流量源" : source.name,
+                        sourceName: source.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? L10n.t("sub.default_source_name") : source.name,
                         state: state,
                         fetchedAt: Date()
                     )
@@ -300,7 +300,7 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
             return .unconfigured
         }
         guard let url = Self.validateSubscriptionURL(trimmed) else {
-            return .failed("无效订阅地址（仅支持 http:// 或 https:// 协议）")
+            return .failed(L10n.t("sub_error.invalid_url"))
         }
 
         // Step 1: Try lightweight HEAD request first to read `Subscription-Userinfo` without downloading payload.
@@ -313,7 +313,7 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
                     return .available(parsed)
                 }
                 if http.statusCode == 401 || http.statusCode == 403 {
-                    return .failed("订阅接口鉴权失败（HTTP \(http.statusCode)），请检查订阅 Token")
+                    return .failed(L10n.f("sub_error.auth_failed", http.statusCode))
                 }
             }
         } catch {
@@ -325,10 +325,10 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
             let getReq = makeRequest(url: url, method: "GET", bearerToken: bearerToken)
             let (data, getResp) = try await session.data(for: getReq)
             guard let http = getResp as? HTTPURLResponse else {
-                return .failed("订阅接口未返回有效 HTTP 响应")
+                return .failed(L10n.t("sub_error.invalid_http_response"))
             }
             guard (200...299).contains(http.statusCode) else {
-                return .failed("订阅接口返回 HTTP \(http.statusCode)")
+                return .failed(L10n.f("sub_error.http_status", http.statusCode))
             }
             if let userinfo = headerValue(named: "Subscription-Userinfo", in: http),
                let parsed = Self.parseUserinfoHeader(userinfo) {
@@ -337,9 +337,9 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
             if let parsedJSON = Self.parseJSONFallback(data) {
                 return .available(parsedJSON)
             }
-            return .unavailable("订阅源未提供 Subscription-Userinfo 响应头或标准用量 JSON，已如实展示本次会话流量")
+            return .unavailable(L10n.t("sub_error.no_quota_header"))
         } catch {
-            return .failed("查询订阅流量失败：\(error.localizedDescription)")
+            return .failed(L10n.f("sub_error.fetch_failed", error.localizedDescription))
         }
     }
 

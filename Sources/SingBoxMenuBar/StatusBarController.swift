@@ -36,7 +36,16 @@ final class StatusBarController: NSObject {
         button.target = self
         button.action = #selector(handleStatusBarClick(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-        button.setAccessibilityLabel("sing-box 代理控制")
+        button.setAccessibilityLabel(L10n.t("statusbar.accessibility_label"))
+        button.toolTip = L10n.t("statusbar.tooltip")
+    }
+
+    func refreshLocalization() {
+        if let button = statusItem.button {
+            button.setAccessibilityLabel(L10n.t("statusbar.accessibility_label"))
+            button.toolTip = L10n.t("statusbar.tooltip")
+        }
+        refreshStatusItemView()
     }
 
     func refreshStatusItemView() {
@@ -98,46 +107,46 @@ final class StatusBarController: NSObject {
             let running = appState.isCoreEffectivelyRunning
             let busy = appState.isDaemonBusy
 
-            let startItem = NSMenuItem(title: "启动核心服务", action: #selector(menuStartCore), keyEquivalent: "")
+            let startItem = NSMenuItem(title: L10n.t("menu.start_core"), action: #selector(menuStartCore), keyEquivalent: "")
             startItem.target = self
             startItem.isEnabled = !running && !busy
             menu.addItem(startItem)
 
-            let stopItem = NSMenuItem(title: "停止核心服务", action: #selector(menuStopCore), keyEquivalent: "")
+            let stopItem = NSMenuItem(title: L10n.t("menu.stop_core"), action: #selector(menuStopCore), keyEquivalent: "")
             stopItem.target = self
             stopItem.isEnabled = running && !busy
             menu.addItem(stopItem)
 
-            let restartItem = NSMenuItem(title: "重启核心服务", action: #selector(menuRestartCore), keyEquivalent: "")
+            let restartItem = NSMenuItem(title: L10n.t("menu.restart_core"), action: #selector(menuRestartCore), keyEquivalent: "")
             restartItem.target = self
             restartItem.isEnabled = !busy
             menu.addItem(restartItem)
         } else {
-            let hintItem = NSMenuItem(title: "未安装守护服务（可在面板一键初始化）", action: nil, keyEquivalent: "")
+            let hintItem = NSMenuItem(title: L10n.t("menu.helper_not_installed_hint"), action: nil, keyEquivalent: "")
             hintItem.isEnabled = false
             menu.addItem(hintItem)
         }
 
         if !appState.connectionState.isConnected {
-            let reconnectItem = NSMenuItem(title: "重新连接本机 API", action: #selector(menuReconnect), keyEquivalent: "r")
+            let reconnectItem = NSMenuItem(title: L10n.t("menu.reconnect_api"), action: #selector(menuReconnect), keyEquivalent: "r")
             reconnectItem.target = self
             menu.addItem(reconnectItem)
         }
 
         // 2b. Mutually exclusive Takeover Mode radio items (TUN vs System Proxy)
         menu.addItem(.separator())
-        let takeoverHeader = NSMenuItem(title: "接管模式（互斥）", action: nil, keyEquivalent: "")
+        let takeoverHeader = NSMenuItem(title: L10n.t("menu.takeover_mode_header"), action: nil, keyEquivalent: "")
         takeoverHeader.isEnabled = false
         menu.addItem(takeoverHeader)
 
-        let tunItem = NSMenuItem(title: "TUN 模式", action: #selector(menuSelectTakeoverMode(_:)), keyEquivalent: "")
+        let tunItem = NSMenuItem(title: L10n.t("menu.takeover_tun"), action: #selector(menuSelectTakeoverMode(_:)), keyEquivalent: "")
         tunItem.target = self
         tunItem.representedObject = TakeoverMode.tun.rawValue
         tunItem.state = appState.takeoverMode == .tun ? .on : .off
         tunItem.isEnabled = appState.helperInstalled && !appState.isDaemonBusy
         menu.addItem(tunItem)
 
-        let proxyTitle = appState.mixedInboundPort.map { "系统代理模式（127.0.0.1:\($0)）" } ?? "系统代理模式"
+        let proxyTitle = appState.mixedInboundPort.map { L10n.f("menu.takeover_system_proxy_port", $0) } ?? L10n.t("menu.takeover_system_proxy")
         let proxyItem = NSMenuItem(title: proxyTitle, action: #selector(menuSelectTakeoverMode(_:)), keyEquivalent: "")
         proxyItem.target = self
         proxyItem.representedObject = TakeoverMode.systemProxy.rawValue
@@ -151,7 +160,7 @@ final class StatusBarController: NSObject {
         if appState.hasCoreUpdate, let latest = appState.latestRelease {
             if appState.helperInstalled {
                 let oneClickItem = NSMenuItem(
-                    title: appState.isDaemonBusy ? "正在更新核心…" : "一键更新核心至 \(latest.tagName)",
+                    title: appState.isDaemonBusy ? L10n.t("menu.updating_core") : L10n.f("menu.update_core_to", latest.tagName),
                     action: #selector(menuUpdateCore),
                     keyEquivalent: ""
                 )
@@ -160,7 +169,7 @@ final class StatusBarController: NSObject {
                 menu.addItem(oneClickItem)
             }
             let releaseItem = NSMenuItem(
-                title: "发现新版本 \(latest.tagName) · 查看更新说明 ↗",
+                title: L10n.f("menu.new_version_notes", latest.tagName),
                 action: #selector(menuOpenReleaseNotes),
                 keyEquivalent: ""
             )
@@ -168,7 +177,7 @@ final class StatusBarController: NSObject {
             menu.addItem(releaseItem)
         } else {
             let checkItem = NSMenuItem(
-                title: appState.isCheckingUpdates ? "正在检查核心更新…" : "检查 sing-box 核心更新",
+                title: appState.isCheckingUpdates ? L10n.t("menu.checking_core_updates") : L10n.t("menu.check_core_updates"),
                 action: #selector(menuCheckUpdates),
                 keyEquivalent: ""
             )
@@ -180,12 +189,12 @@ final class StatusBarController: NSObject {
         // 3b. App self-update entry
         if appState.hasAppUpdate, let appLatest = appState.latestAppUpdate {
             menu.addItem(.separator())
-            let appHeader = NSMenuItem(title: "应用更新", action: nil, keyEquivalent: "")
+            let appHeader = NSMenuItem(title: L10n.t("menu.app_update_header"), action: nil, keyEquivalent: "")
             appHeader.isEnabled = false
             menu.addItem(appHeader)
 
             let appItem = NSMenuItem(
-                title: "发现新版本 \(appLatest.tagName) · 更新应用…",
+                title: L10n.f("menu.new_app_update", appLatest.tagName),
                 action: #selector(menuOpenAppUpdate),
                 keyEquivalent: ""
             )
@@ -194,7 +203,7 @@ final class StatusBarController: NSObject {
         }
 
         // 4. Routing Mode submenu
-        let modeParent = NSMenuItem(title: "路由模式（\(localizedModeName(appState.currentClashMode))）", action: nil, keyEquivalent: "")
+        let modeParent = NSMenuItem(title: L10n.f("menu.routing_mode", localizedModeName(appState.currentClashMode)), action: nil, keyEquivalent: "")
         let modeSubmenu = NSMenu()
         modeSubmenu.autoenablesItems = false
         for mode in appState.clashModes {
@@ -212,7 +221,7 @@ final class StatusBarController: NSObject {
 
         // 5. Dashboard & Proxy Env
         let dashboardItem = NSMenuItem(
-            title: "打开官方 Dashboard ↗",
+            title: L10n.t("menu.open_dashboard"),
             action: #selector(menuOpenDashboard),
             keyEquivalent: "d"
         )
@@ -220,7 +229,7 @@ final class StatusBarController: NSObject {
         menu.addItem(dashboardItem)
 
         let copyEnvItem = NSMenuItem(
-            title: "复制终端代理环境变量",
+            title: L10n.t("menu.copy_proxy_env"),
             action: #selector(menuCopyProxyEnv),
             keyEquivalent: "c"
         )
@@ -231,11 +240,11 @@ final class StatusBarController: NSObject {
         menu.addItem(.separator())
 
         // 6. Settings & Quit
-        let settingsItem = NSMenuItem(title: "设置…", action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let settingsItem = NSMenuItem(title: L10n.t("menu.settings"), action: #selector(menuOpenSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
-        let quitItem = NSMenuItem(title: "退出 SingBoxMenuBar", action: #selector(menuQuit), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: L10n.t("menu.quit"), action: #selector(menuQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -244,9 +253,9 @@ final class StatusBarController: NSObject {
 
     private func localizedModeName(_ mode: String) -> String {
         switch mode.lowercased() {
-        case "rule": return "规则（Rule）"
-        case "global": return "全局（Global）"
-        case "direct": return "直连（Direct）"
+        case "rule": return L10n.t("mode.full.rule")
+        case "global": return L10n.t("mode.full.global")
+        case "direct": return L10n.t("mode.full.direct")
         default: return mode
         }
     }

@@ -293,7 +293,7 @@ public struct TunDNSManager: TunDNSManaging {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let backup = try? decoder.decode(TunDNSBackup.self, from: data), backup.version == 1 else {
-            logger("TUN DNS: 备份文件 \(backupFileURL.path) 损坏或版本不支持，已忽略（不覆盖、不还原）")
+            logger("TUN DNS: backup \(backupFileURL.path) is corrupt or unsupported version; ignoring (no overwrite/restore)")
             return nil
         }
         return backup
@@ -321,7 +321,7 @@ public struct TunDNSManager: TunDNSManaging {
 
     public func adoptForTUN() throws -> [String] {
         if loadBackup() != nil {
-            logger("TUN DNS: 已存在有效备份 \(backupFileURL.path)，跳过重复托管（幂等）")
+            logger("TUN DNS: valid backup already exists at \(backupFileURL.path); skipping adoption (idempotent)")
             return []
         }
 
@@ -332,35 +332,35 @@ public struct TunDNSManager: TunDNSManaging {
             // (Tailscale, Thunderbolt Bridge, Bluetooth PAN, …): skip before
             // querying DNS so they are neither mutated nor backed up.
             guard !Self.isExcludedFromAdoption(service) else {
-                logger("TUN DNS: 服务「\(service)」为虚拟/隧道/桥接类接口，跳过托管")
+                logger("TUN DNS: skipping virtual/tunnel/bridge service '\(service)'")
                 continue
             }
             let servers = try getDNSServers(for: service)
             guard Self.serviceNeedsAdoption(servers: servers) else {
-                logger("TUN DNS: 服务「\(service)」已配置公网 DNS，保持不动")
+                logger("TUN DNS: service '\(service)' already uses public DNS; leaving untouched")
                 continue
             }
             entries.append(TunDNSBackupEntry(service: service, originalServers: servers))
         }
 
         guard !entries.isEmpty else {
-            logger("TUN DNS: 无需托管的网卡（全部已配置公网 DNS），未生成备份")
+            logger("TUN DNS: no interfaces need adoption (all use public DNS); no backup created")
             return []
         }
 
         // Persist the backup FIRST (atomic, 0600) before mutating any service.
         let backup = TunDNSBackup(managedServer: Self.managedServer, entries: entries)
         try saveBackup(backup)
-        logger("TUN DNS: 已落盘备份 \(backupFileURL.path)（\(entries.count) 个网卡）")
+        logger("TUN DNS: saved backup \(backupFileURL.path) (\(entries.count) service(s))")
 
         var adopted: [String] = []
         for entry in entries {
             do {
                 try setDNSServers(Self.managedServer, for: entry.service)
                 adopted.append(entry.service)
-                logger("TUN DNS: 已托管服务「\(entry.service)」→ \(Self.managedServer)（原值 \(entry.originalServers.isEmpty ? "DHCP/空" : entry.originalServers.joined(separator: ","))）")
+                logger("TUN DNS: adopted '\(entry.service)' -> \(Self.managedServer) (original: \(entry.originalServers.isEmpty ? "DHCP/empty" : entry.originalServers.joined(separator: ",")))")
             } catch {
-                logger("TUN DNS: 托管服务「\(entry.service)」失败：\(error.localizedDescription)")
+                logger("TUN DNS: failed to adopt '\(entry.service)': \(error.localizedDescription)")
             }
         }
         flushDNSCache()
@@ -385,7 +385,7 @@ public struct TunDNSManager: TunDNSManaging {
             // rather than deleting the only record of the original values…
             // but a corrupt file cannot be restored from, so remove it to
             // avoid blocking future adoptions forever; log loudly.
-            logger("TUN DNS: 备份损坏，无法还原，已删除备份文件")
+            logger("TUN DNS: corrupt backup cannot be restored; removing backup file")
             deleteBackup()
             return []
         }
@@ -399,9 +399,9 @@ public struct TunDNSManager: TunDNSManaging {
                     try setDNSServers(entry.originalServers.joined(separator: " "), for: entry.service)
                 }
                 restored.append(entry.service)
-                logger("TUN DNS: 已还原服务「\(entry.service)」→ \(entry.originalServers.isEmpty ? "Empty(DHCP)" : entry.originalServers.joined(separator: ","))")
+                logger("TUN DNS: restored '\(entry.service)' -> \(entry.originalServers.isEmpty ? "Empty(DHCP)" : entry.originalServers.joined(separator: ","))")
             } catch {
-                logger("TUN DNS: 还原服务「\(entry.service)」失败：\(error.localizedDescription)")
+                logger("TUN DNS: failed to restore '\(entry.service)': \(error.localizedDescription)")
             }
         }
 
@@ -469,7 +469,7 @@ public struct TunDNSManager: TunDNSManaging {
         _ = try? commandRunner.run(executable: "/usr/bin/dscacheutil", arguments: ["-flushcache"])
         if let output = try? commandRunner.run(executable: "/usr/bin/killall", arguments: ["-HUP", "mDNSResponder"]),
            output.exitCode != 0 {
-            logger("TUN DNS: killall -HUP mDNSResponder exit \(output.exitCode)（忽略）")
+            logger("TUN DNS: killall -HUP mDNSResponder exited \(output.exitCode) (ignored)")
         }
     }
 }

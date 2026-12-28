@@ -3,7 +3,7 @@
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange)](https://swift.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Release v0.5.3](https://img.shields.io/badge/Release-v0.5.3-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.3)
+[![Release v0.6.0](https://img.shields.io/badge/Release-v0.6.0-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.0)
 
 [中文](README.md) | [English](README_EN.md)
 
@@ -107,8 +107,11 @@
   Zashboard 3.23.0+ dropped sing-box). You still need your own sing-box 1.14+
   config (or start from the multi-device template below).
 
-### Highlights (v0.5.2)
+### Highlights (v0.6.0)
 
+- **Native bilingual English & Simplified Chinese UI**: follows macOS system
+  language by default and switches instantly without restarting from Settings,
+  updating menus, panel, and windows live.
 - **3 built-in themes + unified 4-Tab Bento Settings**: choose between **Flow**
   (default), **Tactile**, and **Classic** (all Light/Dark adaptive) on a
   `356pt` non-activating floating panel with live theme switching inside the
@@ -161,12 +164,12 @@ brew install --cask sing-box-menubar
 
 ### 2. GitHub Releases DMG
 
-Grab `SingBoxMenuBar-0.5.3.dmg` and its `.sha256` from
-[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.3),
+Grab `SingBoxMenuBar-0.6.0.dmg` and its `.sha256` from
+[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.0),
 verify, then drag the app into `/Applications`:
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.5.3.dmg   # must match the .sha256 file
+shasum -a 256 SingBoxMenuBar-0.6.0.dmg   # must match the .sha256 file
 ```
 
 > [!IMPORTANT]

@@ -165,7 +165,9 @@ struct ICloudBackendTests {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sbmb-sync-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let backend = ICloudDriveSyncBackend(directoryPath: dir)
-        let msg = try await backend.testConnection()
+        let msg = try await L10n.withLanguage(.zhHans) {
+            try await backend.testConnection()
+        }
         #expect(msg.contains("可用"))
         try await backend.writeFile(named: "a.txt", data: Data("hi".utf8))
         #expect(try await backend.readFile(named: "a.txt") == Data("hi".utf8))
@@ -209,7 +211,9 @@ struct WebDAVBackendTests {
     func propfind207() async throws {
         reset { _ in (207, Data()) }
         let b = try WebDAVSyncBackend(baseURL: URL(string: "https://nas.local/dav")!, username: "u", password: "secretpw", session: mockSession())
-        let msg = try await b.testConnection()
+        let msg = try await L10n.withLanguage(.zhHans) {
+            try await b.testConnection()
+        }
         #expect(msg.contains("成功"))
         #expect(WebDAVMockProtocol.requests.first?.httpMethod == "PROPFIND")
         let auth = WebDAVMockProtocol.requests.first?.value(forHTTPHeaderField: "Authorization") ?? ""

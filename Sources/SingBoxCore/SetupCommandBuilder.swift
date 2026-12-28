@@ -9,11 +9,11 @@ public enum SetupCommandBuilderError: Error, LocalizedError, Equatable, Sendable
     public var errorDescription: String? {
         switch self {
         case .invalidPath(let desc):
-            return "安装脚本路径无效（必须为绝对路径）：\(desc)"
+            return L10n.f("core_error.setup_invalid_path", desc)
         case .invalidUsername(let name):
-            return "用户名包含非法字符：\(name)"
+            return L10n.f("core_error.setup_invalid_username", name)
         case .containsNullByte:
-            return "参数包含非法空字符（NUL）"
+            return L10n.t("core_error.setup_null_byte")
         }
     }
 }

@@ -25,7 +25,7 @@ private func parseArguments(_ args: [String]) throws -> CLIOptions {
                 throw NSError(
                     domain: "SingBoxHelperCLI",
                     code: 1,
-                    userInfo: [NSLocalizedDescriptionKey: "缺少参数值：\(name)"]
+                    userInfo: [NSLocalizedDescriptionKey: "Missing value for argument: \(name)"]
                 )
             }
             return args[index]
@@ -48,7 +48,7 @@ private func parseArguments(_ args: [String]) throws -> CLIOptions {
                 throw NSError(
                     domain: "SingBoxHelperCLI",
                     code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "无效 --allowed-uid：\(raw)"]
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid --allowed-uid: \(raw)"]
                 )
             }
             opts.allowedUID = uid_t(parsed)
@@ -58,7 +58,7 @@ private func parseArguments(_ args: [String]) throws -> CLIOptions {
                 throw NSError(
                     domain: "SingBoxHelperCLI",
                     code: 3,
-                    userInfo: [NSLocalizedDescriptionKey: "无效 --health-grace-seconds：\(raw)"]
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid --health-grace-seconds: \(raw)"]
                 )
             }
             opts.healthGraceSeconds = parsed
@@ -70,7 +70,7 @@ private func parseArguments(_ args: [String]) throws -> CLIOptions {
             throw NSError(
                 domain: "SingBoxHelperCLI",
                 code: 4,
-                userInfo: [NSLocalizedDescriptionKey: "未知参数：\(flag)"]
+                userInfo: [NSLocalizedDescriptionKey: "Unknown argument: \(flag)"]
             )
         }
         index += 1

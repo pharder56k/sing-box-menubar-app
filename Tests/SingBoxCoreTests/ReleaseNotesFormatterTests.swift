@@ -127,10 +127,17 @@ struct ReleaseNotesFormatterTests {
         #expect(empty == FormattedReleaseNotes(items: [], hasMore: false, totalCount: 0))
     }
 
-    @Test("ReleaseNoteKind provides concise Chinese display labels")
+    @Test("ReleaseNoteKind provides concise localized display labels")
     func kindDisplayNames() {
-        #expect(ReleaseNoteKind.feature.displayName == "新功能")
-        #expect(ReleaseNoteKind.fix.displayName == "修复")
-        #expect(ReleaseNoteKind.improvement.displayName == "优化")
+        L10n.withLanguage(.zhHans) {
+            #expect(ReleaseNoteKind.feature.displayName == "新功能")
+            #expect(ReleaseNoteKind.fix.displayName == "修复")
+            #expect(ReleaseNoteKind.improvement.displayName == "优化")
+        }
+        L10n.withLanguage(.en) {
+            #expect(ReleaseNoteKind.feature.displayName == "New")
+            #expect(ReleaseNoteKind.fix.displayName == "Fix")
+            #expect(ReleaseNoteKind.improvement.displayName == "Improved")
+        }
     }
 }

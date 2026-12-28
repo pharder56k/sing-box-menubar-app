@@ -167,7 +167,7 @@ public struct CloudSyncCoordinator: Sendable {
         if let coreConfigData {
             // Validate JSON object
             guard let obj = try? JSONSerialization.jsonObject(with: coreConfigData), obj is NSDictionary else {
-                throw CloudSyncError.invalidData("核心配置不是合法的 JSON 对象")
+                throw CloudSyncError.invalidData(L10n.t("sync_error.core_config_invalid_json"))
             }
             coreHash = SyncCrypto.sha256Hex(coreConfigData)
             coreNormalizedHash = Self.normalizedCoreConfigHash(from: coreConfigData)
@@ -207,7 +207,7 @@ public struct CloudSyncCoordinator: Sendable {
             plain = try SyncCrypto.decrypt(data, passphrase: pass)
         } else { plain = data }
         if let expected = manifest.appProfileSHA256, !expected.isEmpty {
-            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: "App 配置") }
+            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: L10n.t("sync_error.field_app_profile")) }
         }
         return try JSONDecoder().decode(SyncAppProfileSnapshot.self, from: plain)
     }
@@ -221,10 +221,10 @@ public struct CloudSyncCoordinator: Sendable {
             plain = try SyncCrypto.decrypt(data, passphrase: pass)
         } else { plain = data }
         if let expected = manifest.coreConfigSHA256, !expected.isEmpty {
-            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: "核心配置") }
+            guard SyncCrypto.sha256Hex(plain) == expected else { throw CloudSyncError.hashMismatch(field: L10n.t("sync_error.field_core_config")) }
         }
         guard let obj = try? JSONSerialization.jsonObject(with: plain), obj is NSDictionary else {
-            throw CloudSyncError.invalidData("核心配置不是合法的 JSON 对象")
+            throw CloudSyncError.invalidData(L10n.t("sync_error.core_config_invalid_json"))
         }
         return plain
     }

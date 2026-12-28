@@ -23,12 +23,13 @@ struct SettingsView: View {
 
     private var appUpdateButtonTitle: String {
         if appState.isAppUpdating {
-            return appState.appUpdateProgressText ?? "更新中…"
+            return appState.appUpdateProgressText ?? L10n.t("panel.banner.updating")
         }
-        return "立即更新"
+        return L10n.t("settings.app_update.update_now")
     }
 
     var body: some View {
+        let _ = appState.effectiveLanguageCode
         let activeTokens = tokens
 
         VStack(spacing: 0) {
@@ -59,6 +60,7 @@ struct SettingsView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, appState.resolvedColorScheme)
+        .environment(\.locale, appState.effectiveLocale)
     }
 
     // MARK: - Window Backdrop & Unified Top Chrome Header
@@ -113,7 +115,7 @@ struct SettingsView: View {
                             .foregroundStyle(tokens.primaryAccent)
                     }
 
-                    Text("SingBoxMenuBar 偏好设置")
+                    Text(L10n.t("settings.window.title"))
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
 
@@ -174,13 +176,13 @@ struct SettingsView: View {
             case .connected:
                 let mode = appState.takeoverMode == .tun ? "TUN" : "PROXY"
                 let ver = appState.coreVersion == "—" ? "" : " · v\(appState.coreVersion)"
-                return "运行中\(ver) · \(mode)"
+                return L10n.f("settings.header.status_running", ver, mode)
             case .connecting:
-                return "连接中…"
+                return L10n.t("status.connecting_ellipsis")
             case .stopped:
-                return "已停止"
+                return L10n.t("status.stopped")
             case .disconnected:
-                return "未连接"
+                return L10n.t("status.disconnected")
             }
         }()
 
@@ -333,10 +335,10 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(alignment: .center, spacing: 12) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("面板风格与外观")
+                            Text(L10n.t("settings.general.appearance.title"))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
-                            Text("实时切换主面板与设置中心视觉风格；外观模式仅作用于窗口，菜单栏图标始终自适应系统")
+                            Text(L10n.t("settings.general.appearance.subtitle"))
                                 .font(.system(size: 11))
                                 .foregroundStyle(tokens.secondaryText)
                         }
@@ -355,6 +357,33 @@ struct SettingsView: View {
                         .frame(width: 214)
                     }
 
+                    cardDivider(tokens: tokens)
+
+                    // Interface Language Selector (zero-restart hot switch)
+                    HStack(alignment: .center, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L10n.t("settings.general.language.title"))
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(tokens.primaryText)
+                            Text(L10n.t("settings.general.language.subtitle"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(tokens.secondaryText)
+                        }
+
+                        Spacer(minLength: 8)
+
+                        ThemedSegmentedControl(
+                            options: AppLanguage.allCases,
+                            selected: appState.appLanguage,
+                            tokens: tokens,
+                            height: 26,
+                            title: { $0.displayName }
+                        ) { language in
+                            appState.updateAppLanguage(language)
+                        }
+                        .frame(width: 256)
+                    }
+
                     // 3-Theme Visual Picker Grid
                     HStack(spacing: 10) {
                         ForEach(PanelTheme.allCases) { theme in
@@ -371,10 +400,10 @@ struct SettingsView: View {
                         Spacer(minLength: 8)
 
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text("在菜单栏显示实时网速")
+                            Text(L10n.t("settings.general.menubar_speed.title"))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(tokens.primaryText)
-                            Text("固定宽度双列 ↑/↓（3 秒滑动平均，无跳动）")
+                            Text(L10n.t("settings.general.menubar_speed.subtitle"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(tokens.secondaryText)
                         }
@@ -660,12 +689,12 @@ struct SettingsView: View {
         ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 8) {
-                    Text("LaunchDaemon 守护与自启")
+                    Text(L10n.t("settings.daemon.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                     daemonStatusBadge(tokens: tokens)
                     Spacer(minLength: 4)
-                    Button("刷新状态") {
+                    Button(L10n.t("settings.daemon.refresh")) {
                         Task { await appState.refreshHelperStatus() }
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 22))
@@ -694,7 +723,7 @@ struct SettingsView: View {
                                 .help(appState.helperClient.socketPath)
                         }
                     } else {
-                        Text("未检测到本机守护服务 Socket。支持一键初始化或手动运行安装脚本（0600 权限 + UID 校验，无免密 sudoers）。")
+                        Text(L10n.t("settings.daemon.not_detected"))
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText)
                     }
@@ -702,7 +731,7 @@ struct SettingsView: View {
 
                 if appState.helperInstalled {
                     HStack(spacing: 7) {
-                        Button("启动") {
+                        Button(L10n.t("settings.daemon.start")) {
                             Task { await appState.startCoreService() }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 24))
@@ -711,7 +740,7 @@ struct SettingsView: View {
                         .disabled(appState.isCoreEffectivelyRunning || appState.isDaemonBusy)
                         .opacity((appState.isCoreEffectivelyRunning || appState.isDaemonBusy) ? 0.45 : 1.0)
 
-                        Button("停止") {
+                        Button(L10n.t("settings.daemon.stop")) {
                             Task { await appState.stopCoreService() }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, height: 24))
@@ -720,7 +749,7 @@ struct SettingsView: View {
                         .disabled(!appState.isCoreEffectivelyRunning || appState.isDaemonBusy)
                         .opacity((!appState.isCoreEffectivelyRunning || appState.isDaemonBusy) ? 0.45 : 1.0)
 
-                        Button("重启") {
+                        Button(L10n.t("settings.daemon.restart")) {
                             Task { await appState.restartCoreService() }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
@@ -736,7 +765,7 @@ struct SettingsView: View {
                                     .controlSize(.mini)
                                     .scaleEffect(0.72)
                                     .frame(width: 12, height: 12)
-                                Text("执行中…")
+                                Text(L10n.t("settings.daemon.running_op"))
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(tokens.secondaryText)
                             }
@@ -755,7 +784,7 @@ struct SettingsView: View {
                                             .scaleEffect(0.72)
                                             .frame(width: 12, height: 12)
                                     }
-                                    Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                                    Text(appState.isRunningSetupWizard ? L10n.t("panel.banner.setup_initializing") : L10n.t("panel.banner.setup_button"))
                                 }
                             }
                             .buttonStyle(
@@ -786,7 +815,7 @@ struct SettingsView: View {
                                 }
                                 .buttonStyle(.plain)
                                 .focusEffectDisabled()
-                                .help("复制安装命令")
+                                .help(L10n.t("settings.daemon.copy_install_cmd"))
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
@@ -800,7 +829,7 @@ struct SettingsView: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.warnAccent)
-                        Text("守护服务 v\(outdated) 过旧，升级后才能自动安装应用更新。")
+                        Text(L10n.f("settings.daemon.outdated_banner", outdated))
                             .font(.system(size: 10.5))
                             .foregroundStyle(tokens.primaryText)
                             .lineLimit(2)
@@ -812,7 +841,7 @@ struct SettingsView: View {
                                 if appState.isUpgradingHelper {
                                     ProgressView().controlSize(.mini).scaleEffect(0.7).frame(width: 11, height: 11)
                                 }
-                                Text(appState.isUpgradingHelper ? "升级中…" : "升级守护服务")
+                                Text(appState.isUpgradingHelper ? L10n.t("settings.daemon.upgrading") : L10n.t("settings.daemon.upgrade_button"))
                             }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .hardwareOrange, height: 22))
@@ -834,7 +863,7 @@ struct SettingsView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.warnAccent)
                             .padding(.top, 1)
-                        Text("检测到外部 sing-box 进程（PID \(appState.externalConflictPIDs.map(String.init).joined(separator: ", "))），切到独立守护前需先退出 GUI.for.SingBox。")
+                        Text(L10n.f("settings.daemon.external_conflict", appState.externalConflictPIDs.map(String.init).joined(separator: ", ")))
                             .font(.system(size: 10.5))
                             .foregroundStyle(tokens.warnAccent)
                     }
@@ -843,7 +872,7 @@ struct SettingsView: View {
                 cardDivider(tokens: tokens)
 
                 settingsToggleRow(
-                    title: "登录 macOS 时自动启动 SingBoxMenuBar",
+                    title: L10n.t("settings.daemon.login_item.title"),
                     subtitle: appState.loginItemStatusMessage,
                     isOn: Binding(
                         get: { appState.loginItemEnabled },
@@ -855,8 +884,8 @@ struct SettingsView: View {
                 if appState.helperInstalled {
                     cardDivider(tokens: tokens)
                     settingsToggleRow(
-                        title: "LaunchDaemon 开机自启偏好",
-                        subtitle: "由系统 plist RunAtLoad 控制，记录此机期望开机行为",
+                        title: L10n.t("settings.daemon.autostart.title"),
+                        subtitle: L10n.t("settings.daemon.autostart.subtitle"),
                         isOn: Binding(
                             get: { appState.phase2DaemonAutostart },
                             set: { appState.updatePhase2DaemonAutostart($0) }
@@ -874,11 +903,11 @@ struct SettingsView: View {
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .center, spacing: 6) {
-                    Text("策略组编排器")
+                    Text(L10n.t("settings.groups.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                     Spacer(minLength: 4)
-                    Button("智能排序") {
+                    Button(L10n.t("settings.groups.smart_sort")) {
                         appState.resetGroupOrderToSmartDefault()
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
@@ -886,9 +915,9 @@ struct SettingsView: View {
                     .focusEffectDisabled()
                     .disabled(appState.groupOrder.isEmpty)
                     .opacity(appState.groupOrder.isEmpty ? 0.45 : 1.0)
-                    .help("恢复智能默认排序")
+                    .help(L10n.t("settings.groups.smart_sort.help"))
 
-                    Button("全部显示") {
+                    Button(L10n.t("settings.groups.show_all")) {
                         appState.showAllGroups()
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
@@ -904,14 +933,14 @@ struct SettingsView: View {
                             Image(systemName: "square.stack.3d.up.slash")
                                 .font(.system(size: 13))
                                 .foregroundStyle(tokens.tertiaryText)
-                            Text(appState.connectionState.isConnected ? "尚未加载节点组列表" : "未连接到 sing-box API")
+                            Text(appState.connectionState.isConnected ? L10n.t("settings.groups.empty_not_loaded") : L10n.t("settings.groups.empty_disconnected"))
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(tokens.primaryText)
                         }
-                        Text("连接后可在此拖拽或点击上下箭头调整顺序，并控制各节点组是否在主面板显示。")
+                        Text(L10n.t("settings.groups.empty_hint"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(tokens.secondaryText)
-                        Button("立即加载") {
+                        Button(L10n.t("settings.groups.load_now")) {
                             Task { await appState.refreshGroupsSnapshotIfNeeded(force: true) }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 22))
@@ -962,7 +991,7 @@ struct SettingsView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
 
-            groupCategoryBadge(group.categoryBadgeTitle, dimmed: isHidden, tokens: tokens)
+            groupCategoryBadge(group.category, title: group.categoryBadgeTitle, dimmed: isHidden, tokens: tokens)
 
             Spacer(minLength: 4)
 
@@ -979,7 +1008,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .disabled(index == 0)
-                .help("上移")
+                .help(L10n.t("common.move_up"))
 
                 Button {
                     appState.moveGroup(at: index, direction: 1)
@@ -993,7 +1022,7 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .disabled(index >= totalCount - 1)
-                .help("下移")
+                .help(L10n.t("common.move_down"))
             }
 
             Toggle(
@@ -1006,7 +1035,7 @@ struct SettingsView: View {
             .toggleStyle(.switch)
             .labelsHidden()
             .controlSize(.mini)
-            .help(isHidden ? "在主面板中显示此节点组" : "在主面板中隐藏此节点组")
+            .help(isHidden ? L10n.t("settings.groups.show_group.help") : L10n.t("settings.groups.hide_group.help"))
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 6.5)
@@ -1032,12 +1061,12 @@ struct SettingsView: View {
         }
     }
 
-    private func groupCategoryBadge(_ title: String, dimmed: Bool, tokens: PanelThemeTokens) -> some View {
+    private func groupCategoryBadge(_ category: ProxyGroup.Category, title: String, dimmed: Bool, tokens: PanelThemeTokens) -> some View {
         let tint: Color
-        switch title {
-        case "手选": tint = tokens.primaryAccent
-        case "自动": tint = tokens.downloadAccent
-        default: tint = tokens.secondaryText
+        switch category {
+        case .manual: tint = tokens.primaryAccent
+        case .auto: tint = tokens.downloadAccent
+        case .utility: tint = tokens.secondaryText
         }
         return Text(title)
             .font(.system(size: 9, weight: .semibold))
@@ -1072,7 +1101,7 @@ struct SettingsView: View {
 
                         VStack(alignment: .leading, spacing: 2.5) {
                             HStack(spacing: 6) {
-                                Text("本机回环连接健康度")
+                                Text(L10n.t("settings.connection.health.title"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(tokens.primaryText)
                                 Text(appState.endpointHostPortDisplay)
@@ -1081,8 +1110,8 @@ struct SettingsView: View {
                             }
                             Text(
                                 isValidLoopback
-                                    ? "安全回环策略已启用：仅允许连接 127.0.0.1 / localhost / ::1 原生 gRPC-Web API"
-                                    : "安全拦截：当前输入的 API 地址非本机回环，已拒绝连接"
+                                    ? L10n.t("settings.connection.health.valid")
+                                    : L10n.t("settings.connection.health.blocked")
                             )
                             .font(.system(size: 11))
                             .foregroundStyle(isValidLoopback ? tokens.secondaryText : tokens.dangerAccent)
@@ -1108,7 +1137,7 @@ struct SettingsView: View {
                                         .scaleEffect(0.72)
                                         .frame(width: 11, height: 11)
                                 }
-                                Text(draft.isTestingConnection ? "测试中…" : "测试连接")
+                                Text(draft.isTestingConnection ? L10n.t("settings.connection.testing") : L10n.t("settings.connection.test_button"))
                             }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 26))
@@ -1123,7 +1152,7 @@ struct SettingsView: View {
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 26))
                             .font(.system(size: 11, weight: .medium))
                             .focusEffectDisabled()
-                            .help("在默认浏览器中打开 \(dashboardTarget.absoluteString)")
+                            .help(L10n.f("settings.connection.open_dashboard_help", dashboardTarget.absoluteString))
                         }
                     }
 
@@ -1137,11 +1166,11 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 11) {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("本机控制接口地址")
+                        Text(L10n.t("settings.connection.endpoint.title"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
 
-                        Text("sing-box 1.14 原生控制接口（仅限本机访问）")
+                        Text(L10n.t("settings.connection.endpoint.subtitle"))
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.secondaryText)
 
@@ -1157,14 +1186,14 @@ struct SettingsView: View {
                             Image(systemName: isValidLoopback ? "checkmark.shield.fill" : "xmark.shield.fill")
                                 .foregroundStyle(isValidLoopback ? tokens.goodAccent : tokens.dangerAccent)
                                 .font(.system(size: 10.5))
-                            Text(isValidLoopback ? "已通过回环校验" : "仅允许 127.0.0.1 / localhost / ::1")
+                            Text(isValidLoopback ? L10n.t("settings.connection.loopback_ok") : L10n.t("settings.connection.loopback_only"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(isValidLoopback ? tokens.secondaryText : tokens.dangerAccent)
                             Spacer()
                         }
 
                         HStack(spacing: 8) {
-                            Button("恢复默认") {
+                            Button(L10n.t("common.reset_default")) {
                                 draft.draftAPIURL = AppSettings.defaultAPIBaseURL
                                 draft.connectionTestStatus = nil
                                 draft.apiSaveFeedback = nil
@@ -1175,10 +1204,10 @@ struct SettingsView: View {
                             .disabled(trimmedDraftURL == AppSettings.defaultAPIBaseURL)
                             .opacity(trimmedDraftURL == AppSettings.defaultAPIBaseURL ? 0.45 : 1.0)
 
-                            Button("保存并重连") {
+                            Button(L10n.t("settings.connection.save_reconnect")) {
                                 appState.updateAPIBaseURL(draft.draftAPIURL)
                                 appState.reconnect()
-                                draft.apiSaveFeedback = "已保存并触发重连"
+                                draft.apiSaveFeedback = L10n.t("settings.connection.saved_reconnecting")
                             }
                             .buttonStyle(
                                 ThemedPillButtonStyle(
@@ -1205,27 +1234,27 @@ struct SettingsView: View {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 7) {
-                            Text("本机核心连接密钥")
+                            Text(L10n.t("settings.connection.secret.title"))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
-                            keychainStatusBadge(stored: appState.hasStoredAPISecret, storedLabel: "已配对", tokens: tokens)
+                            keychainStatusBadge(stored: appState.hasStoredAPISecret, storedLabel: L10n.t("settings.connection.secret.paired"), tokens: tokens)
                             Spacer()
                         }
 
-                        Text("仅用于本机核心通信鉴权，不跨设备同步，通常无需修改")
+                        Text(L10n.t("settings.connection.secret.subtitle"))
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.secondaryText)
                             .fixedSize(horizontal: false, vertical: true)
 
-                        SecureField("手动更换连接密钥（留空保持不变）", text: $draft.draftSecret)
+                        SecureField(L10n.t("settings.connection.secret.placeholder"), text: $draft.draftSecret)
                             .textFieldStyle(.roundedBorder)
 
                         HStack(spacing: 8) {
-                            Button("更新密钥") {
+                            Button(L10n.t("settings.connection.secret.update")) {
                                 do {
                                     try appState.saveAPISecret(draft.draftSecret)
                                     draft.draftSecret = ""
-                                    draft.secretFeedback = "已更新并加密存入系统钥匙串，正在重连"
+                                    draft.secretFeedback = L10n.t("settings.connection.secret.updated_feedback")
                                     appState.reconnect()
                                 } catch {
                                     draft.secretFeedback = error.localizedDescription
@@ -1237,7 +1266,7 @@ struct SettingsView: View {
                             .disabled(draft.draftSecret.isEmpty)
                             .opacity(draft.draftSecret.isEmpty ? 0.45 : 1.0)
 
-                            Button("清除", role: .destructive) {
+                            Button(L10n.t("common.clear"), role: .destructive) {
                                 draft.showClearSecretConfirmation = true
                             }
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, height: 24))
@@ -1249,22 +1278,22 @@ struct SettingsView: View {
                             Spacer()
                         }
                         .confirmationDialog(
-                            "确定删除本机核心连接密钥？",
+                            L10n.t("settings.connection.secret.confirm_clear_title"),
                             isPresented: $draft.showClearSecretConfirmation,
                             titleVisibility: .visible
                         ) {
-                            Button("确认删除", role: .destructive) {
+                            Button(L10n.t("settings.connection.secret.confirm_clear_action"), role: .destructive) {
                                 do {
                                     try appState.clearAPISecret()
-                                    draft.secretFeedback = "已清除本机核心连接密钥"
+                                    draft.secretFeedback = L10n.t("settings.connection.secret.cleared_feedback")
                                     appState.reconnect()
                                 } catch {
                                     draft.secretFeedback = error.localizedDescription
                                 }
                             }
-                            Button("取消", role: .cancel) {}
+                            Button(L10n.t("common.cancel"), role: .cancel) {}
                         } message: {
-                            Text("删除后，若本机 sing-box 核心启用了连接密钥校验，面板将无法连接直到重新写入。")
+                            Text(L10n.t("settings.connection.secret.confirm_clear_message"))
                         }
 
                         if let secretFeedback = draft.secretFeedback {
@@ -1279,11 +1308,11 @@ struct SettingsView: View {
             ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
-                        Text("终端代理环境变量模板（Proxy Env）")
+                        Text(L10n.t("settings.connection.proxy_env.title"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
                         Spacer()
-                        Text("点击主面板或右键菜单中的 Proxy Env 将复制此命令")
+                        Text(L10n.t("settings.connection.proxy_env.subtitle"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(tokens.secondaryText)
                     }
@@ -1302,18 +1331,18 @@ struct SettingsView: View {
                         }
                         Spacer()
 
-                        Button("复制测试") {
+                        Button(L10n.t("settings.connection.proxy_env.copy_test")) {
                             let pb = NSPasteboard.general
                             pb.clearContents()
                             pb.setString(draft.draftProxyEnv, forType: .string)
-                            draft.proxyEnvFeedback = "已复制到剪贴板"
+                            draft.proxyEnvFeedback = L10n.t("settings.connection.proxy_env.copied")
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
                         .font(.system(size: 11, weight: .medium))
                         .focusEffectDisabled()
                         .disabled(draft.draftProxyEnv.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                        Button("恢复默认") {
+                        Button(L10n.t("common.reset_default")) {
                             draft.draftProxyEnv = AppSettings.defaultProxyEnvTemplate
                             draft.proxyEnvFeedback = nil
                         }
@@ -1323,9 +1352,9 @@ struct SettingsView: View {
                         .disabled(draft.draftProxyEnv == AppSettings.defaultProxyEnvTemplate)
                         .opacity(draft.draftProxyEnv == AppSettings.defaultProxyEnvTemplate ? 0.45 : 1.0)
 
-                        Button("保存模板") {
+                        Button(L10n.t("settings.connection.proxy_env.save")) {
                             appState.updateProxyEnvTemplate(draft.draftProxyEnv)
-                            draft.proxyEnvFeedback = "模板已保存"
+                            draft.proxyEnvFeedback = L10n.t("settings.connection.proxy_env.saved")
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 24))
                         .font(.system(size: 11, weight: .semibold))
@@ -1349,11 +1378,11 @@ struct SettingsView: View {
                             Image(systemName: "wand.and.stars")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(tokens.primaryAccent)
-                            Text("一键初始化本机托管环境")
+                            Text(L10n.t("settings.core.setup_card.title"))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
                         }
-                        Text("检测到本机尚未初始化 sing-box 托管环境（未安装 LaunchDaemon 或缺少托管核心）。选择一份现有 config.json 即可自动生成独立 0600 配置、写入 Keychain 密钥并安装守护服务。")
+                        Text(L10n.t("settings.core.setup_card.body"))
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.secondaryText)
 
@@ -1365,7 +1394,7 @@ struct SettingsView: View {
                                     if appState.isRunningSetupWizard {
                                         ProgressView().controlSize(.mini).scaleEffect(0.72).frame(width: 12, height: 12)
                                     }
-                                    Text(appState.isRunningSetupWizard ? "正在初始化…" : "一键安装并开启 TUN…")
+                                    Text(appState.isRunningSetupWizard ? L10n.t("panel.banner.setup_initializing") : L10n.t("panel.banner.setup_button"))
                                 }
                             }
                             .buttonStyle(
@@ -1407,20 +1436,26 @@ struct SettingsView: View {
     }
 
     private func coreSafeUpdateCard(tokens: PanelThemeTokens) -> some View {
-        let stepTitles = ["1.SHA256", "2.备份旧核", "3.check", "4.原子重启"]
+        let stepTitles = [
+            L10n.t("settings.core.step.sha256"),
+            L10n.t("settings.core.step.backup"),
+            L10n.t("settings.core.step.check"),
+            L10n.t("settings.core.step.swap")
+        ]
         let completedSteps = appState.coreUpdateSteps.count
 
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 6) {
-                    Text("sing-box 核心安全更新")
+                    Text(L10n.t("settings.core.update.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
+                        .lineLimit(1)
                     Spacer()
                     Button {
                         Task { await appState.checkCoreUpdate(force: true) }
                     } label: {
-                        Text(appState.isCheckingUpdates ? "检查中…" : "立即检查")
+                        Text(appState.isCheckingUpdates ? L10n.t("settings.core.checking") : L10n.t("settings.core.check_now"))
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
                     .font(.system(size: 10, weight: .medium))
@@ -1438,17 +1473,21 @@ struct SettingsView: View {
                 instrumentReadoutWell(tokens: tokens) {
                     VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("当前运行：v\(appState.coreVersion)")
+                            Text(L10n.f("settings.core.current_running", appState.coreVersion))
                                 .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(tokens.isHardware ? tokens.displayPrimaryText : tokens.primaryText)
                             Spacer()
                         }
                         if let latest = appState.latestRelease {
-                            Text("最新稳定版：\(latest.tagName)" + (appState.hasCoreUpdate ? "（可更新）" : "（已是最新）"))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(appState.hasCoreUpdate ? tokens.primaryAccent : (tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText))
+                            Text(
+                                appState.hasCoreUpdate
+                                    ? L10n.f("settings.core.latest_available", latest.tagName)
+                                    : L10n.f("settings.core.latest_up_to_date", latest.tagName)
+                            )
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(appState.hasCoreUpdate ? tokens.primaryAccent : (tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText))
                         } else {
-                            Text("最新稳定版：尚未检查")
+                            Text(L10n.t("settings.core.latest_unchecked"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText)
                         }
@@ -1479,7 +1518,7 @@ struct SettingsView: View {
                     }
 
                     if !appState.coreUpdateSteps.isEmpty {
-                        Button(draft.showCoreStepsDetail ? "收起执行日志" : "查看执行步骤（\(completedSteps) 条）") {
+                        Button(draft.showCoreStepsDetail ? L10n.t("settings.core.hide_steps") : L10n.f("settings.core.show_steps", completedSteps)) {
                             draft.showCoreStepsDetail.toggle()
                         }
                         .buttonStyle(.plain)
@@ -1512,8 +1551,8 @@ struct SettingsView: View {
                             }
                             Text(
                                 appState.hasCoreUpdate
-                                    ? "一键更新至 \(appState.latestRelease?.tagName ?? "最新版")"
-                                    : "重装最新稳定版"
+                                    ? L10n.f("settings.core.update_to", appState.latestRelease?.tagName ?? L10n.t("settings.core.latest_word"))
+                                    : L10n.t("settings.core.reinstall_latest")
                             )
                         }
                     }
@@ -1534,7 +1573,7 @@ struct SettingsView: View {
                     Button {
                         Task { await appState.performCoreRollback() }
                     } label: {
-                        Text(appState.helperStatus?.backupVersion.map { "回滚 (v\($0))" } ?? "回滚旧版")
+                        Text(appState.helperStatus?.backupVersion.map { L10n.f("settings.core.rollback_version", $0) } ?? L10n.t("settings.core.rollback"))
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
                     .font(.system(size: 10.5, weight: .medium))
@@ -1548,7 +1587,7 @@ struct SettingsView: View {
                 cardDivider(tokens: tokens)
 
                 HStack(spacing: 8) {
-                    Text("检查频率")
+                    Text(L10n.t("settings.core.check_frequency"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(tokens.secondaryText)
                     Spacer()
@@ -1565,7 +1604,7 @@ struct SettingsView: View {
                 }
 
                 settingsToggleRow(
-                    title: "菜单栏图标显示更新蓝点",
+                    title: L10n.t("settings.core.show_update_dot"),
                     subtitle: nil,
                     isOn: Binding(
                         get: { appState.showUpdateBadge },
@@ -1575,8 +1614,8 @@ struct SettingsView: View {
                 )
 
                 settingsToggleRow(
-                    title: "自动升级核心",
-                    subtitle: "检测到新核心后在空闲时自动校验替换，失败自动回滚",
+                    title: L10n.t("settings.core.auto_update.title"),
+                    subtitle: L10n.t("settings.core.auto_update.subtitle"),
                     isOn: Binding(
                         get: { appState.coreAutoUpdateEnabled },
                         set: { appState.updateCoreAutoUpdateEnabled($0) }
@@ -1588,7 +1627,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "exclamationmark.circle.fill",
                         tint: tokens.warnAccent,
-                        text: "需先安装本机守护服务后才可自动升级核心，目前仅保留更新提醒",
+                        text: L10n.t("settings.core.auto_update.needs_helper"),
                         tokens: tokens
                     )
                 }
@@ -1597,7 +1636,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "clock.arrow.circlepath",
                         tint: tokens.primaryAccent,
-                        text: "\(Self.displayVersionTag(pendingCore)) 已就绪，关闭窗口空闲后将自动升级",
+                        text: L10n.f("settings.update.pending_idle", Self.displayVersionTag(pendingCore)),
                         tokens: tokens
                     )
                 }
@@ -1606,7 +1645,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "exclamationmark.triangle.fill",
                         tint: tokens.warnAccent,
-                        text: "\(Self.displayVersionTag(failedCore)) 上次自动升级未完成，可手动点击一键更新",
+                        text: L10n.f("settings.core.auto_update.failed_notice", Self.displayVersionTag(failedCore)),
                         tokens: tokens
                     )
                 }
@@ -1645,7 +1684,7 @@ struct SettingsView: View {
                     Image(systemName: "arrow.down.app.fill")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(tokens.primaryAccent)
-                    Text("应用自更新")
+                    Text(L10n.t("settings.app_update.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                     Spacer(minLength: 4)
@@ -1656,7 +1695,7 @@ struct SettingsView: View {
                             if appState.appUpdateCheckState == .checking {
                                 ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 10, height: 10)
                             }
-                            Text(appState.appUpdateCheckState == .checking ? "检查中…" : "检查更新")
+                            Text(appState.appUpdateCheckState == .checking ? L10n.t("settings.core.checking") : L10n.t("settings.app_update.check"))
                         }
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
@@ -1664,7 +1703,7 @@ struct SettingsView: View {
                     .focusEffectDisabled()
                     .disabled(appState.appUpdateCheckState == .checking)
 
-                    Button("更新日志 ↗") {
+                    Button(L10n.t("settings.app_update.changelog")) {
                         NSWorkspace.shared.open(releaseNotesURL)
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
@@ -1678,7 +1717,7 @@ struct SettingsView: View {
                 // Structured Highlights (shown ONLY when a newer version is available)
                 if let formattedNotes, let latest = appState.latestAppUpdate {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("新版本亮点")
+                        Text(L10n.t("settings.app_update.highlights"))
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(tokens.secondaryText)
 
@@ -1696,7 +1735,7 @@ struct SettingsView: View {
                         }
 
                         if formattedNotes.hasMore {
-                            Button("在 GitHub 查看完整变更日志 ↗") {
+                            Button(L10n.t("settings.app_update.full_changelog")) {
                                 NSWorkspace.shared.open(latest.htmlURL)
                             }
                             .buttonStyle(.plain)
@@ -1718,8 +1757,8 @@ struct SettingsView: View {
                 cardDivider(tokens: tokens)
 
                 settingsToggleRow(
-                    title: "自动检查应用更新",
-                    subtitle: "启动后延迟约 5 秒静默检查，此后按核心更新频率节流",
+                    title: L10n.t("settings.app_update.auto_check.title"),
+                    subtitle: L10n.t("settings.app_update.auto_check.subtitle"),
                     isOn: Binding(
                         get: { appState.appAutoCheckEnabled },
                         set: { appState.updateAppAutoCheckEnabled($0) }
@@ -1728,8 +1767,8 @@ struct SettingsView: View {
                 )
 
                 settingsToggleRow(
-                    title: "自动下载并静默升级应用",
-                    subtitle: "窗口关闭空闲后自动免密码替换并重启（需已安装守护服务）",
+                    title: L10n.t("settings.app_update.auto_install.title"),
+                    subtitle: L10n.t("settings.app_update.auto_install.subtitle"),
                     isOn: Binding(
                         get: { appState.appAutoInstallEnabled },
                         set: { appState.updateAppAutoInstallEnabled($0) }
@@ -1743,7 +1782,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "exclamationmark.circle.fill",
                         tint: tokens.warnAccent,
-                        text: "需先安装或升级守护服务（≥ v0.4.0）后才可免密码自动替换，目前仅保留更新角标提醒",
+                        text: L10n.t("settings.app_update.auto_install.needs_helper"),
                         tokens: tokens
                     )
                 }
@@ -1752,7 +1791,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "clock.arrow.circlepath",
                         tint: tokens.primaryAccent,
-                        text: "\(Self.displayVersionTag(pendingApp)) 已就绪，关闭窗口空闲后将自动升级",
+                        text: L10n.f("settings.update.pending_idle", Self.displayVersionTag(pendingApp)),
                         tokens: tokens
                     )
                 }
@@ -1761,7 +1800,7 @@ struct SettingsView: View {
                     inlineNoticeRow(
                         symbol: "exclamationmark.triangle.fill",
                         tint: tokens.warnAccent,
-                        text: "\(Self.displayVersionTag(failedApp)) 上次自动升级未完成，可手动点击立即更新",
+                        text: L10n.f("settings.app_update.auto_install.failed_notice", Self.displayVersionTag(failedApp)),
                         tokens: tokens
                     )
                 }
@@ -1834,9 +1873,9 @@ struct SettingsView: View {
                     .lineLimit(1)
 
                 let pillText: String = {
-                    if appState.appUpdateCheckState == .checking { return "检查中" }
-                    if appState.latestAppUpdate != nil { return "已是最新" }
-                    return "当前版本"
+                    if appState.appUpdateCheckState == .checking { return L10n.t("settings.app_update.pill_checking") }
+                    if appState.latestAppUpdate != nil { return L10n.t("settings.app_update.pill_up_to_date") }
+                    return L10n.t("settings.app_update.pill_current")
                 }()
 
                 Text(pillText)
@@ -1849,12 +1888,12 @@ struct SettingsView: View {
                 Spacer(minLength: 6)
 
                 if let published = appState.latestAppUpdate?.publishedAt {
-                    Text(published.formatted(date: .abbreviated, time: .omitted))
+                    Text(published.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted).locale(L10n.effectiveLocale)))
                         .font(.system(size: 10))
                         .foregroundStyle(mutedLabelColor)
                         .lineLimit(1)
                 } else if let lastChecked = appState.lastAppUpdateCheckDate {
-                    Text("检查于 \(Self.relativeSyncTime(from: lastChecked))")
+                    Text(L10n.f("settings.app_update.checked_at", Self.relativeSyncTime(from: lastChecked)))
                         .font(.system(size: 10))
                         .foregroundStyle(mutedLabelColor)
                         .lineLimit(1)
@@ -1912,36 +1951,36 @@ struct SettingsView: View {
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text("Rule-Set 规则集与 cache.db")
+                    Text(L10n.t("settings.ruleset.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
                     Spacer()
                     if !appState.helperInstalled {
-                        Text("只读")
+                        Text(L10n.t("settings.ruleset.read_only"))
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(tokens.secondaryText)
                     }
                 }
 
                 HStack(spacing: 5) {
-                    TextField("config.json 路径", text: $draft.draftConfigPath)
+                    TextField(L10n.t("settings.ruleset.config_path_placeholder"), text: $draft.draftConfigPath)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 10.5, design: .monospaced))
                         .onSubmit { commitDraftConfigPath() }
 
                     if isDirtyPath {
-                        Button("应用") { commitDraftConfigPath() }
+                        Button(L10n.t("common.apply")) { commitDraftConfigPath() }
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 7, height: 22))
                             .font(.system(size: 10, weight: .semibold))
                             .focusEffectDisabled()
                     }
 
-                    Button("选择…") { chooseConfigFile() }
+                    Button(L10n.t("common.choose_ellipsis")) { chooseConfigFile() }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 22))
                         .font(.system(size: 10, weight: .medium))
                         .focusEffectDisabled()
 
-                    Button("刷新") {
+                    Button(L10n.t("common.refresh")) {
                         commitDraftConfigPath()
                         Task { await appState.refreshRuleSetInspection() }
                     }
@@ -1952,20 +1991,20 @@ struct SettingsView: View {
 
                 if let report = appState.ruleSetReport {
                     HStack(spacing: 6) {
-                        statTile(title: "远程 .srs", value: "\(report.remoteCount)", tokens: tokens)
-                        statTile(title: "本地规则", value: "\(report.localCount)", tokens: tokens)
+                        statTile(title: L10n.t("settings.ruleset.remote_srs"), value: "\(report.remoteCount)", tokens: tokens)
+                        statTile(title: L10n.t("settings.ruleset.local_rules"), value: "\(report.localCount)", tokens: tokens)
                         statTile(
                             title: "cache.db",
                             value: report.cacheFile.exists
-                                ? (report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) } ?? "存在")
-                                : (report.cacheFile.enabled ? "未生成" : "未启用"),
+                                ? (report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) } ?? L10n.t("settings.ruleset.cache_present"))
+                                : (report.cacheFile.enabled ? L10n.t("settings.ruleset.cache_not_generated") : L10n.t("settings.ruleset.cache_disabled")),
                             tokens: tokens
                         )
-                        .help("cache.db 路径：\(report.cacheFile.resolvedPath)")
+                        .help(L10n.f("settings.ruleset.cache_path_help", report.cacheFile.resolvedPath))
                     }
 
                     if report.entries.isEmpty {
-                        Text("配置中未定义 route.rule_set 条目。")
+                        Text(L10n.t("settings.ruleset.empty"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(tokens.secondaryText)
                     } else {
@@ -2010,11 +2049,11 @@ struct SettingsView: View {
 
                         if report.entries.count > 12 {
                             HStack {
-                                Text("共 \(report.entries.count) 条规则集")
+                                Text(L10n.f("settings.ruleset.total_count", report.entries.count))
                                     .font(.system(size: 10))
                                     .foregroundStyle(tokens.secondaryText)
                                 Spacer()
-                                Button(draft.showAllRuleSets ? "收起至前 12 条" : "展开全部 \(report.entries.count) 条") {
+                                Button(draft.showAllRuleSets ? L10n.t("settings.ruleset.collapse_top12") : L10n.f("settings.ruleset.expand_all", report.entries.count)) {
                                     draft.showAllRuleSets.toggle()
                                 }
                                 .buttonStyle(.plain)
@@ -2032,7 +2071,7 @@ struct SettingsView: View {
                 Button {
                     Task { await appState.performRuleSetRefresh() }
                 } label: {
-                    Text(appState.isDaemonBusy ? "执行中…" : "立即刷新规则集（带 cache.db 备份）")
+                    Text(appState.isDaemonBusy ? L10n.t("settings.daemon.running_op") : L10n.t("settings.ruleset.refresh_now"))
                 }
                 .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
                 .font(.system(size: 10.5, weight: .medium))
@@ -2056,14 +2095,14 @@ struct SettingsView: View {
         let subtitleText: String = {
             let timePart: String
             if let syncedAt = appState.lastSyncedAt, appState.lastSyncedRevision > 0 {
-                timePart = "上次同步 \(Self.relativeSyncTime(from: syncedAt))"
+                timePart = L10n.f("settings.sync.last_synced", Self.relativeSyncTime(from: syncedAt))
             } else {
-                timePart = "尚未同步"
+                timePart = L10n.t("settings.sync.never_synced")
             }
             if appState.isFullAutoBidirectionalSyncActive {
-                return "全自动双向同步运行中 · \(timePart)"
+                return L10n.f("settings.sync.auto_running_subtitle", timePart)
             }
-            return "本机：\(appState.syncDeviceName) · \(timePart)"
+            return L10n.f("settings.sync.device_subtitle", appState.syncDeviceName, timePart)
         }()
 
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
@@ -2075,7 +2114,7 @@ struct SettingsView: View {
                         .foregroundStyle(badgeColor)
 
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("多端云同步")
+                        Text(L10n.t("settings.sync.title"))
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
                         Text(subtitleText)
@@ -2097,7 +2136,7 @@ struct SettingsView: View {
                                     if appState.isCloudSyncBusy {
                                         ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 11, height: 11)
                                     }
-                                    Text(appState.isCloudSyncBusy ? "同步中…" : "立即同步")
+                                    Text(appState.isCloudSyncBusy ? L10n.t("settings.sync.syncing") : L10n.t("settings.sync.sync_now"))
                                 }
                             }
                             .buttonStyle(
@@ -2114,13 +2153,13 @@ struct SettingsView: View {
                             .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
 
                             Menu {
-                                Button("上传本机覆盖云端") {
+                                Button(L10n.t("settings.sync.menu.push_overwrite")) {
                                     commitCloudSyncDraftFields()
                                     Task { await appState.pushCloudSync(forceOverwrite: true) }
                                 }
                                 .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
 
-                                Button("从云端拉取应用") {
+                                Button(L10n.t("settings.sync.menu.pull_apply")) {
                                     commitCloudSyncDraftFields()
                                     Task { await appState.pullAndApplyCloudSync() }
                                 }
@@ -2128,22 +2167,22 @@ struct SettingsView: View {
 
                                 Divider()
 
-                                Button("测试连接") {
+                                Button(L10n.t("settings.connection.test_button")) {
                                     commitCloudSyncDraftFields()
                                     Task { await appState.testCloudSyncConnection() }
                                 }
                                 .disabled(appState.isCloudSyncBusy)
 
                                 if appState.syncBackendKind == .icloudDrive {
-                                    Button("在访达中打开同步目录") {
+                                    Button(L10n.t("settings.sync.menu.open_in_finder")) {
                                         openICloudSyncDirectory()
                                     }
 
-                                    Button("更改 iCloud 目录…") {
+                                    Button(L10n.t("settings.sync.menu.change_icloud_dir")) {
                                         chooseICloudSyncDirectory()
                                     }
 
-                                    Button("恢复默认目录") {
+                                    Button(L10n.t("settings.sync.menu.reset_default_dir")) {
                                         draft.draftSyncICloudPath = AppSettings.defaultICloudSyncPath
                                         appState.updateSyncICloudDirectoryPath(AppSettings.defaultICloudSyncPath)
                                     }
@@ -2163,14 +2202,14 @@ struct SettingsView: View {
                             .menuStyle(.borderlessButton)
                             .menuIndicator(.hidden)
                             .fixedSize()
-                            .help("更多云同步操作")
+                            .help(L10n.t("settings.sync.menu.more_help"))
                         }
                     }
                 }
 
                 // Backend Selector Row
                 HStack(spacing: 10) {
-                    Text("同步后端")
+                    Text(L10n.t("settings.sync.backend"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(tokens.secondaryText)
 
@@ -2180,7 +2219,7 @@ struct SettingsView: View {
                         tokens: tokens,
                         height: 26,
                         title: { kind in
-                            kind == .disabled ? "关闭" : kind.displayName
+                            kind == .disabled ? L10n.t("settings.sync.backend_off") : kind.displayName
                         }
                     ) { selected in
                         appState.updateSyncBackendKind(selected)
@@ -2202,7 +2241,7 @@ struct SettingsView: View {
                 } else if appState.syncBackendKind == .webdav {
                     cloudSyncWebDAVSection(tokens: tokens)
                 } else {
-                    Text("开启 iCloud Drive 或 WebDAV 后，可在多台 Mac 间安全同步 App 偏好设置与 sing-box 核心配置（支持 AES-256-GCM 端到端加密）。")
+                    Text(L10n.t("settings.sync.disabled_hint"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(tokens.secondaryText)
                 }
@@ -2222,8 +2261,8 @@ struct SettingsView: View {
                         cloudSyncConflictStrip(conflict: conflict, tokens: tokens)
                     } else if let pending = appState.pendingRemoteCoreSync {
                         cloudSyncPendingStrip(
-                            title: "发现来自「\(pending.deviceName)」的新核心配置（Rev #\(pending.revision) · \(Self.relativeSyncTime(from: pending.updatedAt))）",
-                            buttonTitle: "校验并应用",
+                            title: L10n.f("settings.sync.pending_core_title", pending.deviceName, pending.revision, Self.relativeSyncTime(from: pending.updatedAt)),
+                            buttonTitle: L10n.t("panel.banner.verify_and_apply"),
                             tokens: tokens
                         ) {
                             Task { await appState.applyRemoteCoreConfig() }
@@ -2233,8 +2272,8 @@ struct SettingsView: View {
                               (inspection.hasRemoteAppProfileUpdate && appState.syncIncludeAppProfile)
                                 || (inspection.hasRemoteCoreConfigUpdate && appState.syncIncludeCoreConfig) {
                         cloudSyncPendingStrip(
-                            title: "发现来自「\(remote.deviceName)」的新版本（Rev #\(remote.revision) · \(Self.relativeSyncTime(from: remote.updatedAt))）",
-                            buttonTitle: "校验并应用",
+                            title: L10n.f("settings.sync.pending_version_title", remote.deviceName, remote.revision, Self.relativeSyncTime(from: remote.updatedAt)),
+                            buttonTitle: L10n.t("panel.banner.verify_and_apply"),
                             tokens: tokens
                         ) {
                             Task { await appState.pullAndApplyCloudSync() }
@@ -2254,8 +2293,8 @@ struct SettingsView: View {
     private func cloudSyncICloudStatusStrip(tokens: PanelThemeTokens) -> some View {
         let dotColor: Color = appState.isICloudDriveReady ? tokens.goodAccent : tokens.warnAccent
         let statusLabel = appState.isICloudDriveReady
-            ? "iCloud Drive · 已就绪"
-            : "iCloud Drive · \(appState.iCloudDriveReadyStatus ?? "检测中…")"
+            ? L10n.t("settings.sync.icloud_ready")
+            : L10n.f("settings.sync.icloud_status", appState.iCloudDriveReadyStatus ?? L10n.t("settings.core.checking"))
         let detailSuffix = appState.isCustomICloudSyncDirectory
             ? " · \(appState.iCloudSyncFolderDisplayName)"
             : ""
@@ -2272,7 +2311,7 @@ struct SettingsView: View {
 
             Spacer(minLength: 8)
 
-            Text("同 Apple ID 双 Mac 自动同步\(detailSuffix)")
+            Text("\(L10n.t("settings.sync.icloud_same_apple_id"))\(detailSuffix)")
                 .font(.system(size: 10))
                 .foregroundStyle(tokens.secondaryText)
                 .lineLimit(1)
@@ -2290,10 +2329,10 @@ struct SettingsView: View {
     private func cloudSyncWebDAVSection(tokens: PanelThemeTokens) -> some View {
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
-                Text("服务器目录")
+                Text(L10n.t("settings.sync.webdav.url"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 60, alignment: .leading)
+                    .frame(width: 68, alignment: .leading)
 
                 TextField("https://dav.jianguoyun.com/dav/SingBoxMenuBar/", text: $draft.draftSyncWebDAVURL)
                     .textFieldStyle(.roundedBorder)
@@ -2304,12 +2343,12 @@ struct SettingsView: View {
             }
 
             HStack(spacing: 6) {
-                Text("用户名")
+                Text(L10n.t("settings.sync.webdav.username"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 60, alignment: .leading)
+                    .frame(width: 68, alignment: .leading)
 
-                TextField("WebDAV 账号（如邮箱或 NAS 用户名）", text: $draft.draftSyncWebDAVUsername)
+                TextField(L10n.t("settings.sync.webdav.username_placeholder"), text: $draft.draftSyncWebDAVUsername)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 10.5, design: .monospaced))
                     .onSubmit {
@@ -2318,13 +2357,13 @@ struct SettingsView: View {
             }
 
             HStack(spacing: 6) {
-                Text("密码")
+                Text(L10n.t("settings.sync.webdav.password"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 60, alignment: .leading)
+                    .frame(width: 68, alignment: .leading)
 
                 SecureField(
-                    appState.hasWebDAVPassword ? "已安全存入 Keychain（留空保持不变）" : "应用密码（仅存入本机 Keychain）",
+                    appState.hasWebDAVPassword ? L10n.t("settings.sync.webdav.password_stored") : L10n.t("settings.sync.webdav.password_placeholder"),
                     text: $draft.draftSyncWebDAVPassword
                 )
                 .textFieldStyle(.roundedBorder)
@@ -2347,7 +2386,7 @@ struct SettingsView: View {
                     .background(tokens.goodAccent.opacity(tokens.isDark ? 0.18 : 0.12), in: Capsule())
                 }
 
-                Button("保存并测试") {
+                Button(L10n.t("settings.sync.webdav.save_test")) {
                     saveAndTestWebDAV()
                 }
                 .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 9, height: 22))
@@ -2357,10 +2396,10 @@ struct SettingsView: View {
                 .disabled(appState.isCloudSyncBusy || draft.draftSyncWebDAVURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if appState.hasWebDAVPassword {
-                    Button("清除", role: .destructive) {
+                    Button(L10n.t("common.clear"), role: .destructive) {
                         do {
                             try appState.clearWebDAVPassword()
-                            draft.webdavPasswordFeedback = (true, "已从 Keychain 清除 WebDAV 密码")
+                            draft.webdavPasswordFeedback = (true, L10n.t("settings.sync.webdav.password_cleared"))
                         } catch {
                             draft.webdavPasswordFeedback = (false, error.localizedDescription)
                         }
@@ -2384,7 +2423,7 @@ struct SettingsView: View {
             do {
                 try appState.saveWebDAVPassword(pwd)
                 draft.draftSyncWebDAVPassword = ""
-                draft.webdavPasswordFeedback = (true, "WebDAV 凭据已安全存入 Keychain")
+                draft.webdavPasswordFeedback = (true, L10n.t("settings.sync.webdav.password_saved"))
             } catch {
                 draft.webdavPasswordFeedback = (false, error.localizedDescription)
                 return
@@ -2396,8 +2435,8 @@ struct SettingsView: View {
     private func cloudSyncEncryptionSection(tokens: PanelThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
-                title: "云端同步加密",
-                subtitle: "云端只存密文；多台 Mac 填入同一同步口令即可自动同步",
+                title: L10n.t("settings.sync.encryption.title"),
+                subtitle: L10n.t("settings.sync.encryption.subtitle"),
                 isOn: Binding(
                     get: { appState.syncEncryptionEnabled },
                     set: { appState.updateSyncEncryptionEnabled($0) }
@@ -2412,14 +2451,14 @@ struct SettingsView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(tokens.goodAccent)
 
-                        Text("同步口令已就绪（系统钥匙串安全保存）")
+                        Text(L10n.t("settings.sync.passphrase.ready"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(tokens.primaryText)
                             .lineLimit(1)
 
                         Spacer(minLength: 6)
 
-                        Button("复制口令") {
+                        Button(L10n.t("settings.sync.passphrase.copy")) {
                             let res = appState.copySyncPassphraseToClipboard()
                             draft.syncPassphraseFeedback = res
                         }
@@ -2427,7 +2466,7 @@ struct SettingsView: View {
                         .font(.system(size: 10, weight: .medium))
                         .focusEffectDisabled()
 
-                        Button("更换") {
+                        Button(L10n.t("settings.sync.passphrase.change")) {
                             draft.draftSyncPassphrase = ""
                             draft.syncPassphraseFeedback = nil
                             draft.isEditingSyncPassphrase = true
@@ -2445,14 +2484,14 @@ struct SettingsView: View {
                     )
                 } else {
                     HStack(spacing: 6) {
-                        SecureField("粘贴另一台 Mac 的同步口令", text: $draft.draftSyncPassphrase)
+                        SecureField(L10n.t("settings.sync.passphrase.placeholder"), text: $draft.draftSyncPassphrase)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 10.5, design: .monospaced))
                             .onSubmit {
                                 enableDraftSyncPassphrase()
                             }
 
-                        Button("启用") {
+                        Button(L10n.t("settings.sync.passphrase.enable")) {
                             enableDraftSyncPassphrase()
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
@@ -2462,7 +2501,7 @@ struct SettingsView: View {
                         .disabled(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .opacity(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
 
-                        Button("一键生成并复制") {
+                        Button(L10n.t("settings.sync.passphrase.generate")) {
                             let res = appState.generateAndEnableSyncPassphrase()
                             draft.draftSyncPassphrase = ""
                             draft.syncPassphraseFeedback = res
@@ -2476,7 +2515,7 @@ struct SettingsView: View {
                         .focusEffectDisabled()
 
                         if draft.isEditingSyncPassphrase && appState.hasSyncPassphrase {
-                            Button("取消") {
+                            Button(L10n.t("common.cancel")) {
                                 draft.draftSyncPassphrase = ""
                                 draft.isEditingSyncPassphrase = false
                             }
@@ -2501,7 +2540,7 @@ struct SettingsView: View {
             try appState.saveSyncPassphrase(phrase)
             draft.draftSyncPassphrase = ""
             draft.isEditingSyncPassphrase = false
-            draft.syncPassphraseFeedback = (true, "同步口令已加密存入系统钥匙串并启用")
+            draft.syncPassphraseFeedback = (true, L10n.t("settings.sync.passphrase.saved_enabled"))
         } catch {
             draft.syncPassphraseFeedback = (false, error.localizedDescription)
         }
@@ -2510,8 +2549,8 @@ struct SettingsView: View {
     private func cloudSyncScopeSection(tokens: PanelThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
-                title: "同步 App 偏好设置",
-                subtitle: "主题、分组排序与订阅源，修改后自动后台同步",
+                title: L10n.t("settings.sync.scope.app_profile.title"),
+                subtitle: L10n.t("settings.sync.scope.app_profile.subtitle"),
                 isOn: Binding(
                     get: { appState.syncIncludeAppProfile },
                     set: { appState.updateSyncIncludeAppProfile($0) }
@@ -2520,8 +2559,8 @@ struct SettingsView: View {
             )
 
             settingsToggleRow(
-                title: "同步 sing-box 核心配置",
-                subtitle: "节点与路由规则，保留本机 API 密钥；本机改动自动推送，远端更新空闲时自动校验重载",
+                title: L10n.t("settings.sync.scope.core_config.title"),
+                subtitle: L10n.t("settings.sync.scope.core_config.subtitle"),
                 isOn: Binding(
                     get: { appState.syncIncludeCoreConfig },
                     set: { appState.updateSyncIncludeCoreConfig($0) }
@@ -2531,8 +2570,8 @@ struct SettingsView: View {
 
             if appState.syncIncludeCoreConfig && (!appState.helperInstalled || appState.helperNeedsUpgrade) {
                 let helperWarningText = appState.helperInstalled
-                    ? "当前守护服务版本（v\(appState.helperStatus?.helperVersion ?? "旧版")）低于 \(HelperConstants.helperVersion)，升级后即可安全同步核心配置"
-                    : "尚未安装本机守护服务，安装后即可安全读写核心配置"
+                    ? L10n.f("settings.sync.helper_outdated_warning", appState.helperStatus?.helperVersion ?? L10n.t("common.legacy_version"), HelperConstants.helperVersion)
+                    : L10n.t("settings.sync.helper_uninstalled_warning")
 
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.circle.fill")
@@ -2547,7 +2586,7 @@ struct SettingsView: View {
                     Spacer(minLength: 4)
 
                     if appState.helperInstalled {
-                        Button(appState.isUpgradingHelper ? "升级中…" : "升级守护服务") {
+                        Button(appState.isUpgradingHelper ? L10n.t("settings.daemon.upgrading") : L10n.t("settings.daemon.upgrade_button")) {
                             Task { await appState.upgradeHelperIfNeeded() }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 21))
@@ -2555,7 +2594,7 @@ struct SettingsView: View {
                         .focusEffectDisabled()
                         .disabled(appState.isUpgradingHelper || appState.isDaemonBusy)
                     } else {
-                        Button("一键安装") {
+                        Button(L10n.t("settings.sync.one_click_install")) {
                             Task { await appState.runOneClickSetupWizard() }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 21))
@@ -2576,8 +2615,8 @@ struct SettingsView: View {
             DisclosureGroup(isExpanded: $draft.showCloudSyncAdvanced) {
                 VStack(alignment: .leading, spacing: 8) {
                     settingsToggleRow(
-                        title: "远端有新核心配置时在空闲时自动校验重载",
-                        subtitle: "关闭后仅在顶部提示，需手动点击「校验并应用」",
+                        title: L10n.t("settings.sync.adv.auto_apply_core.title"),
+                        subtitle: L10n.t("settings.sync.adv.auto_apply_core.subtitle"),
                         isOn: Binding(
                             get: { appState.syncAutoApplyCoreConfig },
                             set: { appState.updateSyncAutoApplyCoreConfig($0) }
@@ -2587,8 +2626,8 @@ struct SettingsView: View {
                     )
 
                     settingsToggleRow(
-                        title: "后台自动检查云端更新",
-                        subtitle: "目录监听实时感知，外加每 3 分钟轻量兜底检测",
+                        title: L10n.t("settings.sync.adv.auto_check.title"),
+                        subtitle: L10n.t("settings.sync.adv.auto_check.subtitle"),
                         isOn: Binding(
                             get: { appState.syncAutoCheckEnabled },
                             set: { appState.updateSyncAutoCheckEnabled($0) }
@@ -2597,8 +2636,8 @@ struct SettingsView: View {
                     )
 
                     settingsToggleRow(
-                        title: "远端新偏好静默应用",
-                        subtitle: "检测到云端偏好变化时自动刷新主题与分组，不中断连接",
+                        title: L10n.t("settings.sync.adv.auto_apply_app.title"),
+                        subtitle: L10n.t("settings.sync.adv.auto_apply_app.subtitle"),
                         isOn: Binding(
                             get: { appState.syncAutoApplyAppProfile },
                             set: { appState.updateSyncAutoApplyAppProfile($0) }
@@ -2609,7 +2648,7 @@ struct SettingsView: View {
                 }
                 .padding(.top, 6)
             } label: {
-                Text("高级选项")
+                Text(L10n.t("settings.sync.adv.title"))
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
             }
@@ -2623,14 +2662,14 @@ struct SettingsView: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(tokens.warnAccent)
-                Text("检测到版本冲突：云端已被「\(conflict.remoteDeviceName)」更新至 Rev #\(conflict.remoteRevision)（\(Self.relativeSyncTime(from: conflict.remoteUpdatedAt))）")
+                Text(L10n.f("settings.sync.conflict_title", conflict.remoteDeviceName, conflict.remoteRevision, Self.relativeSyncTime(from: conflict.remoteUpdatedAt)))
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(tokens.primaryText)
                     .lineLimit(2)
             }
 
             HStack(spacing: 7) {
-                Button("改用云端覆盖本机") {
+                Button(L10n.t("settings.sync.conflict.use_remote")) {
                     Task { await appState.pullAndApplyCloudSync() }
                 }
                 .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 9, height: 22))
@@ -2638,7 +2677,7 @@ struct SettingsView: View {
                 .focusEffectDisabled()
                 .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
 
-                Button("仍用本机覆盖云端") {
+                Button(L10n.t("settings.sync.conflict.use_local")) {
                     Task { await appState.pushCloudSync(forceOverwrite: true) }
                 }
                 .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, horizontalPadding: 9, height: 22))
@@ -2677,7 +2716,7 @@ struct SettingsView: View {
 
             Spacer(minLength: 4)
 
-            Button(appState.isCloudSyncBusy ? "应用中…" : buttonTitle) {
+            Button(appState.isCloudSyncBusy ? L10n.t("panel.banner.applying") : buttonTitle) {
                 action()
             }
             .buttonStyle(
@@ -2726,9 +2765,9 @@ struct SettingsView: View {
 
     private static func relativeSyncTime(from date: Date) -> String {
         let elapsed = max(0, Date().timeIntervalSince(date))
-        if elapsed < 60 { return "刚刚" }
+        if elapsed < 60 { return L10n.t("common.just_now") }
         let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.locale = L10n.effectiveLocale
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
     }
@@ -2746,10 +2785,10 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 11) {
                     HStack(alignment: .center, spacing: 14) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("主面板流量条实时预览")
+                            Text(L10n.t("settings.sub.preview.title"))
                                 .font(.system(size: 13, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
-                            Text("切换下方开关立即生效并持久化，预览区同步反映当前主题样式")
+                            Text(L10n.t("settings.sub.preview.subtitle"))
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(tokens.secondaryText)
                         }
@@ -2758,7 +2797,7 @@ struct SettingsView: View {
 
                         HStack(spacing: 12) {
                             HStack(spacing: 6) {
-                                Text("显示配额条")
+                                Text(L10n.t("settings.sub.show_quota_bars"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(tokens.secondaryText)
                                 Toggle(
@@ -2774,7 +2813,7 @@ struct SettingsView: View {
                             }
 
                             HStack(spacing: 6) {
-                                Text("显示会话条")
+                                Text(L10n.t("settings.sub.show_session_bar"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(tokens.secondaryText)
                                 Toggle(
@@ -2809,7 +2848,7 @@ struct SettingsView: View {
             ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 12) {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(alignment: .center) {
-                        Text("VPS / 订阅流量源（支持多源并行展示）")
+                        Text(L10n.t("settings.sub.sources.title"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
                         Spacer()
@@ -2823,7 +2862,7 @@ struct SettingsView: View {
                                         .scaleEffect(0.7)
                                         .frame(width: 11, height: 11)
                                 }
-                                Text(appState.isFetchingSubscriptionQuota ? "查询中…" : "立即全部查询")
+                                Text(appState.isFetchingSubscriptionQuota ? L10n.t("settings.sub.querying") : L10n.t("settings.sub.query_all"))
                             }
                         }
                         .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 23))
@@ -2839,10 +2878,10 @@ struct SettingsView: View {
                                 .font(.system(size: 14))
                                 .foregroundStyle(tokens.tertiaryText)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("尚未配置 VPS 或订阅流量源")
+                                Text(L10n.t("settings.sub.sources.empty_title"))
                                     .font(.system(size: 11.5, weight: .medium))
                                     .foregroundStyle(tokens.primaryText)
-                                Text("添加后优先通过 HEAD 仅读取 Subscription-Userinfo 响应头（零正文落盘），在主面板以紧凑条展示。")
+                                Text(L10n.t("settings.sub.sources.empty_subtitle"))
                                     .font(.system(size: 10.5))
                                     .foregroundStyle(tokens.secondaryText)
                             }
@@ -2872,14 +2911,14 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 11) {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 9) {
-                        Text("添加新流量源")
+                        Text(L10n.t("settings.sub.add.title"))
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
 
-                        TextField("名称（如 US-West-01 / SG-Auto）", text: $draft.draftNewSourceName)
+                        TextField(L10n.t("settings.sub.add.name_placeholder"), text: $draft.draftNewSourceName)
                             .textFieldStyle(.roundedBorder)
 
-                        TextField("订阅地址 URL（http:// 或 https://）", text: $draft.draftNewSourceURL)
+                        TextField(L10n.t("settings.sub.add.url_placeholder"), text: $draft.draftNewSourceURL)
                             .textFieldStyle(.roundedBorder)
                             .font(.system(size: 11, design: .monospaced))
                             .onSubmit {
@@ -2887,12 +2926,12 @@ struct SettingsView: View {
                             }
 
                         if !isValidNewURL {
-                            inlineFeedbackRow(success: false, text: "URL 格式无效：仅支持 http:// 或 https:// 完整地址", tokens: tokens)
+                            inlineFeedbackRow(success: false, text: L10n.t("settings.sub.add.invalid_url"), tokens: tokens)
                         }
 
                         HStack {
                             Spacer()
-                            Button("添加") {
+                            Button(L10n.t("common.add")) {
                                 addDraftSubscriptionSource()
                             }
                             .buttonStyle(
@@ -2914,22 +2953,22 @@ struct SettingsView: View {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 7) {
-                            Text("全局订阅 Keychain Token")
+                            Text(L10n.t("settings.sub.token.title"))
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
                             keychainStatusBadge(stored: appState.hasStoredSubscriptionToken, tokens: tokens)
                             Spacer()
                         }
 
-                        SecureField("可选 Bearer Token（加密存入 Keychain，永不回显）", text: $draft.draftSubToken)
+                        SecureField(L10n.t("settings.sub.token.placeholder"), text: $draft.draftSubToken)
                             .textFieldStyle(.roundedBorder)
 
                         HStack(spacing: 7) {
-                            Button("存入 Token") {
+                            Button(L10n.t("settings.sub.token.save")) {
                                 do {
                                     try appState.saveSubscriptionToken(draft.draftSubToken)
                                     draft.draftSubToken = ""
-                                    draft.subTokenFeedback = "Token 已加密写入 macOS Keychain"
+                                    draft.subTokenFeedback = L10n.t("settings.sub.token.saved_feedback")
                                 } catch {
                                     draft.subTokenFeedback = error.localizedDescription
                                 }
@@ -2941,9 +2980,9 @@ struct SettingsView: View {
                             .opacity(draft.draftSubToken.isEmpty ? 0.45 : 1.0)
 
                             if appState.hasStoredSubscriptionToken {
-                                Button("清除 Token", role: .destructive) {
+                                Button(L10n.t("settings.sub.token.clear"), role: .destructive) {
                                     try? appState.clearSubscriptionToken()
-                                    draft.subTokenFeedback = "已清除 Keychain 中的订阅 Token"
+                                    draft.subTokenFeedback = L10n.t("settings.sub.token.cleared_feedback")
                                 }
                                 .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, height: 23))
                                 .font(.system(size: 10.5, weight: .semibold))
@@ -2960,12 +2999,12 @@ struct SettingsView: View {
 
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("自动刷新频率")
+                                Text(L10n.t("settings.sub.refresh_freq"))
                                     .font(.system(size: 11, weight: .medium))
                                     .foregroundStyle(tokens.secondaryText)
                                 Spacer()
                                 if let fetched = appState.lastSubscriptionFetchDate {
-                                    Text("上次：\(fetched.formatted(date: .abbreviated, time: .shortened))")
+                                    Text(L10n.f("settings.sub.last_fetched", fetched.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(L10n.effectiveLocale))))
                                         .font(.system(size: 10))
                                         .foregroundStyle(tokens.tertiaryText)
                                 }
@@ -2994,7 +3033,7 @@ struct SettingsView: View {
         appState.addSubscriptionSource(name: name, urlString: url)
         draft.draftNewSourceName = ""
         draft.draftNewSourceURL = ""
-        draft.subTokenFeedback = "已添加流量源，正在查询余量…"
+        draft.subTokenFeedback = L10n.t("settings.sub.added_querying")
         Task { await appState.refreshSubscriptionQuota(force: true) }
     }
 
@@ -3015,11 +3054,11 @@ struct SettingsView: View {
                     if let snapshot {
                         sourceSnapshotBadge(snapshot, tokens: tokens)
                     } else if !source.enabled {
-                        Text("已停用")
+                        Text(L10n.t("settings.sub.status_disabled"))
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(tokens.tertiaryText)
                     } else {
-                        Text("待查询")
+                        Text(L10n.t("settings.sub.status_pending"))
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(tokens.secondaryText)
                     }
@@ -3048,8 +3087,8 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .disabled(isFirstSource)
-                .accessibilityLabel("上移")
-                .help("上移")
+                .accessibilityLabel(L10n.t("common.move_up"))
+                .help(L10n.t("common.move_up"))
 
                 Button {
                     appState.moveSubscriptionSourceDown(id: source.id)
@@ -3063,8 +3102,8 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .focusEffectDisabled()
                 .disabled(isLastSource)
-                .accessibilityLabel("下移")
-                .help("下移")
+                .accessibilityLabel(L10n.t("common.move_down"))
+                .help(L10n.t("common.move_down"))
             }
 
             Toggle(
@@ -3094,7 +3133,7 @@ struct SettingsView: View {
             }
             .buttonStyle(.plain)
             .focusEffectDisabled()
-            .help("删除此流量源")
+            .help(L10n.t("settings.sub.delete_source_help"))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8.5)
@@ -3114,15 +3153,15 @@ struct SettingsView: View {
                 .background(tint.opacity(tokens.isDark ? 0.18 : 0.13), in: Capsule())
                 .foregroundStyle(tint)
         case .loading:
-            Text("查询中…")
+            Text(L10n.t("settings.sub.querying"))
                 .font(.system(size: 9.5))
                 .foregroundStyle(tokens.secondaryText)
         case .unavailable:
-            Text("无用量头")
+            Text(L10n.t("settings.sub.status_no_header"))
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(tokens.warnAccent)
         case .failed(let msg):
-            Text("查询失败")
+            Text(L10n.t("settings.sub.status_failed"))
                 .font(.system(size: 9.5, weight: .medium))
                 .foregroundStyle(tokens.dangerAccent)
                 .help(msg)
@@ -3138,12 +3177,12 @@ struct SettingsView: View {
         let valueColor = tokens.isHardware ? tokens.displayPrimaryText : tokens.primaryText
 
         VStack(alignment: .leading, spacing: 7) {
-            Text(tokens.isHardware ? "QUOTA PREVIEW" : "订阅流量配额预览")
+            Text(tokens.isHardware ? "QUOTA PREVIEW" : L10n.t("settings.sub.quota_preview_title"))
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(labelColor)
 
             if !appState.showQuotaBars {
-                Text("配额进度条已关闭（可在右上方开关开启）。")
+                Text(L10n.t("settings.sub.quota_bars_off"))
                     .font(.system(size: 11))
                     .foregroundStyle(labelColor)
             } else if !validSnapshots.isEmpty {
@@ -3154,7 +3193,7 @@ struct SettingsView: View {
                             let percent = Int(round(ratio * 100.0))
                             let expirySuffix: String = {
                                 guard let days = info.remainingDays() else { return "" }
-                                return days > 0 ? " · 剩 \(days) 天" : " · 已到期"
+                                return days > 0 ? L10n.f("panel.quota.days_left", days) : L10n.t("panel.quota.expired")
                             }()
 
                             VStack(spacing: 4) {
@@ -3183,23 +3222,23 @@ struct SettingsView: View {
             } else if appState.isFetchingSubscriptionQuota {
                 HStack(spacing: 7) {
                     ProgressView().controlSize(.mini).scaleEffect(0.75).frame(width: 12, height: 12)
-                    Text("正在并发查询已启用流量源…")
+                    Text(L10n.t("settings.sub.querying_enabled"))
                         .font(.system(size: 11))
                         .foregroundStyle(labelColor)
                 }
             } else if !appState.hasEnabledSubscriptionSources {
-                Text("当前未启用任何流量源。")
+                Text(L10n.t("settings.sub.no_enabled_sources"))
                     .font(.system(size: 11))
                     .foregroundStyle(labelColor)
             } else {
                 let reasonText: String = {
                     if case .failed(let msg) = appState.subscriptionQuotaState {
-                        return "查询失败：\(msg)"
+                        return L10n.f("settings.sub.query_failed_detail", msg)
                     }
                     if case .unavailable(let reason) = appState.subscriptionQuotaState {
                         return reason
                     }
-                    return "尚未获取有效配额，点击下方「立即全部查询」刷新。"
+                    return L10n.t("settings.sub.no_quota_yet")
                 }()
                 Text(reasonText)
                     .font(.system(size: 10.5))
@@ -3219,14 +3258,14 @@ struct SettingsView: View {
         let valueColor = tokens.isHardware ? tokens.displayPrimaryText : tokens.primaryText
 
         VStack(alignment: .leading, spacing: 7) {
-            Text(tokens.isHardware ? "SESSION TRAFFIC" : "本次会话流量预览")
+            Text(tokens.isHardware ? "SESSION TRAFFIC" : L10n.t("settings.sub.session_preview_title"))
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(labelColor)
 
             if appState.showSessionTraffic {
                 VStack(spacing: 5) {
                     HStack {
-                        Text("本次会话")
+                        Text(L10n.t("panel.session_traffic"))
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(labelColor)
                         Spacer()
@@ -3248,7 +3287,7 @@ struct SettingsView: View {
                     )
                 }
             } else {
-                Text("本次会话流量条已关闭（可在右上方开关开启）。")
+                Text(L10n.t("settings.sub.session_bar_off"))
                     .font(.system(size: 11))
                     .foregroundStyle(labelColor)
             }
@@ -3366,8 +3405,8 @@ struct SettingsView: View {
         return trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? trimmed : "v\(trimmed)"
     }
 
-    private func keychainStatusBadge(stored: Bool, storedLabel: String = "已存储", tokens: PanelThemeTokens) -> some View {
-        let label = stored ? storedLabel : "未设置"
+    private func keychainStatusBadge(stored: Bool, storedLabel: String? = nil, tokens: PanelThemeTokens) -> some View {
+        let label = stored ? (storedLabel ?? L10n.t("settings.badge.stored")) : L10n.t("settings.badge.not_set")
         let color: Color = stored ? tokens.goodAccent : tokens.secondaryText
         return Text(label)
             .font(.system(size: 9.5, weight: .semibold))
@@ -3382,14 +3421,14 @@ struct SettingsView: View {
         let color: Color
         if appState.helperInstalled {
             if appState.helperStatus?.running == true {
-                label = "已安装 · 运行中"
+                label = L10n.t("settings.daemon.badge.running")
                 color = tokens.goodAccent
             } else {
-                label = "已安装 · 已停止"
+                label = L10n.t("settings.daemon.badge.stopped")
                 color = tokens.warnAccent
             }
         } else {
-            label = "未安装"
+            label = L10n.t("settings.daemon.badge.not_installed")
             color = tokens.secondaryText
         }
         return Text(label)
@@ -3416,7 +3455,7 @@ struct SettingsView: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "选择 sing-box config.json 文件或所在目录（仅只读解析）"
+        panel.message = L10n.t("settings.picker.config_message")
         if panel.runModal() == .OK, let url = panel.url {
             draft.draftConfigPath = url.path
             appState.updateConfigPath(url.path)
@@ -3445,7 +3484,7 @@ struct SettingsView: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "选择 iCloud Drive 云同步目录"
+        panel.message = L10n.t("settings.picker.icloud_message")
         let currentExpanded = (appState.syncICloudDirectoryPath as NSString).expandingTildeInPath
         let currentURL = URL(fileURLWithPath: currentExpanded, isDirectory: true)
         if FileManager.default.fileExists(atPath: currentURL.path) {

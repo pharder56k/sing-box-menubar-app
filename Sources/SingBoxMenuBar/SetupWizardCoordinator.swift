@@ -86,7 +86,7 @@ final class SetupWizardCoordinator {
     ///    (Touch ID / admin password, zero `sudoers`) to migrate config, store Keychain secret, and install LaunchDaemon.
     func runInteractiveSetup() async -> SetupWizardResult {
         guard let assets = locateBundledAssets() else {
-            return .failed("未在应用包内找到完整安装脚本或 SingBoxHelper，请使用 ./scripts/package-app.sh 重新打包。")
+            return .failed(L10n.t("wizard.missing_assets"))
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -120,7 +120,7 @@ final class SetupWizardCoordinator {
         do {
             appleScriptSource = try SetupCommandBuilder.buildAppleScriptSource(plan: plan)
         } catch {
-            return .failed("构造安装命令失败：\(error.localizedDescription)")
+            return .failed(L10n.f("wizard.build_install_cmd_failed", error.localizedDescription))
         }
 
         return await Task.detached(priority: .userInitiated) {
@@ -134,7 +134,7 @@ final class SetupWizardCoordinator {
     /// under a single administrator-privileges prompt.
     func runPrivilegedDaemonUpgrade() async -> SetupWizardResult {
         guard let assets = locateBundledAssets() else {
-            return .failed("未在应用包内找到完整安装脚本或 SingBoxHelper，请使用 ./scripts/package-app.sh 重新打包。")
+            return .failed(L10n.t("wizard.missing_assets"))
         }
 
         NSApp.activate(ignoringOtherApps: true)
@@ -147,7 +147,7 @@ final class SetupWizardCoordinator {
                 allowedUID: getuid()
             )
         } catch {
-            return .failed("构造守护服务升级命令失败：\(error.localizedDescription)")
+            return .failed(L10n.f("wizard.build_upgrade_cmd_failed", error.localizedDescription))
         }
 
         return await Task.detached(priority: .userInitiated) {
@@ -157,9 +157,9 @@ final class SetupWizardCoordinator {
 
     private func pickConfigJSON() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选择现有 sing-box 配置文件"
-        panel.message = "请选择一份现有 config.json（仅只读读取，不会修改原文件；将自动生成独立托管配置与随机 Keychain 密钥）"
-        panel.prompt = "选择配置"
+        panel.title = L10n.t("wizard.pick_config.title")
+        panel.message = L10n.t("wizard.pick_config.message")
+        panel.prompt = L10n.t("wizard.pick_config.prompt")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -173,9 +173,9 @@ final class SetupWizardCoordinator {
 
     private func pickSingBoxBinary() -> URL? {
         let panel = NSOpenPanel()
-        panel.title = "选择 sing-box 核心二进制"
-        panel.message = "当前安装包未内嵌离线 sing-box 核心，请选择本机 arm64 sing-box 可执行文件（安装后将自动托管至独立目录）"
-        panel.prompt = "选择核心"
+        panel.title = L10n.t("wizard.pick_core.title")
+        panel.message = L10n.t("wizard.pick_core.message")
+        panel.prompt = L10n.t("wizard.pick_core.prompt")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
@@ -197,7 +197,7 @@ final class SetupWizardCoordinator {
         do {
             try process.run()
         } catch {
-            return .failed("无法启动管理员授权向导（osascript）：\(error.localizedDescription)")
+            return .failed(L10n.f("wizard.osascript_launch_failed", error.localizedDescription))
         }
 
         if let data = source.data(using: .utf8) {
@@ -213,7 +213,7 @@ final class SetupWizardCoordinator {
         let stderrText = String(data: stderrData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         if process.terminationStatus == 0 {
-            return .succeeded(stdoutText.isEmpty ? "托管环境安装完成" : stdoutText)
+            return .succeeded(stdoutText.isEmpty ? L10n.t("wizard.install_complete") : stdoutText)
         }
 
         // macOS user-cancelled privilege prompt returns AppleScript error -128.
@@ -222,6 +222,6 @@ final class SetupWizardCoordinator {
         }
 
         let detail = stderrText.isEmpty ? "exit code \(process.terminationStatus)" : stderrText
-        return .failed("一键安装失败：\(detail)")
+        return .failed(L10n.f("wizard.install_failed", detail))
     }
 }

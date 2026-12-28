@@ -51,8 +51,8 @@ public enum TakeoverMode: String, Codable, CaseIterable, Identifiable, Sendable 
 
     public var displayName: String {
         switch self {
-        case .tun: return "TUN"
-        case .systemProxy: return "系统代理"
+        case .tun: return L10n.t("takeover.tun")
+        case .systemProxy: return L10n.t("takeover.system_proxy")
         }
     }
 
@@ -119,17 +119,17 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
     public var errorDescription: String? {
         switch self {
         case .unknownCommand(let cmd):
-            return "不支持的守护命令：\(cmd)"
+            return L10n.f("helper_error.unknown_command", cmd)
         case .invalidTargetVersion(let ver):
-            return "非法版本号参数（已拒绝）：\(ver)"
+            return L10n.f("helper_error.invalid_target_version", ver)
         case .missingTakeoverMode:
-            return "切换接管模式缺少有效的 mode 参数（需为 tun 或 system_proxy）"
+            return L10n.t("helper_error.missing_takeover_mode")
         case .missingStagedConfigPath:
-            return "配置导出或应用缺少有效的 stagedConfigPath 参数"
+            return L10n.t("helper_error.missing_staged_config_path")
         case .messageTooLarge(let bytes):
-            return "请求消息超出大小限制（\(bytes) bytes）"
+            return L10n.f("helper_error.message_too_large", bytes)
         case .invalidFraming(let reason):
-            return "协议帧格式无效：\(reason)"
+            return L10n.f("helper_error.invalid_framing", reason)
         }
     }
 }
@@ -398,7 +398,7 @@ public enum HelperWireCodec {
             slice.removeLast()
         }
         guard !slice.isEmpty else {
-            throw HelperProtocolValidationError.invalidFraming("空消息")
+            throw HelperProtocolValidationError.invalidFraming(L10n.t("helper_error.empty_message"))
         }
         do {
             return try makeDecoder().decode(type, from: slice)
