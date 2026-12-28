@@ -8,10 +8,11 @@ public enum HelperConstants {
     /// excludes virtual/tunnel/bridge services from TUN DNS adoption; 0.5.1
     /// added privileged `export-config` / `apply-config` for cloud config sync;
     /// 0.6.8 preserves sing-box 1.14 `services[type=="api"]` during config sync
-    /// and enforces loopback validation on API service `listen`);
+    /// and enforces loopback validation on API service `listen`; 0.6.9 validates
+    /// self-updates from official release DMGs and adds takeover recovery.
     /// the App compares the installed daemon's reported version against it to
     /// offer a one-click daemon upgrade.
-    public static let helperVersion = "0.6.8"
+    public static let helperVersion = "0.6.9"
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)
@@ -141,6 +142,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
     public let targetVersion: String?
     public let mode: TakeoverMode?
     public let stagedAppPath: String?
+    public let stagedDMGPath: String?
     public let expectedVersion: String?
     public let stagedConfigPath: String?
     public let preserveLocalAPI: Bool?
@@ -150,6 +152,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         targetVersion: String? = nil,
         mode: TakeoverMode? = nil,
         stagedAppPath: String? = nil,
+        stagedDMGPath: String? = nil,
         expectedVersion: String? = nil,
         stagedConfigPath: String? = nil,
         preserveLocalAPI: Bool? = nil
@@ -158,6 +161,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         self.targetVersion = targetVersion
         self.mode = mode
         self.stagedAppPath = stagedAppPath
+        self.stagedDMGPath = stagedDMGPath
         self.expectedVersion = expectedVersion
         self.stagedConfigPath = stagedConfigPath
         self.preserveLocalAPI = preserveLocalAPI
@@ -168,6 +172,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         targetVersion: String? = nil,
         mode: TakeoverMode? = nil,
         stagedAppPath: String? = nil,
+        stagedDMGPath: String? = nil,
         expectedVersion: String? = nil,
         stagedConfigPath: String? = nil,
         preserveLocalAPI: Bool? = nil
@@ -176,6 +181,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         self.targetVersion = targetVersion
         self.mode = mode
         self.stagedAppPath = stagedAppPath
+        self.stagedDMGPath = stagedDMGPath
         self.expectedVersion = expectedVersion
         self.stagedConfigPath = stagedConfigPath
         self.preserveLocalAPI = preserveLocalAPI
@@ -212,9 +218,13 @@ public struct HelperRequest: Codable, Equatable, Sendable {
             return .failure(.missingTakeoverMode)
         }
         if parsed == .installAppUpdate {
-            let trimmedPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedAppPath = (stagedAppPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedDMGPath = (stagedDMGPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let trimmedVersion = (expectedVersion ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedPath.isEmpty || trimmedVersion.isEmpty || !Self.isValidVersionTag(trimmedVersion) {
+            if trimmedAppPath.isEmpty && trimmedDMGPath.isEmpty {
+                return .failure(.invalidTargetVersion(trimmedVersion))
+            }
+            if !trimmedVersion.isEmpty && !Self.isValidVersionTag(trimmedVersion) {
                 return .failure(.invalidTargetVersion(trimmedVersion))
             }
         }

@@ -2375,7 +2375,9 @@ struct SettingsView: View {
                 ),
                 tokens: tokens
             )
-            .help(L10n.t("settings.sync.encryption.help"))
+            .help(appState.syncIncludeCoreConfig
+                ? L10n.t("sync_error.encryption_required_for_core_config")
+                : L10n.t("settings.sync.encryption.help"))
 
             if appState.syncEncryptionEnabled {
                 if appState.hasSyncPassphrase && !draft.isEditingSyncPassphrase {

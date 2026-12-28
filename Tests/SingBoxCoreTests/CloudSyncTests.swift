@@ -6,6 +6,7 @@ import Testing
 
 final class WebDAVMockProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
+    nonisolated(unsafe) static var responseHeaders: (@Sendable (URLRequest) -> [String: String])?
     nonisolated(unsafe) static var requests: [URLRequest] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -14,7 +15,11 @@ final class WebDAVMockProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.requests.append(request)
         let (status, body) = Self.handler?(request) ?? (500, Data())
-        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/octet-stream"])!
+        var headers = Self.responseHeaders?(request) ?? [:]
+        if headers["Content-Type"] == nil {
+            headers["Content-Type"] = "application/octet-stream"
+        }
+        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
@@ -72,6 +77,13 @@ struct SyncCryptoTests {
     func emptyPassphrase() {
         #expect(throws: CloudSyncError.missingPassphrase) { try SyncCrypto.encrypt(Data("x".utf8), passphrase: "") }
         #expect(throws: CloudSyncError.missingPassphrase) { try SyncCrypto.decrypt(Data("{}".utf8), passphrase: "") }
+    }
+
+    @Test("random source errors fail closed")
+    func randomFailure() {
+        #expect(throws: SyncCryptoError.randomGenerationFailed(-1)) {
+            try SyncCrypto.randomBytes(16) { _, _ in -1 }
+        }
     }
 
     @Test("sha256Hex known vector")
@@ -177,6 +189,22 @@ struct ICloudBackendTests {
         try await backend.deleteFile(named: "a.txt") // silent success
     }
 
+    @Test("manifest compare-and-swap rejects a stale concurrent writer")
+    func conditionalManifestCommit() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sbmb-cas-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let backend = ICloudDriveSyncBackend(directoryPath: dir)
+        let first = SyncManifest(revision: 1, updatedAt: Date(), deviceName: "Mac A", encrypted: true)
+        try await backend.commitManifest(data: CloudSyncCoordinator.manifestEncoder.encode(first), expectedRevision: nil)
+        let second = SyncManifest(revision: 2, updatedAt: Date(), deviceName: "Mac B", encrypted: true)
+        do {
+            try await backend.commitManifest(data: CloudSyncCoordinator.manifestEncoder.encode(second), expectedRevision: nil)
+            Issue.record("stale manifest writer must conflict")
+        } catch let error as CloudSyncError {
+            if case .conflictDetected = error {} else { Issue.record("unexpected error: \\(error)") }
+        }
+    }
+
     @Test("path traversal rejected")
     func traversal() async {
         let backend = ICloudDriveSyncBackend(directoryPath: "/tmp/sbmb-test")
@@ -192,7 +220,9 @@ struct ICloudBackendTests {
 @Suite("WebDAVSyncBackend", .serialized)
 struct WebDAVBackendTests {
     private func reset(_ handler: @escaping @Sendable (URLRequest) -> (Int, Data)) {
-        WebDAVMockProtocol.handler = handler; WebDAVMockProtocol.requests = []
+        WebDAVMockProtocol.handler = handler
+        WebDAVMockProtocol.responseHeaders = nil
+        WebDAVMockProtocol.requests = []
     }
 
     @Test("init rejects non-http scheme, allows LAN http")
@@ -273,6 +303,36 @@ struct WebDAVBackendTests {
         try await b.writeFile(named: "x.json", data: Data("d".utf8))
         #expect(WebDAVMockProtocol.requests.map(\.httpMethod) == ["PUT", "MKCOL", "PUT"])
     }
+
+    @Test("existing manifest without an ETag is refused and never forged as If-Match")
+    func refusesManifestCommitWithoutETag() async throws {
+        let current = SyncManifest(revision: 3, updatedAt: Date(timeIntervalSince1970: 1_700_000_000), deviceName: "Mac A", encrypted: true)
+        let body = try CloudSyncCoordinator.manifestEncoder.encode(current)
+        reset { request in
+            if request.httpMethod == "GET" { return (200, body) }
+            return (204, Data())
+        }
+        WebDAVMockProtocol.responseHeaders = { _ in [:] }
+        let backend = try WebDAVSyncBackend(baseURL: URL(string: "https://nas.local/dav")!, username: "u", password: "p", session: mockSession())
+        let next = SyncManifest(revision: 4, updatedAt: Date(timeIntervalSince1970: 1_700_000_100), deviceName: "Mac A", encrypted: true)
+        do {
+            try await backend.commitManifest(data: CloudSyncCoordinator.manifestEncoder.encode(next), expectedRevision: 3)
+            Issue.record("missing ETag must refuse the commit")
+        } catch let error as CloudSyncError {
+            #expect(error == .remoteETagRequired)
+        }
+        #expect(WebDAVMockProtocol.requests.map(\.httpMethod) == ["GET"])
+        for request in WebDAVMockProtocol.requests {
+            let match = request.value(forHTTPHeaderField: "If-Match") ?? ""
+            #expect(!match.contains("sbmb-rev"))
+        }
+        let zh = L10n.withLanguage(.zhHans) { CloudSyncError.remoteETagRequired.errorDescription ?? "" }
+        let en = L10n.withLanguage(.en) { CloudSyncError.remoteETagRequired.errorDescription ?? "" }
+        #expect(zh.contains("ETag"))
+        #expect(en.contains("ETag"))
+        #expect(zh != "sync_error.remote_etag_required")
+        #expect(en != "sync_error.remote_etag_required")
+    }
 }
 
 @Suite("CloudSyncCoordinator")
@@ -288,16 +348,40 @@ struct CoordinatorTests {
     }
     private func sampleCore() -> Data { Data("{\"log\":{\"level\":\"info\"}}".utf8) }
 
+    @Test("core config cannot be pushed without encryption")
+    func plaintextCoreConfigRejected() async throws {
+        let (backend, dir) = tempBackend(); defer { cleanup(dir) }
+        do {
+            _ = try await CloudSyncCoordinator().push(backend: backend, deviceName: "MacA", passphrase: nil, encrypt: false,
+                                                        appProfile: nil, coreConfigData: sampleCore(), expectedBaseRevision: 0)
+            Issue.record("core config must require encryption")
+        } catch let error as CloudSyncError {
+            #expect(error == .encryptionRequiredForCoreConfig)
+        }
+    }
+
+    @Test("sanitizer strips all local API secrets from sync payload")
+    func sanitizeCoreConfig() throws {
+        let raw = Data(#"{"services":[{"type":"api","secret":"local"},{"type":"dns","tag":"dns"}],"experimental":{"clash_api":{"secret":"legacy"},"cache_file":{"enabled":true}}}"#.utf8)
+        let sanitized = try CloudSyncCoordinator.sanitizeCoreConfigForSync(raw)
+        let root = try #require(JSONSerialization.jsonObject(with: sanitized) as? [String: Any])
+        #expect((root["services"] as? [[String: Any]])?.map { $0["type"] as? String } == ["dns"])
+        let experimental = try #require(root["experimental"] as? [String: Any])
+        #expect(experimental["clash_api"] == nil)
+        #expect(String(decoding: sanitized, as: UTF8.self).contains("local") == false)
+    }
+
     @Test("plain push → inspect → pull (two machines)")
     func plainTwoMachine() async throws {
         let (backend, dir) = tempBackend(); defer { cleanup(dir) }
         let coord = CloudSyncCoordinator()
         let profile = sampleProfile(); let core = sampleCore()
-        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: nil, encrypt: false,
+        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: "sync-passphrase", encrypt: true,
                                             appProfile: profile, coreConfigData: core, expectedBaseRevision: 0)
         #expect(manifest.revision == 1)
-        #expect(manifest.encrypted == false)
-        #expect(manifest.appProfileFile == "app-profile.json")
+        #expect(manifest.encrypted == true)
+        #expect(manifest.appProfileFile?.hasPrefix("app-profile-r1-") == true)
+        #expect(manifest.appProfileFile?.hasSuffix(".sbmbsync") == true)
 
         let plainProfileData = try JSONEncoder().encode(profile) // not needed; use hashes from manifest
         _ = plainProfileData
@@ -310,9 +394,10 @@ struct CoordinatorTests {
         #expect(insp.remoteManifest?.appProfileSHA256 == manifest.appProfileSHA256)
         #expect(insp.remoteManifest?.coreConfigSHA256 == manifest.coreConfigSHA256)
 
-        let pulled = try await coord.pullAppProfile(backend: backend, manifest: manifest, passphrase: nil)
+        let pulled = try await coord.pullAppProfile(backend: backend, manifest: manifest, passphrase: "sync-passphrase")
         #expect(pulled == profile)
-        #expect(try await coord.pullCoreConfig(backend: backend, manifest: manifest, passphrase: nil) == core)
+        let sanitizedCore = try CloudSyncCoordinator.sanitizeCoreConfigForSync(core)
+        #expect(try await coord.pullCoreConfig(backend: backend, manifest: manifest, passphrase: "sync-passphrase") == sanitizedCore)
     }
 
     @Test("encrypted push → pull, wrong passphrase fails")
@@ -323,7 +408,8 @@ struct CoordinatorTests {
         let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: "sync-secret-123", encrypt: true,
                                             appProfile: profile, coreConfigData: sampleCore(), expectedBaseRevision: 0)
         #expect(manifest.encrypted == true)
-        #expect(manifest.appProfileFile == "app-profile.sbmbsync")
+        #expect(manifest.appProfileFile?.hasPrefix("app-profile-r1-") == true)
+        #expect(manifest.appProfileFile?.hasSuffix(".sbmbsync") == true)
         // plain file must not exist
         #expect(try await backend.readFile(named: "app-profile.json") == nil)
         let pulled = try await coord.pullAppProfile(backend: backend, manifest: manifest, passphrase: "sync-secret-123")
@@ -363,11 +449,11 @@ struct CoordinatorTests {
         #expect(insp.comparison == .noRemote)
         #expect(insp.remoteManifest == nil)
 
-        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: nil, encrypt: false,
+        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: "sync-passphrase", encrypt: true,
                                             appProfile: sampleProfile(), coreConfigData: sampleCore(), expectedBaseRevision: 0)
         // Tamper remote core config file
-        try await backend.writeFile(named: manifest.coreConfigFile!, data: Data("{\"evil\":1}".utf8))
-        do { _ = try await coord.pullCoreConfig(backend: backend, manifest: manifest, passphrase: nil); Issue.record("should throw hash mismatch") }
+        try await backend.writeFile(named: manifest.coreConfigFile!, data: try SyncCrypto.encrypt(Data("{\"evil\":1}".utf8), passphrase: "sync-passphrase"))
+        do { _ = try await coord.pullCoreConfig(backend: backend, manifest: manifest, passphrase: "sync-passphrase"); Issue.record("should throw hash mismatch") }
         catch let e as CloudSyncError {
             if case .hashMismatch = e {} else { Issue.record("wrong case \(e)") }
         }
@@ -377,7 +463,7 @@ struct CoordinatorTests {
     func inSync() async throws {
         let (backend, dir) = tempBackend(); defer { cleanup(dir) }
         let coord = CloudSyncCoordinator()
-        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: nil, encrypt: false,
+        let manifest = try await coord.push(backend: backend, deviceName: "MacA", passphrase: "sync-passphrase", encrypt: true,
                                             appProfile: sampleProfile(), coreConfigData: sampleCore(), expectedBaseRevision: 0)
         let insp = try await coord.inspect(backend: backend, lastSyncedRevision: manifest.revision,
                                            localAppProfileHash: manifest.appProfileSHA256 ?? "",
@@ -404,7 +490,8 @@ struct CoordinatorTests {
             expectedBaseRevision: 0
         )
         #expect(m1.revision == 1)
-        #expect(m1.coreConfigFile == "sing-box-config.sbmbsync")
+        #expect(m1.coreConfigFile?.hasPrefix("sing-box-config-r1-") == true)
+        #expect(m1.coreConfigFile?.hasSuffix(".sbmbsync") == true)
         #expect(m1.coreConfigSHA256 != nil)
 
         // MacB updates only App profile with preserveExistingRemoteCoreConfig = true.
@@ -427,7 +514,7 @@ struct CoordinatorTests {
 
         // Both updated profile and preserved core config pull cleanly.
         #expect(try await coord.pullAppProfile(backend: backend, manifest: m2, passphrase: passphrase) == updatedProfile)
-        #expect(try await coord.pullCoreConfig(backend: backend, manifest: m2, passphrase: passphrase) == initialCore)
+        #expect(try await coord.pullCoreConfig(backend: backend, manifest: m2, passphrase: passphrase) == (try CloudSyncCoordinator.sanitizeCoreConfigForSync(initialCore)))
 
         // Encryption-mode mismatch must NOT inherit encrypted core config metadata into a plaintext manifest.
         let m3 = try await coord.push(

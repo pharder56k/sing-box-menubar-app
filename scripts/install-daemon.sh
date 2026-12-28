@@ -115,16 +115,53 @@ if [[ -n "${CORE_BIN}" ]]; then
         echo "ERROR: --core-bin is not executable: ${CORE_BIN}" >&2
         exit 1
     fi
-    DEST_CORE="${CORE_DIR}/bin/sing-box"
-    if [[ -f "${DEST_CORE}" ]]; then
-        TS="$(date +%Y%m%d-%H%M%S)"
-        # Use cp (not cp -p) so backup mtime reflects backup creation time.
-        cp "${DEST_CORE}" "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
-        chown root:wheel "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
-        chmod 0755 "${CORE_DIR}/backups/sing-box-preinstall-${TS}"
-        echo "    Backed up existing sing-box binary to ${CORE_DIR}/backups/sing-box-preinstall-${TS}"
+    if ! "${CORE_BIN}" version >/dev/null 2>&1; then
+        echo "ERROR: --core-bin failed 'version'; refusing to install invalid sing-box binary." >&2
+        exit 1
     fi
-    install -o root -g wheel -m 0755 "${CORE_BIN}" "${DEST_CORE}"
+    DEST_CORE="${CORE_DIR}/bin/sing-box"
+    CONFIG_PATH="${CORE_DIR}/config.json"
+    if [[ -f "${CONFIG_PATH}" ]] && ! "${CORE_BIN}" check -D "${CORE_DIR}" -c "${CONFIG_PATH}"; then
+        echo "ERROR: candidate sing-box rejected ${CONFIG_PATH}; refusing to replace installed core." >&2
+        exit 1
+    fi
+
+    TS="$(date +%Y%m%d-%H%M%S)"
+    TMP_CORE="${CORE_DIR}/bin/.sing-box.new.${TS}.$$"
+    BACKUP_CORE=""
+    if [[ -f "${DEST_CORE}" ]]; then
+        BACKUP_CORE="${CORE_DIR}/backups/sing-box-preinstall-${TS}"
+        cp "${DEST_CORE}" "${BACKUP_CORE}"
+        chown root:wheel "${BACKUP_CORE}"
+        chmod 0755 "${BACKUP_CORE}"
+        echo "    Backed up existing sing-box binary to ${BACKUP_CORE}"
+    fi
+
+    rollback_core() {
+        if [[ -n "${BACKUP_CORE}" && -f "${BACKUP_CORE}" ]]; then
+            cp "${BACKUP_CORE}" "${DEST_CORE}.rollback.$$"
+            chown root:wheel "${DEST_CORE}.rollback.$$"
+            chmod 0755 "${DEST_CORE}.rollback.$$"
+            mv -f "${DEST_CORE}.rollback.$$" "${DEST_CORE}"
+        else
+            rm -f "${DEST_CORE}"
+        fi
+    }
+    if ! install -o root -g wheel -m 0755 "${CORE_BIN}" "${TMP_CORE}"; then
+        rm -f "${TMP_CORE}"
+        echo "ERROR: failed to stage candidate core." >&2
+        exit 1
+    fi
+    if ! mv -f "${TMP_CORE}" "${DEST_CORE}"; then
+        rm -f "${TMP_CORE}"
+        echo "ERROR: failed to atomically replace core." >&2
+        exit 1
+    fi
+    if ! "${DEST_CORE}" version >/dev/null 2>&1; then
+        echo "ERROR: installed core failed verification; rolling back." >&2
+        rollback_core
+        exit 1
+    fi
     echo "    Installed sing-box core -> ${DEST_CORE}"
 fi
 

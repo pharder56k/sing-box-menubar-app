@@ -504,12 +504,16 @@ public final class AppUpdateService: @unchecked Sendable {
         }
 
         // 2. Download DMG with progress.
+        let stagedApp = Self.stagedAppURL(stagingDirectory: stagedDir, version: info.version)
         let downloadURL = info.dmgAssetURL
         guard downloadURL.scheme?.lowercased() == "https" else {
             throw AppUpdateError.insecureURL(downloadURL.absoluteString)
         }
-        let dmgFile = updatesDir.appendingPathComponent("SingBoxMenuBar-\(info.tagName)-\(UUID().uuidString).dmg")
-        defer { try? fm.removeItem(at: dmgFile) }
+        let sessionDir = stagedApp.deletingLastPathComponent()
+        try fm.createDirectory(at: sessionDir, withIntermediateDirectories: true)
+        try setSecurePermissions(sessionDir, mode: 0o700)
+        let dmgFile = sessionDir.appendingPathComponent("release.dmg")
+        try? fm.removeItem(at: dmgFile)
 
         let dmgData: Data
         do {
@@ -524,6 +528,8 @@ public final class AppUpdateService: @unchecked Sendable {
             throw AppUpdateError.downloadFailed(error.localizedDescription)
         }
 
+        // Keep the independently verified original DMG for the privileged helper.
+        // The helper repeats verification against the fixed official Release API.
         // 3. Verify SHA256 before touching anything else.
         progress?(.verifying)
         let actualSHA256 = Self.sha256Hex(of: dmgData)
@@ -549,7 +555,6 @@ public final class AppUpdateService: @unchecked Sendable {
         //    The freshly created session dir guarantees the destination does not
         //    exist yet, so ditto cannot produce a nested SingBoxMenuBar.app/SingBoxMenuBar.app.
         progress?(.staging)
-        let stagedApp = Self.stagedAppURL(stagingDirectory: stagedDir, version: info.version)
         do {
             try fm.createDirectory(at: stagedApp.deletingLastPathComponent(), withIntermediateDirectories: true)
             try copyApp(from: appURL, to: stagedApp)
@@ -574,6 +579,10 @@ public final class AppUpdateService: @unchecked Sendable {
         _ = try? ProcessRunner.run(executable: "/usr/bin/xattr", arguments: ["-cr", stagedApp.path])
 
         return stagedApp
+    }
+
+    public func stagedDMGURL(for stagedAppURL: URL) -> URL {
+        stagedAppURL.deletingLastPathComponent().appendingPathComponent("release.dmg")
     }
 
     // MARK: - Mounting / bundle verification helpers

@@ -305,7 +305,7 @@ struct CloudAutoSyncTests {
 
         // 2. Air pulls core config and writes it locally while preserving Air's own clash_api secret.
         let pulled = try await coord.pullCoreConfig(backend: backend, manifest: m1, passphrase: passphrase)
-        #expect(pulled == studioCore)
+        #expect(pulled == (try CloudSyncCoordinator.sanitizeCoreConfigForSync(studioCore)))
 
         let airLocalConfigAfterPreserveAPI = Data("""
         {

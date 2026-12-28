@@ -80,8 +80,10 @@ def transform_config(
         experimental = {}
         cfg["experimental"] = experimental
 
-    if drop_clash_api and "clash_api" in experimental:
-        del experimental["clash_api"]
+    if "clash_api" in experimental:
+        # Legacy external_controller is not allowed even when the caller chose
+        # to keep loopback Clash compatibility; all local APIs remain local-only.
+        experimental.pop("clash_api", None)
 
     cache_file = experimental.get("cache_file")
     if not isinstance(cache_file, dict):
@@ -89,24 +91,20 @@ def transform_config(
     cache_file["enabled"] = True
     cache_file["path"] = "cache.db"
     experimental["cache_file"] = cache_file
+    if not experimental:
+        cfg.pop("experimental", None)
 
     services = cfg.get("services")
     if not isinstance(services, list):
         services = []
         cfg["services"] = services
 
-    api_service: dict[str, Any] | None = None
-    for entry in services:
-        if isinstance(entry, dict) and entry.get("type") == "api":
-            api_service = entry
-            break
-
-    if api_service is None:
-        api_service = {"type": "api", "tag": "local-api"}
-        services.append(api_service)
-
-    api_service["type"] = "api"
-    api_service.setdefault("tag", "local-api")
+    # Discard every source API service before adding exactly one normalized
+    # local API. This avoids leaving a secondary public listener or secret.
+    services = [entry for entry in services if not (isinstance(entry, dict) and entry.get("type") == "api")]
+    api_service: dict[str, Any] = {"type": "api", "tag": "local-api"}
+    services.append(api_service)
+    cfg["services"] = services
     api_service["listen"] = listen_host
     api_service["listen_port"] = listen_port
     api_service["secret"] = secret
@@ -118,10 +116,46 @@ def transform_config(
     dashboard.setdefault("update_interval", "1d")
     api_service["dashboard"] = dashboard
 
+    # A legacy external controller is another API listener; strip it if
+    # non-loopback, and fail closed when explicitly preserving Clash API.
+    experimental = cfg.get("experimental")
+    if isinstance(experimental, dict):
+        clash = experimental.get("clash_api")
+        if isinstance(clash, dict):
+            controller = clash.get("external_controller")
+            if controller and not is_loopback_controller(str(controller)):
+                experimental.pop("clash_api", None)
+            if not experimental:
+                cfg.pop("experimental", None)
+    assert_loopback_config(cfg)
     return cfg
 
 
-def write_secure_json(target_path: Path, data: dict[str, Any]) -> None:
+def is_loopback_controller(raw: str) -> bool:
+    value = raw.strip().lower()
+    if value.startswith("[") and "]" in value:
+        host = value[1:value.index("]")]
+    else:
+        host = value.rsplit(":", 1)[0] if ":" in value else value
+    return host in ALLOWED_LOOPBACK_HOSTS
+
+
+def assert_loopback_config(cfg: dict[str, Any]) -> None:
+    services = cfg.get("services", [])
+    if not isinstance(services, list):
+        raise ValueError("Security refusal: services must be an array.")
+    for service in services:
+        if isinstance(service, dict) and service.get("type") == "api":
+            host = str(service.get("listen_host", service.get("listen", ""))).strip().lower()
+            if host not in ALLOWED_LOOPBACK_HOSTS:
+                raise ValueError(f"Security refusal: non-loopback API listen host '{host}'.")
+    experimental = cfg.get("experimental")
+    clash = experimental.get("clash_api") if isinstance(experimental, dict) else None
+    if isinstance(clash, dict) and clash.get("external_controller") and not is_loopback_controller(str(clash["external_controller"])):
+        raise ValueError("Security refusal: non-loopback experimental.clash_api.external_controller.")
+
+
+def write_secure_json(target_path: Path, data: dict[str, Any], sing_box_bin: str | None = None) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     serialized = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
@@ -133,9 +167,23 @@ def write_secure_json(target_path: Path, data: dict[str, Any]) -> None:
             os.chown(tmp_path, 0, 0)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(serialized)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.chmod(tmp_path, 0o600)
         if os.geteuid() == 0:
             os.chown(tmp_path, 0, 0)
+        if sing_box_bin:
+            if not os.path.isfile(sing_box_bin) or not os.access(sing_box_bin, os.X_OK):
+                raise RuntimeError(f"sing-box executable is not executable: {sing_box_bin}")
+            check = subprocess.run(
+                [sing_box_bin, "check", "-c", str(tmp_path)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if check.returncode != 0:
+                detail = (check.stderr or check.stdout).strip()
+                raise RuntimeError(f"sing-box check rejected generated config: {detail}")
         os.replace(tmp_path, target_path)
         os.chmod(target_path, 0o600)
         if os.geteuid() == 0:
@@ -240,6 +288,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Remove legacy experimental.clash_api (default: true).",
     )
     parser.add_argument(
+        "--sing-box-bin",
+        default=None,
+        help="Optional sing-box executable to validate the generated config before replacement.",
+    )
+    parser.add_argument(
         "--store-keychain",
         action="store_true",
         help=f"Store the generated API secret into the desktop user's macOS Keychain ({KEYCHAIN_SERVICE}/{KEYCHAIN_ACCOUNT}) via security -i stdin.",
@@ -301,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
         secret=generated_secret,
         drop_clash_api=args.drop_clash_api,
     )
+    assert_loopback_config(transformed)
 
     if args.dry_run:
         print(f"[dry-run] Source (untouched): {source_path}")
@@ -329,7 +383,8 @@ def main(argv: list[str] | None = None) -> int:
             os.chown(backup_path, 0, 0)
         print(f"Backed up existing target config to: {backup_path}")
 
-    write_secure_json(target_path, transformed)
+    sing_box_bin = args.sing_box_bin or shutil.which("sing-box")
+    write_secure_json(target_path, transformed, sing_box_bin=sing_box_bin)
     owner_label = "root:wheel 0600" if os.geteuid() == 0 else "0600"
     print(f"Wrote standalone config ({owner_label}): {target_path}")
     print(f"API endpoint configured:        http://{listen_host}:{listen_port} (dashboard enabled)")

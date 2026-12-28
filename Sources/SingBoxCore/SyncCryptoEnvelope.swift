@@ -21,6 +21,10 @@ public struct SyncCryptoEnvelope: Codable, Equatable, Sendable {
     public static let formatName = "sbmbsync-aes256gcm-v1"
 }
 
+public enum SyncCryptoError: Error, Equatable, Sendable {
+    case randomGenerationFailed(OSStatus)
+}
+
 public enum SyncCrypto {
     public static let defaultIterations = 100_000
     static let minAcceptableIterations = 1_000
@@ -32,7 +36,7 @@ public enum SyncCrypto {
 
     public static func encrypt(_ plaintext: Data, passphrase: String) throws -> Data {
         guard !passphrase.isEmpty else { throw CloudSyncError.missingPassphrase }
-        let salt = randomBytes(16); let nonceBytes = randomBytes(12)
+        let salt = try randomBytes(16); let nonceBytes = try randomBytes(12)
         let key = try deriveKey(passphrase: passphrase, salt: salt, iterations: defaultIterations)
         let sealed = try AES.GCM.seal(plaintext, using: SymmetricKey(data: key), nonce: AES.GCM.Nonce(data: nonceBytes))
         guard let tagData = sealed.tag as Data? else { throw CloudSyncError.decryptionFailed }
@@ -68,9 +72,14 @@ public enum SyncCrypto {
         }
     }
 
-    private static func randomBytes(_ count: Int) -> Data {
+    static func randomBytes(_ count: Int, generator: ((Int, UnsafeMutableRawPointer) -> OSStatus)? = nil) throws -> Data {
+        guard count > 0 else { return Data() }
         var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        let status = bytes.withUnsafeMutableBytes { buffer in
+            if let generator { return generator(count, buffer.baseAddress!) }
+            return SecRandomCopyBytes(kSecRandomDefault, count, buffer.baseAddress!)
+        }
+        guard status == errSecSuccess else { throw SyncCryptoError.randomGenerationFailed(status) }
         return Data(bytes)
     }
 

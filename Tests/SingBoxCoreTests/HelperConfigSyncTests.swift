@@ -833,9 +833,9 @@ struct HelperConfigSyncTests {
 
     // MARK: - 8. HelperProtocol Codable, Validation, Version & Real UDS Round-Trip
 
-    @Test("HelperProtocol validates and round-trips export-config / apply-config with helperVersion 0.6.8 over real UDS")
+    @Test("HelperProtocol validates and round-trips export-config / apply-config with helperVersion 0.6.9 over real UDS")
     func protocolValidationVersionAndUDSRoundTrip() async throws {
-        #expect(HelperConstants.helperVersion == "0.6.8")
+        #expect(HelperConstants.helperVersion == "0.6.9")
 
         let expectedStaging = HelperConstants.defaultSyncStagingDir(
             homeDirectory: URL(fileURLWithPath: "/Users/alice", isDirectory: true)
@@ -888,7 +888,7 @@ struct HelperConfigSyncTests {
         let exportedPath = sandbox.stagingDir.appendingPathComponent("uds-export.json").path
         let exportResp = try await client.exportConfig(toStagedPath: exportedPath)
         #expect(exportResp.ok == true)
-        #expect(exportResp.status?.helperVersion == "0.6.8")
+        #expect(exportResp.status?.helperVersion == "0.6.9")
 
         let incomingPath = sandbox.stagingDir.appendingPathComponent("uds-apply.json").path
         try Data("""
