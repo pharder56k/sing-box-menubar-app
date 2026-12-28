@@ -98,7 +98,7 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
         let secure = try proxy("-getsecurewebproxy")
         let socks = try proxy("-getsocksfirewallproxy")
         let bypassText = try output(["-getproxybypassdomains", service])
-        let bypass = bypassText.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty && !$0.localizedCaseInsensitiveContains("There aren't") }
+        let bypass = Self.parseBypassDomains(from: bypassText)
         return ProxyServiceSnapshot(service: service, webEnabled: web.0, webHost: web.1, webPort: web.2,
                                     secureEnabled: secure.0, secureHost: secure.1, securePort: secure.2,
                                     socksEnabled: socks.0, socksHost: socks.1, socksPort: socks.2, bypassDomains: bypass)
@@ -107,6 +107,20 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
     private func saveSnapshot(_ snapshot: ProxySnapshot) throws {
         let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         try SecureFileWriter.atomicWrite(data: encoder.encode(snapshot), to: backupFileURL, mode: 0o600)
+    }
+
+    /// `networksetup -getproxybypassdomains` prints either a single empty-state sentence
+    /// ("There aren't any bypass domains set on …") or domains separated by spaces,
+    /// newlines, or both. The empty-state sentence must be recognized before splitting,
+    /// otherwise its words become fake domains.
+    public static func parseBypassDomains(from output: String) -> [String] {
+        let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return [] }
+        if trimmed.localizedCaseInsensitiveContains("there aren't")
+            || trimmed.localizedCaseInsensitiveContains("there are no") {
+            return []
+        }
+        return trimmed.split(whereSeparator: \.isWhitespace).map(String.init).filter { !$0.isEmpty }
     }
 
     public static func parseActiveNetworkServices(from output: String) -> [String] {
@@ -179,13 +193,32 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
             do {
                 let active = try listActiveServices()
                 guard active.contains(saved.service) else { throw SystemProxyError.commandFailed("service unavailable") }
-                try runNetworkSetup(["-setwebproxy", saved.service, saved.webHost, String(saved.webPort)])
-                try runNetworkSetup(["-setwebproxystate", saved.service, saved.webEnabled ? "on" : "off"])
-                try runNetworkSetup(["-setsecurewebproxy", saved.service, saved.secureHost, String(saved.securePort)])
-                try runNetworkSetup(["-setsecurewebproxystate", saved.service, saved.secureEnabled ? "on" : "off"])
-                try runNetworkSetup(["-setsocksfirewallproxy", saved.service, saved.socksHost, String(saved.socksPort)])
-                try runNetworkSetup(["-setsocksfirewallproxystate", saved.service, saved.socksEnabled ? "on" : "off"])
-                try runNetworkSetup(["-setproxybypassdomains", saved.service] + saved.bypassDomains)
+                try restoreProxyEndpoint(
+                    service: saved.service,
+                    setProxyFlag: "-setwebproxy",
+                    setStateFlag: "-setwebproxystate",
+                    enabled: saved.webEnabled,
+                    host: saved.webHost,
+                    port: saved.webPort
+                )
+                try restoreProxyEndpoint(
+                    service: saved.service,
+                    setProxyFlag: "-setsecurewebproxy",
+                    setStateFlag: "-setsecurewebproxystate",
+                    enabled: saved.secureEnabled,
+                    host: saved.secureHost,
+                    port: saved.securePort
+                )
+                try restoreProxyEndpoint(
+                    service: saved.service,
+                    setProxyFlag: "-setsocksfirewallproxy",
+                    setStateFlag: "-setsocksfirewallproxystate",
+                    enabled: saved.socksEnabled,
+                    host: saved.socksHost,
+                    port: saved.socksPort
+                )
+                let bypass = saved.bypassDomains.isEmpty ? ["Empty"] : saved.bypassDomains
+                try runNetworkSetup(["-setproxybypassdomains", saved.service] + bypass)
             } catch { pending.append(saved) }
         }
         if pending.isEmpty { try? FileManager.default.removeItem(at: backupFileURL) }
@@ -193,6 +226,25 @@ public struct NetworkSetupSystemProxyManager: SystemProxyManaging {
     }
 
     public func recoverIfNeeded() throws { try disableAll() }
+
+    /// A disabled endpoint with an empty server or port 0 was never a configured proxy.
+    /// `networksetup -set*proxy` rejects that pair, so restoration only turns the service off.
+    private func restoreProxyEndpoint(
+        service: String,
+        setProxyFlag: String,
+        setStateFlag: String,
+        enabled: Bool,
+        host: String,
+        port: Int
+    ) throws {
+        let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !enabled && (trimmedHost.isEmpty || port == 0) {
+            try runNetworkSetup([setStateFlag, service, "off"])
+            return
+        }
+        try runNetworkSetup([setProxyFlag, service, trimmedHost, String(port)])
+        try runNetworkSetup([setStateFlag, service, enabled ? "on" : "off"])
+    }
 }
 
 // MARK: - Persistent Helper State & Derived Runtime Config

@@ -134,6 +134,18 @@ struct AppUpdateTests {
 
     // MARK: - Helper staged-app validation (pure / temp-dir DI)
 
+    private func writeMenuBarApp(at appURL: URL, bundleID: String, shortVersion: String) throws {
+        let contentsDir = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: contentsDir, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundleShortVersionString": shortVersion,
+            "CFBundleVersion": "1"
+        ]
+        let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try data.write(to: contentsDir.appendingPathComponent("Info.plist"))
+    }
+
     private func makeAppBundle(
         in tempRoot: URL,
         bundleID: String,
@@ -309,6 +321,122 @@ struct AppUpdateTests {
         HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: apps, backupDir: backups)
         #expect(FileManager.default.fileExists(atPath: current.appendingPathComponent("Contents/Info.plist").path))
         #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("app-swap-state.json").path))
+    }
+
+    @Test("prepared swap state before the first rename leaves the live app untouched")
+    func preparedSwapCrashClearsStateWithoutMovingApps() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-swap-prepared-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        let backups = root.appendingPathComponent("app-backups", isDirectory: true)
+        let current = apps.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let staged = root.appendingPathComponent("staging/SingBoxMenuBar.app", isDirectory: true)
+        let old = apps.appendingPathComponent(".SingBoxMenuBar.app.old.prepared", isDirectory: true)
+        let backup = backups.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        try writeMenuBarApp(at: current, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        try writeMenuBarApp(at: staged, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.9")
+        try writeMenuBarApp(at: backup, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        let state: [String: String] = [
+            "phase": "prepared",
+            "currentAppPath": current.path,
+            "oldAppPath": old.path,
+            "newAppPath": staged.path,
+            "backupAppPath": backup.path
+        ]
+        try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]).write(to: backups.appendingPathComponent("app-swap-state.json"))
+        HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: apps, backupDir: backups)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: current)?.shortVersion == "0.6.8")
+        #expect(AppUpdateService.readBundleInfo(atAppURL: staged)?.shortVersion == "0.6.9")
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: backup.path))
+        #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("app-swap-state.json").path))
+    }
+
+    @Test("newMoved validation failure rolls the previous bundle back and clears state")
+    func newMovedValidationFailureRollsBack() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-swap-newmoved-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        let backups = root.appendingPathComponent("app-backups", isDirectory: true)
+        let current = apps.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let staged = root.appendingPathComponent("staging/SingBoxMenuBar.app", isDirectory: true)
+        let backup = backups.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        try writeMenuBarApp(at: current, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        try writeMenuBarApp(at: staged, bundleID: "com.evil.swap", shortVersion: "0.6.9")
+        try writeMenuBarApp(at: backup, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        #expect(throws: StagedAppPathError.self) {
+            try HelperDaemonEngine.swapInstalledApp(
+                newAppURL: staged,
+                currentAppURL: current,
+                backupAppURL: backup,
+                stateDirectory: backups
+            )
+        }
+        #expect(AppUpdateService.readBundleInfo(atAppURL: current)?.identifier == AppUpdateService.bundleIdentifier)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: current)?.shortVersion == "0.6.8")
+        #expect(FileManager.default.fileExists(atPath: backup.path))
+        #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("app-swap-state.json").path))
+        let leftovers = try FileManager.default.contentsOfDirectory(at: apps, includingPropertiesForKeys: nil)
+        #expect(!leftovers.contains { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") })
+    }
+
+    @Test("newMoved crash recovery restores the previous bundle even when the new bundle looks valid")
+    func newMovedCrashRecoveryRestoresPreviousBundle() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-swap-newmoved-recover-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        let backups = root.appendingPathComponent("app-backups", isDirectory: true)
+        let current = apps.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let old = apps.appendingPathComponent(".SingBoxMenuBar.app.old.crash", isDirectory: true)
+        let backup = backups.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        try writeMenuBarApp(at: current, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.9")
+        try writeMenuBarApp(at: old, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        try writeMenuBarApp(at: backup, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        let state: [String: String] = [
+            "phase": "newMoved",
+            "currentAppPath": current.path,
+            "oldAppPath": old.path,
+            "newAppPath": current.path,
+            "backupAppPath": backup.path
+        ]
+        try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]).write(to: backups.appendingPathComponent("app-swap-state.json"))
+        HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: apps, backupDir: backups)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: current)?.shortVersion == "0.6.8")
+        #expect(FileManager.default.fileExists(atPath: backup.path))
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(!FileManager.default.fileExists(atPath: backups.appendingPathComponent("app-swap-state.json").path))
+    }
+
+    @Test("newMoved rollback failure keeps the state file, old bundle, and backup")
+    func newMovedRollbackFailureKeepsRecoveryState() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("sb-swap-rollback-fail-\(UUID().uuidString)", isDirectory: true)
+        let apps = root.appendingPathComponent("Applications", isDirectory: true)
+        let backups = root.appendingPathComponent("app-backups", isDirectory: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: apps.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let current = apps.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let old = apps.appendingPathComponent(".SingBoxMenuBar.app.old.crash", isDirectory: true)
+        let backup = backups.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        try writeMenuBarApp(at: current, bundleID: "com.evil.swap", shortVersion: "9.9.9")
+        try writeMenuBarApp(at: old, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        try writeMenuBarApp(at: backup, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.8")
+        let state: [String: String] = [
+            "phase": "newMoved",
+            "currentAppPath": current.path,
+            "oldAppPath": old.path,
+            "newAppPath": current.path,
+            "backupAppPath": backup.path
+        ]
+        let stateURL = backups.appendingPathComponent("app-swap-state.json")
+        try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]).write(to: stateURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: apps.path)
+        HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: apps, backupDir: backups)
+        #expect(FileManager.default.fileExists(atPath: stateURL.path))
+        #expect(AppUpdateService.readBundleInfo(atAppURL: old)?.shortVersion == "0.6.8")
+        #expect(AppUpdateService.readBundleInfo(atAppURL: backup)?.shortVersion == "0.6.8")
+        #expect(AppUpdateService.readBundleInfo(atAppURL: current)?.identifier == "com.evil.swap")
     }
 
     // MARK: - Repeated / second self-update regression (0.4.1 -> 0.4.2 -> 0.4.3)

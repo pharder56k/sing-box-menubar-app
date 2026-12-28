@@ -2359,7 +2359,10 @@ public actor HelperDaemonEngine {
             try atomicSwapApp(newAppURL: stagingAppURL, currentAppURL: currentAppURL)
             steps.append("app_swapped")
         } catch {
-            if didBackupApp {
+            // A successful phase rollback already put the previous bundle back.
+            // ditto-restore only when that rollback did not leave a trusted app,
+            // so a failed copy cannot delete the restored bundle first.
+            if didBackupApp, !Self.isTrustedMenuBarApp(at: currentAppURL) {
                 _ = try? restoreAppFromBackup(backupAppURL, to: currentAppURL)
             }
             return .failure(
@@ -2671,76 +2674,181 @@ public actor HelperDaemonEngine {
     }
 
     private func atomicSwapApp(newAppURL: URL, currentAppURL: URL) throws {
-        let fm = FileManager.default
-        let parentDir = currentAppURL.deletingLastPathComponent()
-        let newPath = newAppURL.path
-        let currentPath = currentAppURL.path
+        let backupDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)
+        let backupAppURL = backupDir.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        try Self.swapInstalledApp(
+            newAppURL: newAppURL,
+            currentAppURL: currentAppURL,
+            backupAppURL: backupAppURL,
+            stateDirectory: backupDir
+        )
+    }
 
-        if fm.fileExists(atPath: currentPath) {
-            let oldPath = parentDir.appendingPathComponent(".SingBoxMenuBar.app.old.\(UUID().uuidString)").path
-            let backupDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)
-            try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
-            _ = Darwin.chown(backupDir.path, 0, 0)
-            _ = Darwin.chmod(backupDir.path, 0o700)
-            let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
-            let state: [String: String] = ["currentAppPath": currentPath, "oldAppPath": oldPath,
-                                           "backupAppPath": backupDir.appendingPathComponent("SingBoxMenuBar-previous.app").path]
-            try SecureFileWriter.atomicWrite(data: JSONSerialization.data(withJSONObject: state, options: [.sortedKeys]), to: stateURL, mode: 0o600)
-            guard Darwin.rename(currentPath, oldPath) == 0 else {
+    /// Swaps `newAppURL` into `currentAppURL` through `prepared → oldMoved → newMoved → verified`.
+    /// State is removed only after a successful rollback or a verified swap. A failed rollback
+    /// leaves the state file, the displaced previous bundle, and `backupAppURL` in place.
+    static func swapInstalledApp(
+        newAppURL: URL,
+        currentAppURL: URL,
+        backupAppURL: URL,
+        stateDirectory: URL
+    ) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: currentAppURL.path) {
+            guard Darwin.rename(newAppURL.path, currentAppURL.path) == 0 else {
+                let err = errno
                 throw NSError(
                     domain: "SingBoxHelper",
-                    code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.move_current_app_failed", String(cString: strerror(errno)))]
+                    code: Int(err),
+                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.install_app_failed", String(cString: strerror(err)))]
                 )
             }
-            guard Darwin.rename(newPath, currentPath) == 0 else {
-                _ = Darwin.rename(oldPath, currentPath)
-                throw NSError(
-                    domain: "SingBoxHelper",
-                    code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.replace_app_failed", String(cString: strerror(errno)))]
-                )
-            }
-            guard let info = AppUpdateService.readBundleInfo(atAppURL: URL(fileURLWithPath: currentPath)),
-                  info.identifier == AppUpdateService.bundleIdentifier else {
-                throw StagedAppPathError.bundleInfoMissing(currentPath)
-            }
-            try? fm.removeItem(atPath: oldPath)
-            try? fm.removeItem(at: URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups/app-swap-state.json"))
-        } else {
-            guard Darwin.rename(newPath, currentPath) == 0 else {
-                throw NSError(
-                    domain: "SingBoxHelper",
-                    code: Int(errno),
-                    userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.install_app_failed", String(cString: strerror(errno)))]
-                )
-            }
+            return
         }
+
+        try fm.createDirectory(at: stateDirectory, withIntermediateDirectories: true)
+        _ = Darwin.chown(stateDirectory.path, 0, 0)
+        _ = Darwin.chmod(stateDirectory.path, 0o700)
+        let oldURL = currentAppURL.deletingLastPathComponent()
+            .appendingPathComponent(".SingBoxMenuBar.app.old.\(UUID().uuidString)")
+        let stateURL = stateDirectory.appendingPathComponent("app-swap-state.json")
+
+        func writePhase(_ phase: String) throws {
+            let state: [String: String] = [
+                "phase": phase,
+                "currentAppPath": currentAppURL.path,
+                "oldAppPath": oldURL.path,
+                "newAppPath": newAppURL.path,
+                "backupAppPath": backupAppURL.path
+            ]
+            let data = try JSONSerialization.data(withJSONObject: state, options: [.sortedKeys])
+            try SecureFileWriter.atomicWrite(data: data, to: stateURL, mode: 0o600)
+        }
+
+        try writePhase("prepared")
+        guard Darwin.rename(currentAppURL.path, oldURL.path) == 0 else {
+            let err = errno
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(err),
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.move_current_app_failed", String(cString: strerror(err)))]
+            )
+        }
+        try writePhase("oldMoved")
+        guard Darwin.rename(newAppURL.path, currentAppURL.path) == 0 else {
+            let err = errno
+            if restoreDisplacedApp(from: oldURL, to: currentAppURL) {
+                try? fm.removeItem(at: stateURL)
+            }
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(err),
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.replace_app_failed", String(cString: strerror(err)))]
+            )
+        }
+        try writePhase("newMoved")
+        guard isTrustedMenuBarApp(at: currentAppURL) else {
+            if restoreDisplacedApp(from: oldURL, to: currentAppURL) {
+                try? fm.removeItem(at: stateURL)
+            }
+            throw StagedAppPathError.bundleInfoMissing(currentAppURL.path)
+        }
+        try writePhase("verified")
+        try? fm.removeItem(at: oldURL)
+        try? fm.removeItem(at: stateURL)
+    }
+
+    static func isTrustedMenuBarApp(at appURL: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: appURL.path),
+              let info = AppUpdateService.readBundleInfo(atAppURL: appURL) else {
+            return false
+        }
+        return info.identifier == AppUpdateService.bundleIdentifier
+    }
+
+    /// Moves `source` onto `destination`. When `destination` is occupied it is displaced first
+    /// and put back if the second rename fails, so a failed rollback never deletes the old bundle.
+    @discardableResult
+    private static func restoreDisplacedApp(from source: URL, to destination: URL) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: source.path), isTrustedMenuBarApp(at: source) else { return false }
+        if fm.fileExists(atPath: destination.path) {
+            let displaced = destination.deletingLastPathComponent()
+                .appendingPathComponent(".SingBoxMenuBar.app.displaced.\(UUID().uuidString)")
+            guard Darwin.rename(destination.path, displaced.path) == 0 else { return false }
+            if Darwin.rename(source.path, destination.path) != 0 {
+                _ = Darwin.rename(displaced.path, destination.path)
+                return false
+            }
+            try? fm.removeItem(at: displaced)
+        } else if Darwin.rename(source.path, destination.path) != 0 {
+            return false
+        }
+        return isTrustedMenuBarApp(at: destination)
     }
 
     public static func recoverInterruptedAppSwapIfNeeded(applicationsDir: URL = URL(fileURLWithPath: "/Applications", isDirectory: true),
                                                          backupDir: URL = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)) {
         let fm = FileManager.default
-        let current = applicationsDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
-        if fm.fileExists(atPath: current.path),
-           let info = AppUpdateService.readBundleInfo(atAppURL: current),
-           info.identifier == AppUpdateService.bundleIdentifier {
-            let oldApps = ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
-            for old in oldApps { try? fm.removeItem(at: old) }
-            try? fm.removeItem(at: backupDir.appendingPathComponent("app-swap-state.json"))
+        let defaultCurrent = applicationsDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
+        guard fm.fileExists(atPath: stateURL.path) else {
+            // No in-progress swap. Drop displaced bundles left after a finished install.
+            if isTrustedMenuBarApp(at: defaultCurrent) {
+                let oldApps = ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? [])
+                    .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+                for old in oldApps { try? fm.removeItem(at: old) }
+            }
             return
         }
-        let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
+
         let state = (try? Data(contentsOf: stateURL)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: String] } ?? [:]
-        let candidates = [state["oldAppPath"], state["backupAppPath"]].compactMap { $0 }.map(URL.init(fileURLWithPath:))
-            + ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
-        for candidate in candidates where fm.fileExists(atPath: candidate.path) {
-            guard let info = AppUpdateService.readBundleInfo(atAppURL: candidate), info.identifier == AppUpdateService.bundleIdentifier else { continue }
-            if Darwin.rename(candidate.path, current.path) == 0 { break }
-        }
-        if fm.fileExists(atPath: current.path), AppUpdateService.readBundleInfo(atAppURL: current) != nil {
+        let current = URL(fileURLWithPath: state["currentAppPath"] ?? defaultCurrent.path)
+        let old = state["oldAppPath"].map { URL(fileURLWithPath: $0) }
+        let backup = state["backupAppPath"].map { URL(fileURLWithPath: $0) }
+
+        func clearState() {
             try? fm.removeItem(at: stateURL)
+        }
+
+        func restoreFirstAvailable() -> Bool {
+            for candidate in [old, backup].compactMap({ $0 }) {
+                if restoreDisplacedApp(from: candidate, to: current) { return true }
+            }
+            let discovered = ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? [])
+                .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+            for candidate in discovered where restoreDisplacedApp(from: candidate, to: current) {
+                return true
+            }
+            return false
+        }
+
+        switch state["phase"] {
+        case "verified":
+            if let old { try? fm.removeItem(at: old) }
+            clearState()
+        case "prepared":
+            // Crash before the first rename: the live app is still the original.
+            if isTrustedMenuBarApp(at: current) {
+                clearState()
+                return
+            }
+            if restoreFirstAvailable() { clearState() }
+        case "oldMoved", "newMoved":
+            // oldMoved: the original is parked and the new bundle is not in place yet.
+            // newMoved: the new bundle is in place but was not verified; roll it back.
+            // State, the old bundle, and the backup stay when every restore attempt fails.
+            if restoreFirstAvailable() { clearState() }
+        default:
+            if !fm.fileExists(atPath: current.path) || !isTrustedMenuBarApp(at: current) {
+                if restoreFirstAvailable() { clearState() }
+                return
+            }
+            if let old, fm.fileExists(atPath: old.path) {
+                if restoreDisplacedApp(from: old, to: current) { clearState() }
+                return
+            }
+            clearState()
         }
     }
 

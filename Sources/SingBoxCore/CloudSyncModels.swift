@@ -189,6 +189,7 @@ public enum CloudSyncError: Error, LocalizedError, Equatable, Sendable {
     case invalidData(String)
     case conflictDetected(remoteDevice: String, remoteUpdatedAt: Date, remoteRevision: Int)
     case remoteFileMissing(String)
+    case remoteETagRequired
     case hashMismatch(field: String)
 
     public var errorDescription: String? {
@@ -217,6 +218,7 @@ public enum CloudSyncError: Error, LocalizedError, Equatable, Sendable {
             f.timeStyle = .short
             return L10n.f("sync_error.conflict_detected", d, r, f.string(from: t))
         case .remoteFileMissing(let n): return L10n.f("sync_error.remote_file_missing", n)
+        case .remoteETagRequired: return L10n.t("sync_error.remote_etag_required")
         case .hashMismatch(let field): return L10n.f("sync_error.hash_mismatch", field)
         }
     }

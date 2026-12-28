@@ -242,9 +242,14 @@ public struct WebDAVSyncBackend: CloudSyncBackend {
         var put = makeRequest(url: manifestURL, method: "PUT")
         put.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         put.httpBody = data
-        if let etag = currentResponse.value(forHTTPHeaderField: "ETag") { put.setValue(etag, forHTTPHeaderField: "If-Match") }
-        else if currentManifest == nil { put.setValue("*", forHTTPHeaderField: "If-None-Match") }
-        else { put.setValue("\"sbmb-rev-\(currentManifest!.revision)\"", forHTTPHeaderField: "If-Match") }
+        if currentManifest == nil {
+            put.setValue("*", forHTTPHeaderField: "If-None-Match")
+        } else {
+            let etag = currentResponse.value(forHTTPHeaderField: "ETag")?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !etag.isEmpty else { throw CloudSyncError.remoteETagRequired }
+            put.setValue(etag, forHTTPHeaderField: "If-Match")
+        }
         let (_, response) = try await send(put)
         try checkAuth(response.statusCode)
         if response.statusCode == 412 {

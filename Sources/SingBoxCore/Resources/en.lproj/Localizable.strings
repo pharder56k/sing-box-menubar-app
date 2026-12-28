@@ -752,6 +752,7 @@
 "sync_error.local_write_failed" = "Failed to write local sync file: %@";
 "sync_error.missing_passphrase" = "Sync encryption passphrase is not set; enter one in Settings";
 "sync_error.network" = "Network error: %@";
+"sync_error.remote_etag_required" = "Remote manifest has no ETag, so the update was refused. The WebDAV server must return an ETag before an existing manifest can be replaced.";
 "sync_error.remote_file_missing" = "Expected remote file is missing: %@ (upload may be incomplete)";
 "sync_error.unsupported_scheme" = "Unsupported WebDAV URL scheme: %@ (only http and https are supported)";
 

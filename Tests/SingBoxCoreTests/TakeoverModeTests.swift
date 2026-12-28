@@ -54,6 +54,51 @@ private final class MockSystemProxyManager: SystemProxyManaging, @unchecked Send
     }
 }
 
+private final class ScriptedProxyRunner: TunDNSCommandRunning, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _calls: [[String]] = []
+    private var webText: String
+    private var secureText: String
+    private var socksText: String
+    private var bypassText: String
+    private var servicesText: String
+
+    init(webText: String, secureText: String, socksText: String, bypassText: String,
+         servicesText: String = "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nEthernet") {
+        self.webText = webText
+        self.secureText = secureText
+        self.socksText = socksText
+        self.bypassText = bypassText
+        self.servicesText = servicesText
+    }
+
+    var calls: [[String]] { lock.lock(); defer { lock.unlock() }; return _calls }
+
+    func resetCalls() {
+        lock.lock(); _calls.removeAll(); lock.unlock()
+    }
+
+    func setBypass(_ text: String) {
+        lock.lock(); bypassText = text; lock.unlock()
+    }
+
+    func run(executable: String, arguments: [String]) throws -> ProcessRunOutput {
+        lock.lock()
+        _calls.append(arguments)
+        let text: String
+        switch arguments.first {
+        case "-listallnetworkservices": text = servicesText
+        case "-getwebproxy": text = webText
+        case "-getsecurewebproxy": text = secureText
+        case "-getsocksfirewallproxy": text = socksText
+        case "-getproxybypassdomains": text = bypassText
+        default: text = ""
+        }
+        lock.unlock()
+        return ProcessRunOutput(exitCode: 0, stdout: text, stderr: "")
+    }
+}
+
 private final class ProxySnapshotRunner: TunDNSCommandRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [[String]] = []
@@ -413,6 +458,54 @@ struct TakeoverModeTests {
         #expect(runner.calls.contains(["-setsecurewebproxy", "Wi-Fi", "secure.example", "8443"]))
         #expect(runner.calls.contains(["-setsocksfirewallproxy", "Wi-Fi", "socks.example", "1080"]))
         #expect(runner.calls.contains(["-setproxybypassdomains", "Wi-Fi", "intranet.local", "*.corp.example"]))
+    }
+
+    @Test("Disabled empty proxy plus spaced bypass is snapshotted once and restored without empty endpoints")
+    func restoresDisabledProxyWithoutEmptyEndpoint() throws {
+        #expect(NetworkSetupSystemProxyManager.parseBypassDomains(from: "There aren't any bypass domains set on Wi-Fi.\n") == [])
+        #expect(NetworkSetupSystemProxyManager.parseBypassDomains(from: "There are no bypass domains set on Ethernet.") == [])
+        #expect(NetworkSetupSystemProxyManager.parseBypassDomains(from: "*.local 169.254/16\nlocalhost 127.0.0.1") == ["*.local", "169.254/16", "localhost", "127.0.0.1"])
+
+        let coreDir = FileManager.default.temporaryDirectory.appendingPathComponent("sb-proxy-disabled-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: coreDir) }
+        let disabled = "Enabled: No\nServer:\nPort: 0\nAuthenticated Proxy Enabled: 0\n"
+        let runner = ScriptedProxyRunner(
+            webText: disabled,
+            secureText: disabled,
+            socksText: disabled,
+            bypassText: "*.local 169.254/16\nlocalhost 127.0.0.1"
+        )
+        let manager = NetworkSetupSystemProxyManager(coreDir: coreDir, commandRunner: runner)
+        try manager.enableLoopbackProxy(host: "127.0.0.1", port: 20122, bypassDomains: ["localhost"])
+        let saved = try Data(contentsOf: manager.backupFileURL)
+        let root = try #require(JSONSerialization.jsonObject(with: saved) as? [String: Any])
+        let services = try #require(root["services"] as? [[String: Any]])
+        let wiFi = try #require(services.first { $0["service"] as? String == "Wi-Fi" })
+        #expect(wiFi["webEnabled"] as? Bool == false)
+        #expect((wiFi["webHost"] as? String)?.isEmpty == true)
+        #expect(wiFi["webPort"] as? Int == 0)
+        #expect(wiFi["bypassDomains"] as? [String] == ["*.local", "169.254/16", "localhost", "127.0.0.1"])
+
+        runner.setBypass("mutated.example")
+        try manager.enableLoopbackProxy(host: "127.0.0.1", port: 20122, bypassDomains: ["localhost"])
+        let again = try Data(contentsOf: manager.backupFileURL)
+        let againRoot = try #require(JSONSerialization.jsonObject(with: again) as? [String: Any])
+        let againServices = try #require(againRoot["services"] as? [[String: Any]])
+        let againWiFi = try #require(againServices.first { $0["service"] as? String == "Wi-Fi" })
+        #expect(againWiFi["bypassDomains"] as? [String] == ["*.local", "169.254/16", "localhost", "127.0.0.1"])
+        #expect(!String(decoding: again, as: UTF8.self).contains("mutated.example"))
+
+        runner.resetCalls()
+        try manager.disableAll()
+        #expect(!FileManager.default.fileExists(atPath: manager.backupFileURL.path))
+        let restoreCalls = runner.calls
+        #expect(!restoreCalls.contains { ["-setwebproxy", "-setsecurewebproxy", "-setsocksfirewallproxy"].contains($0.first) })
+        #expect(restoreCalls.contains(["-setwebproxystate", "Wi-Fi", "off"]))
+        #expect(restoreCalls.contains(["-setsecurewebproxystate", "Wi-Fi", "off"]))
+        #expect(restoreCalls.contains(["-setsocksfirewallproxystate", "Wi-Fi", "off"]))
+        #expect(restoreCalls.contains(["-setwebproxystate", "Ethernet", "off"]))
+        #expect(restoreCalls.contains(["-setproxybypassdomains", "Wi-Fi", "*.local", "169.254/16", "localhost", "127.0.0.1"]))
+        #expect(restoreCalls.contains(["-setproxybypassdomains", "Ethernet", "*.local", "169.254/16", "localhost", "127.0.0.1"]))
     }
 
     @Test("NetworkSetupSystemProxyManager skips header line and disabled (*) network services")

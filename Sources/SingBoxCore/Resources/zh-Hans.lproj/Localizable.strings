@@ -752,6 +752,7 @@
 "sync_error.local_write_failed" = "写入本地同步文件失败：%@";
 "sync_error.missing_passphrase" = "尚未设置同步加密口令，请先在设置中填写口令";
 "sync_error.network" = "网络错误：%@";
+"sync_error.remote_etag_required" = "远端 manifest 缺少 ETag，已拒绝提交。请让 WebDAV 服务器为已有清单返回 ETag 后再同步。";
 "sync_error.remote_file_missing" = "远端缺少应有文件：%@，可能尚未上传完整";
 "sync_error.unsupported_scheme" = "WebDAV 地址协议不支持：%@，仅支持 http 和 https";
 

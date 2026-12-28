@@ -6,6 +6,7 @@ import Testing
 
 final class WebDAVMockProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var handler: (@Sendable (URLRequest) -> (Int, Data))?
+    nonisolated(unsafe) static var responseHeaders: (@Sendable (URLRequest) -> [String: String])?
     nonisolated(unsafe) static var requests: [URLRequest] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -14,7 +15,11 @@ final class WebDAVMockProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         Self.requests.append(request)
         let (status, body) = Self.handler?(request) ?? (500, Data())
-        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/octet-stream"])!
+        var headers = Self.responseHeaders?(request) ?? [:]
+        if headers["Content-Type"] == nil {
+            headers["Content-Type"] = "application/octet-stream"
+        }
+        let resp = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: body)
         client?.urlProtocolDidFinishLoading(self)
@@ -215,7 +220,9 @@ struct ICloudBackendTests {
 @Suite("WebDAVSyncBackend", .serialized)
 struct WebDAVBackendTests {
     private func reset(_ handler: @escaping @Sendable (URLRequest) -> (Int, Data)) {
-        WebDAVMockProtocol.handler = handler; WebDAVMockProtocol.requests = []
+        WebDAVMockProtocol.handler = handler
+        WebDAVMockProtocol.responseHeaders = nil
+        WebDAVMockProtocol.requests = []
     }
 
     @Test("init rejects non-http scheme, allows LAN http")
@@ -295,6 +302,36 @@ struct WebDAVBackendTests {
         let b = try WebDAVSyncBackend(baseURL: URL(string: "https://nas.local/dav")!, username: "u", password: "p", session: mockSession())
         try await b.writeFile(named: "x.json", data: Data("d".utf8))
         #expect(WebDAVMockProtocol.requests.map(\.httpMethod) == ["PUT", "MKCOL", "PUT"])
+    }
+
+    @Test("existing manifest without an ETag is refused and never forged as If-Match")
+    func refusesManifestCommitWithoutETag() async throws {
+        let current = SyncManifest(revision: 3, updatedAt: Date(timeIntervalSince1970: 1_700_000_000), deviceName: "Mac A", encrypted: true)
+        let body = try CloudSyncCoordinator.manifestEncoder.encode(current)
+        reset { request in
+            if request.httpMethod == "GET" { return (200, body) }
+            return (204, Data())
+        }
+        WebDAVMockProtocol.responseHeaders = { _ in [:] }
+        let backend = try WebDAVSyncBackend(baseURL: URL(string: "https://nas.local/dav")!, username: "u", password: "p", session: mockSession())
+        let next = SyncManifest(revision: 4, updatedAt: Date(timeIntervalSince1970: 1_700_000_100), deviceName: "Mac A", encrypted: true)
+        do {
+            try await backend.commitManifest(data: CloudSyncCoordinator.manifestEncoder.encode(next), expectedRevision: 3)
+            Issue.record("missing ETag must refuse the commit")
+        } catch let error as CloudSyncError {
+            #expect(error == .remoteETagRequired)
+        }
+        #expect(WebDAVMockProtocol.requests.map(\.httpMethod) == ["GET"])
+        for request in WebDAVMockProtocol.requests {
+            let match = request.value(forHTTPHeaderField: "If-Match") ?? ""
+            #expect(!match.contains("sbmb-rev"))
+        }
+        let zh = L10n.withLanguage(.zhHans) { CloudSyncError.remoteETagRequired.errorDescription ?? "" }
+        let en = L10n.withLanguage(.en) { CloudSyncError.remoteETagRequired.errorDescription ?? "" }
+        #expect(zh.contains("ETag"))
+        #expect(en.contains("ETag"))
+        #expect(zh != "sync_error.remote_etag_required")
+        #expect(en != "sync_error.remote_etag_required")
     }
 }
 
