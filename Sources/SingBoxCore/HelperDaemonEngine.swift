@@ -11,6 +11,7 @@ public struct HelperDaemonConfig: Sendable {
     public let allowedUID: uid_t
     public let healthGraceSeconds: TimeInterval
     public let stopTimeoutSeconds: TimeInterval
+    public let syncStagingDir: URL?
 
     public init(
         coreDir: URL = URL(fileURLWithPath: HelperConstants.defaultCoreDir, isDirectory: true),
@@ -21,7 +22,8 @@ public struct HelperDaemonConfig: Sendable {
         socketPath: String = HelperConstants.defaultSocketPath,
         allowedUID: uid_t = getuid(),
         healthGraceSeconds: TimeInterval = 2.0,
-        stopTimeoutSeconds: TimeInterval = 5.0
+        stopTimeoutSeconds: TimeInterval = 5.0,
+        syncStagingDir: URL? = nil
     ) {
         self.coreDir = coreDir
         self.binaryPath = binaryPath ?? coreDir.appendingPathComponent("bin/sing-box")
@@ -38,6 +40,7 @@ public struct HelperDaemonConfig: Sendable {
         self.allowedUID = allowedUID
         self.healthGraceSeconds = max(0.05, healthGraceSeconds)
         self.stopTimeoutSeconds = max(0.5, stopTimeoutSeconds)
+        self.syncStagingDir = syncStagingDir
     }
 }
 
@@ -143,6 +146,26 @@ public enum StagedAppPathError: Error, LocalizedError, Equatable, Sendable {
             return "暂存应用版本不符（期望 \(expected)，实际 \(actual)），已拒绝"
         case .versionNotNewer(let current, let target):
             return "新版本未严格高于当前已安装版本（当前 \(current)，目标 \(target)），已拒绝"
+        }
+    }
+}
+
+public enum StagedConfigPathError: Error, LocalizedError, Equatable, Sendable {
+    case unsafePath(String)
+    case symlinkRejected(String)
+    case notRegularFile(String)
+    case invalidSize(Int64)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsafePath(let detail):
+            return "暂存配置路径未通过安全边界校验（必须为 SyncStaging 目录下直接的 .json 文件）：\(detail)"
+        case .symlinkRejected(let detail):
+            return "暂存配置路径或父目录包含符号链接，已拒绝：\(detail)"
+        case .notRegularFile(let detail):
+            return "暂存配置目标不是普通文件：\(detail)"
+        case .invalidSize(let bytes):
+            return "暂存配置文件大小超出允许范围（1B–10MB，实际 \(bytes)B）"
         }
     }
 }
@@ -275,6 +298,13 @@ public actor HelperDaemonEngine {
                 return await installAppUpdate(
                     stagedAppPath: request.stagedAppPath,
                     expectedVersion: request.expectedVersion
+                )
+            case .exportConfig:
+                return await handleExportConfig(stagedPath: request.stagedConfigPath)
+            case .applyConfig:
+                return await handleApplyConfig(
+                    stagedPath: request.stagedConfigPath,
+                    preserveLocalAPI: request.preserveLocalAPI ?? true
                 )
             }
         }
@@ -1151,6 +1181,877 @@ public actor HelperDaemonEngine {
                 steps: steps
             )
         }
+    }
+
+    // MARK: - Privileged Config Export & Validated Apply (Cloud Sync)
+
+    public static let maxStagedConfigBytes: Int64 = 10 * 1024 * 1024
+    private static let maxSyncConfigBackups: Int = 10
+    private static let macOSSystemRootSymlinks: Set<String> = ["/var", "/tmp", "/etc"]
+
+    private func resolvedSyncStagingDir() -> URL {
+        if let configured = config.syncStagingDir {
+            return configured
+        }
+        let homeURL = URL(fileURLWithPath: Self.homeDirectory(forUID: config.allowedUID), isDirectory: true)
+        return HelperConstants.defaultSyncStagingDir(homeDirectory: homeURL)
+    }
+
+    public func validateStagedConfigPath(_ rawPath: String, mustExist: Bool) throws -> URL {
+        try Self.validateStagedConfigPath(
+            rawPath,
+            allowedSyncStagingDir: resolvedSyncStagingDir(),
+            mustExist: mustExist
+        )
+    }
+
+    public static func validateStagedConfigPath(
+        _ rawPath: String,
+        allowedSyncStagingDir: URL,
+        mustExist: Bool
+    ) throws -> URL {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw StagedConfigPathError.unsafePath("空路径")
+        }
+        guard !trimmed.contains("\0") else {
+            throw StagedConfigPathError.unsafePath("包含非法空字符")
+        }
+        guard trimmed.hasPrefix("/") else {
+            throw StagedConfigPathError.unsafePath("必须为绝对路径")
+        }
+        guard !trimmed.hasSuffix("/") else {
+            throw StagedConfigPathError.unsafePath("目标不能是目录")
+        }
+
+        let rawComponents = trimmed.split(separator: "/", omittingEmptySubsequences: false)
+        if rawComponents.contains("..") || rawComponents.contains(".") {
+            throw StagedConfigPathError.unsafePath("禁止包含路径穿越组件")
+        }
+
+        // Verify no symlinks in allowedSyncStagingDir chain.
+        try verifyNoSymlinksInDirectoryChain(allowedSyncStagingDir.path, allowMissingTail: !mustExist)
+
+        let candidateURL = URL(fileURLWithPath: trimmed)
+        let fileName = candidateURL.lastPathComponent
+        guard fileName.hasSuffix(".json"),
+              fileName.count > ".json".count,
+              !fileName.contains("/"),
+              fileName != ".",
+              fileName != ".." else {
+            throw StagedConfigPathError.unsafePath("文件名必须以 .json 结尾")
+        }
+
+        let candidateParent = candidateURL.deletingLastPathComponent()
+        try verifyNoSymlinksInDirectoryChain(candidateParent.path, allowMissingTail: !mustExist)
+
+        let canonicalAllowedDir = canonicalizePathResolvingExistingPrefix(allowedSyncStagingDir)
+        let canonicalParent = canonicalizePathResolvingExistingPrefix(candidateParent)
+        guard canonicalParent.path == canonicalAllowedDir.path else {
+            throw StagedConfigPathError.unsafePath("路径必须直接位于 SyncStaging 目录内")
+        }
+
+        let canonicalTarget = canonicalAllowedDir.appendingPathComponent(fileName, isDirectory: false)
+
+        var st = stat()
+        let statResult = Darwin.lstat(canonicalTarget.path, &st)
+        if statResult == 0 {
+            let fileType = st.st_mode & S_IFMT
+            if fileType == S_IFLNK {
+                throw StagedConfigPathError.symlinkRejected(fileName)
+            }
+            if fileType != S_IFREG {
+                throw StagedConfigPathError.notRegularFile(fileName)
+            }
+            if mustExist {
+                let size = Int64(st.st_size)
+                guard size >= 1 && size <= maxStagedConfigBytes else {
+                    throw StagedConfigPathError.invalidSize(size)
+                }
+            }
+        } else {
+            let err = errno
+            if err == ENOENT {
+                if mustExist {
+                    throw StagedConfigPathError.notRegularFile("文件不存在")
+                }
+            } else {
+                throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
+            }
+        }
+
+        return canonicalTarget
+    }
+
+    /// Strict loopback-only check for `experimental.clash_api.external_controller`.
+    /// Empty string is allowed (disables listener); non-empty values must bind strictly to
+    /// `127.0.0.1`, `localhost`, or `::1` / `[::1]` with an optional valid port (1...65535).
+    /// Bare `:port` and wildcard binds (`0.0.0.0`, `::`) are explicitly rejected.
+    public static func isLoopbackExternalController(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return true }
+        if trimmed.contains(where: { $0.isWhitespace || $0 == "/" || $0 == "\\" }) {
+            return false
+        }
+
+        let host: String
+        let portString: String?
+        if trimmed.hasPrefix("[") {
+            guard let closeIdx = trimmed.firstIndex(of: "]") else { return false }
+            host = String(trimmed[trimmed.index(after: trimmed.startIndex)..<closeIdx]).lowercased()
+            let remainder = trimmed[trimmed.index(after: closeIdx)...]
+            if remainder.isEmpty {
+                portString = nil
+            } else if remainder.hasPrefix(":") {
+                portString = String(remainder.dropFirst())
+            } else {
+                return false
+            }
+        } else if trimmed == "::1" {
+            host = "::1"
+            portString = nil
+        } else if let colonIdx = trimmed.lastIndex(of: ":") {
+            let hostPart = String(trimmed[..<colonIdx]).lowercased()
+            if hostPart.isEmpty || hostPart.contains(":") {
+                return false
+            }
+            host = hostPart
+            portString = String(trimmed[trimmed.index(after: colonIdx)...])
+        } else {
+            host = trimmed.lowercased()
+            portString = nil
+        }
+
+        if let portString {
+            guard let port = Int(portString), (1...65535).contains(port) else {
+                return false
+            }
+        }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
+    }
+
+    public func handleExportConfig(stagedPath: String?) async -> HelperResponse {
+        guard let stagedPath else {
+            return .failure(
+                code: .invalidArgument,
+                message: HelperProtocolValidationError.missingStagedConfigPath.localizedDescription,
+                status: currentStatus()
+            )
+        }
+
+        let validatedTarget: URL
+        do {
+            validatedTarget = try validateStagedConfigPath(stagedPath, mustExist: false)
+        } catch {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: error.localizedDescription,
+                status: currentStatus()
+            )
+        }
+
+        let fm = FileManager.default
+        var isConfigDir: ObjCBool = false
+        guard fm.fileExists(atPath: config.configPath.path, isDirectory: &isConfigDir) else {
+            return .failure(
+                code: .configCheckFailed,
+                message: "未找到现行 sing-box 配置文件：\(config.configPath.path)",
+                status: currentStatus()
+            )
+        }
+        guard !isConfigDir.boolValue else {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: "当前使用目录模式配置（config.d），暂不支持单文件同步导出",
+                status: currentStatus()
+            )
+        }
+
+        let configData: Data
+        do {
+            configData = try Data(contentsOf: config.configPath)
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "读取现行 sing-box 配置失败：\(error.localizedDescription)",
+                status: currentStatus()
+            )
+        }
+
+        do {
+            try ensureSyncStagingDirectoryExists(at: validatedTarget.deletingLastPathComponent())
+            try atomicWriteExportFile(data: configData, to: validatedTarget)
+        } catch let pathErr as StagedConfigPathError {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: pathErr.localizedDescription,
+                status: currentStatus()
+            )
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "安全导出配置失败：\(error.localizedDescription)",
+                status: currentStatus()
+            )
+        }
+
+        return .success(message: "当前配置已安全导出", status: currentStatus())
+    }
+
+    public func handleApplyConfig(stagedPath: String?, preserveLocalAPI: Bool = true) async -> HelperResponse {
+        var steps: [String] = []
+        guard let stagedPath else {
+            return .failure(
+                code: .invalidArgument,
+                message: HelperProtocolValidationError.missingStagedConfigPath.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let validatedTarget: URL
+        let stagedData: Data
+        do {
+            validatedTarget = try validateStagedConfigPath(stagedPath, mustExist: true)
+            stagedData = try Self.readStagedRegularFile(at: validatedTarget)
+        } catch {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: stagedData)
+        } catch {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: "暂存配置文件不是有效的 JSON 格式",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        guard var candidateRoot = parsedObject as? [String: Any] else {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: "暂存配置文件根节点必须是 JSON 对象",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let fm = FileManager.default
+        var isConfigDir: ObjCBool = false
+        let existingConfigExists = fm.fileExists(atPath: config.configPath.path, isDirectory: &isConfigDir)
+        if existingConfigExists && isConfigDir.boolValue {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: "当前使用目录模式配置（config.d），暂不支持单文件同步覆盖",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Preserve local experimental.clash_api (port, dashboard path, secret) when requested.
+        if preserveLocalAPI,
+           existingConfigExists,
+           let existingData = try? Data(contentsOf: config.configPath),
+           let existingRoot = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any],
+           let existingExperimental = existingRoot["experimental"] as? [String: Any],
+           let existingClashAPI = existingExperimental["clash_api"],
+           !(existingClashAPI is NSNull) {
+            var candidateExperimental = (candidateRoot["experimental"] as? [String: Any]) ?? [:]
+            candidateExperimental["clash_api"] = existingClashAPI
+            candidateRoot["experimental"] = candidateExperimental
+            steps.append("preserved_local_clash_api")
+        }
+
+        // Mandatory loopback security check on experimental.clash_api.external_controller (regardless of preserveLocalAPI).
+        if let candidateExperimental = candidateRoot["experimental"] as? [String: Any],
+           let candidateClashAPI = candidateExperimental["clash_api"] as? [String: Any],
+           let rawController = candidateClashAPI["external_controller"],
+           !(rawController is NSNull) {
+            guard let controllerString = rawController as? String,
+                  Self.isLoopbackExternalController(controllerString) else {
+                return .failure(
+                    code: .stagedConfigRejected,
+                    message: "已拒绝非回环地址的 experimental.clash_api.external_controller（仅允许 127.0.0.1 / localhost / ::1）",
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+        }
+        steps.append("loopback_api_check_passed")
+
+        let serializedCandidate: Data
+        do {
+            serializedCandidate = try JSONSerialization.data(
+                withJSONObject: candidateRoot,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+        } catch {
+            return .failure(
+                code: .stagedConfigRejected,
+                message: "序列化候选配置 JSON 失败",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Stage candidate into root-owned 0700 coreDir/.staging (never shared /tmp).
+        let stagingRoot = config.coreDir.appendingPathComponent(".staging", isDirectory: true)
+        let candidateURL = stagingRoot.appendingPathComponent("sync-candidate-\(UUID().uuidString).json")
+        do {
+            try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
+            if geteuid() == 0 {
+                if Darwin.chown(stagingRoot.path, 0, 0) != 0 {
+                    throw NSError(
+                        domain: "SingBoxHelper",
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "无法将临时暂存目录属主设为 root:wheel"]
+                    )
+                }
+            }
+            if Darwin.chmod(stagingRoot.path, 0o700) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "无法将临时暂存目录权限设为 0700"]
+                )
+            }
+            try Self.writePrivateFileNoFollow(data: serializedCandidate, to: candidateURL, mode: 0o600)
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "写入校验候选配置失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        defer { try? fm.removeItem(at: candidateURL) }
+
+        // Mandatory `sing-box check -D <coreDir> -c <candidate>` before mutating current config.
+        if fm.isExecutableFile(atPath: config.binaryPath.path) {
+            if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: ("-c", candidateURL.path)) {
+                return .failure(
+                    code: .configCheckFailed,
+                    message: "同步配置校验失败（sing-box check），现行配置未改动：\(Self.sanitizeDiagnosticOutput(checkFailure))",
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+            steps.append("sync_config_check_passed")
+        }
+
+        // Mandatory backup of existing config.json before atomic replacement (retain latest 10).
+        var backupURL: URL?
+        if existingConfigExists {
+            do {
+                let created = try createSyncConfigBackup()
+                backupURL = created
+                steps.append("sync_config_backed_up:\(created.lastPathComponent)")
+            } catch {
+                return .failure(
+                    code: .internalError,
+                    message: "备份现行 config.json 失败，已中止应用：\(error.localizedDescription)",
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+        }
+
+        let activePID = runningManagedPID()
+        let wasRunning = activePID != nil
+
+        // Atomically replace config.json (0600, root:wheel when root).
+        do {
+            try atomicInstallDataFile(from: candidateURL, to: config.configPath, mode: 0o600)
+            steps.append("sync_config_atomic_swapped")
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: "原子替换 config.json 失败：\(error.localizedDescription)",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        guard wasRunning else {
+            return .success(
+                message: "同步配置已校验并写入（核心未运行，下次启动生效）",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Restart managed core only when there is no external sing-box process conflict.
+        let externalPIDs = try? processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)
+        guard let externalPIDs, externalPIDs.isEmpty else {
+            return .success(
+                message: "同步配置已校验并写入，检测到外部 sing-box 进程冲突，已跳过核心重启",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Prepare launch config for current takeover mode (derives systemProxy config if needed).
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: takeoverMode)
+            if takeoverMode == .systemProxy,
+               fm.isExecutableFile(atPath: config.binaryPath.path),
+               let derivedFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: Self.sanitizeDiagnosticOutput(derivedFailure)]
+                )
+            }
+        } catch let prepError {
+            if let backupURL {
+                try? atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("sync_config_rolled_back:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: "派生运行配置校验失败（\(Self.sanitizeDiagnosticOutput(prepError.localizedDescription))），已自动回滚至原配置并保持当前核心运行。",
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+            return .failure(
+                code: .startupFailed,
+                message: "派生运行配置校验失败：\(Self.sanitizeDiagnosticOutput(prepError.localizedDescription))",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Stop old child, launch with new config, verify health grace window; rollback on failure.
+        dnsGeneration += 1
+        managedProcess?.terminationHandler = nil
+        await terminateManagedChild()
+        if takeoverMode == .tun {
+            try? systemProxyManager.disableAll()
+        }
+
+        do {
+            try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: prepared.configArg)
+            if takeoverMode == .systemProxy, let inbound = prepared.inbound {
+                try systemProxyManager.enableLoopbackProxy(
+                    host: inbound.host,
+                    port: inbound.port,
+                    bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                )
+            }
+            if takeoverMode == .tun {
+                if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+            }
+            intentionallyStopped = false
+            steps.append("sync_core_restarted_healthy")
+            return .success(
+                message: "同步配置已校验并生效，sing-box 核心已平滑重启",
+                status: currentStatus(),
+                steps: steps
+            )
+        } catch let startError {
+            steps.append("sync_restart_failed_triggering_rollback")
+            try? systemProxyManager.disableAll()
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
+            await terminateManagedChild()
+
+            if let backupURL {
+                do {
+                    try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                    steps.append("sync_config_rolled_back:\(backupURL.lastPathComponent)")
+
+                    let rollbackPrepared = try? prepareConfig(for: takeoverMode)
+                    try await launchManagedChild(
+                        graceSeconds: min(0.5, config.healthGraceSeconds),
+                        configArg: rollbackPrepared?.configArg
+                    )
+                    if takeoverMode == .systemProxy, let inbound = rollbackPrepared?.inbound {
+                        try? systemProxyManager.enableLoopbackProxy(
+                            host: inbound.host,
+                            port: inbound.port,
+                            bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                        )
+                    }
+                    if takeoverMode == .tun {
+                        if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+                    }
+                    intentionallyStopped = false
+                    steps.append("rollback_old_core_restarted")
+                    return .failure(
+                        code: .startupFailedRolledBack,
+                        message: "应用同步配置后核心启动健康检查失败（\(Self.sanitizeDiagnosticOutput(startError.localizedDescription))），已自动回滚至备份配置并恢复运行。",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                } catch let rollbackError {
+                    try? systemProxyManager.disableAll()
+                    _ = restoreTunDNSIfAdopted()
+                    return .failure(
+                        code: .startupFailedRolledBack,
+                        message: "应用同步配置后核心启动失败，已回滚配置文件但恢复核心异常：\(Self.sanitizeDiagnosticOutput(rollbackError.localizedDescription))",
+                        status: currentStatus(),
+                        steps: steps
+                    )
+                }
+            }
+
+            try? systemProxyManager.disableAll()
+            _ = restoreTunDNSIfAdopted()
+            return .failure(
+                code: .startupFailed,
+                message: "应用同步配置后核心启动失败且无旧配置备份可回滚：\(Self.sanitizeDiagnosticOutput(startError.localizedDescription))",
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+    }
+
+    // MARK: - Config Sync Path, File & Backup Internals
+
+    private static func userGID(forUID uid: uid_t) -> gid_t {
+        var pwd = passwd()
+        var result: UnsafeMutablePointer<passwd>?
+        let bufSize = 4096
+        let buf = UnsafeMutablePointer<Int8>.allocate(capacity: bufSize)
+        defer { buf.deallocate() }
+        if Darwin.getpwuid_r(uid, &pwd, buf, bufSize, &result) == 0, let result {
+            return result.pointee.pw_gid
+        }
+        return getgid()
+    }
+
+    private static func verifyNoSymlinksInDirectoryChain(_ rawPath: String, allowMissingTail: Bool) throws {
+        let parts = rawPath.split(separator: "/").map(String.init)
+        guard !parts.isEmpty else {
+            throw StagedConfigPathError.unsafePath("无效目录路径")
+        }
+        var current = ""
+        for part in parts {
+            current += "/\(part)"
+            if macOSSystemRootSymlinks.contains(current) {
+                continue
+            }
+            var st = stat()
+            let res = Darwin.lstat(current, &st)
+            if res == 0 {
+                let fileType = st.st_mode & S_IFMT
+                if fileType == S_IFLNK {
+                    throw StagedConfigPathError.symlinkRejected(part)
+                }
+                if fileType != S_IFDIR {
+                    throw StagedConfigPathError.unsafePath("路径中间节点不是目录：\(part)")
+                }
+            } else {
+                let err = errno
+                if err == ENOENT {
+                    if allowMissingTail {
+                        return
+                    }
+                    throw StagedConfigPathError.unsafePath("目录不存在：\(part)")
+                }
+                throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
+            }
+        }
+    }
+
+    private static func canonicalizePathResolvingExistingPrefix(_ url: URL) -> URL {
+        let fm = FileManager.default
+        var probe = url.standardizedFileURL
+        var trailing: [String] = []
+        while !fm.fileExists(atPath: probe.path) && probe.path != "/" {
+            trailing.append(probe.lastPathComponent)
+            probe = probe.deletingLastPathComponent()
+        }
+        var resolved = probe.resolvingSymlinksInPath().standardizedFileURL
+        for component in trailing.reversed() {
+            resolved.appendPathComponent(component, isDirectory: false)
+        }
+        return resolved.standardizedFileURL
+    }
+
+    private func ensureSyncStagingDirectoryExists(at dirURL: URL) throws {
+        let fm = FileManager.default
+        let gid = Self.userGID(forUID: config.allowedUID)
+        var toCreate: [URL] = []
+        var probe = dirURL.standardizedFileURL
+        while !fm.fileExists(atPath: probe.path) && probe.path != "/" {
+            toCreate.append(probe)
+            probe = probe.deletingLastPathComponent()
+        }
+        for dir in toCreate.reversed() {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false)
+            if geteuid() == 0 {
+                if Darwin.chown(dir.path, config.allowedUID, gid) != 0 {
+                    throw NSError(
+                        domain: "SingBoxHelper",
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "chown SyncStaging 目录失败：\(String(cString: strerror(errno)))"]
+                    )
+                }
+            }
+        }
+
+        var st = stat()
+        guard Darwin.lstat(dirURL.path, &st) == 0,
+              (st.st_mode & S_IFMT) == S_IFDIR else {
+            throw StagedConfigPathError.symlinkRejected(dirURL.lastPathComponent)
+        }
+        if geteuid() == 0 {
+            if Darwin.chown(dirURL.path, config.allowedUID, gid) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "chown SyncStaging 目录失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+        }
+        if Darwin.chmod(dirURL.path, 0o700) != 0 {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "chmod SyncStaging 0700 失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+    }
+
+    private func atomicWriteExportFile(data: Data, to destinationURL: URL) throws {
+        let parentDir = destinationURL.deletingLastPathComponent()
+        let tempURL = parentDir.appendingPathComponent(".export-\(UUID().uuidString).tmp")
+        let fd = Darwin.open(tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "创建导出临时文件失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+        }
+
+        do {
+            try Self.writeAllBytes(data, toFD: fd)
+            if Darwin.fchmod(fd, 0o600) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "设置导出文件权限 0600 失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+            if geteuid() == 0 {
+                let gid = Self.userGID(forUID: config.allowedUID)
+                if Darwin.fchown(fd, config.allowedUID, gid) != 0 {
+                    throw NSError(
+                        domain: "SingBoxHelper",
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "设置导出文件属主失败：\(String(cString: strerror(errno)))"]
+                    )
+                }
+            }
+            _ = Darwin.close(fd)
+            closed = true
+
+            var st = stat()
+            if Darwin.lstat(destinationURL.path, &st) == 0 {
+                let fileType = st.st_mode & S_IFMT
+                if fileType == S_IFLNK {
+                    throw StagedConfigPathError.symlinkRejected(destinationURL.lastPathComponent)
+                }
+                if fileType != S_IFREG {
+                    throw StagedConfigPathError.notRegularFile(destinationURL.lastPathComponent)
+                }
+            }
+
+            if Darwin.rename(tempURL.path, destinationURL.path) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "原子落盘导出文件失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+        } catch {
+            if !closed {
+                _ = Darwin.close(fd)
+                closed = true
+            }
+            _ = Darwin.unlink(tempURL.path)
+            throw error
+        }
+    }
+
+    private static func writePrivateFileNoFollow(data: Data, to url: URL, mode: mode_t) throws {
+        let fd = Darwin.open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "创建私有暂存文件失败：\(String(cString: strerror(errno)))"]
+            )
+        }
+        var closed = false
+        defer {
+            if !closed { _ = Darwin.close(fd) }
+        }
+        do {
+            try writeAllBytes(data, toFD: fd)
+            if Darwin.fchmod(fd, mode) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "设置文件权限失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+            if geteuid() == 0, Darwin.fchown(fd, 0, 0) != 0 {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: Int(errno),
+                    userInfo: [NSLocalizedDescriptionKey: "设置文件 root 属主失败：\(String(cString: strerror(errno)))"]
+                )
+            }
+            _ = Darwin.close(fd)
+            closed = true
+        } catch {
+            if !closed {
+                _ = Darwin.close(fd)
+                closed = true
+            }
+            _ = Darwin.unlink(url.path)
+            throw error
+        }
+    }
+
+    private static func writeAllBytes(_ data: Data, toFD fd: Int32) throws {
+        try data.withUnsafeBytes { rawBuffer in
+            guard let base = rawBuffer.baseAddress else { return }
+            var offset = 0
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw NSError(
+                        domain: "SingBoxHelper",
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "写入文件失败：\(String(cString: strerror(errno)))"]
+                    )
+                }
+                offset += written
+            }
+        }
+    }
+
+    private static func readStagedRegularFile(at url: URL) throws -> Data {
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW)
+        guard fd >= 0 else {
+            let err = errno
+            if err == ELOOP {
+                throw StagedConfigPathError.symlinkRejected(url.lastPathComponent)
+            }
+            if err == ENOENT {
+                throw StagedConfigPathError.notRegularFile("文件不存在")
+            }
+            throw StagedConfigPathError.unsafePath(String(cString: strerror(err)))
+        }
+        defer { _ = Darwin.close(fd) }
+
+        var st = stat()
+        guard Darwin.fstat(fd, &st) == 0 else {
+            throw StagedConfigPathError.unsafePath(String(cString: strerror(errno)))
+        }
+        guard (st.st_mode & S_IFMT) == S_IFREG else {
+            throw StagedConfigPathError.notRegularFile(url.lastPathComponent)
+        }
+        let expectedSize = Int64(st.st_size)
+        guard expectedSize >= 1 && expectedSize <= maxStagedConfigBytes else {
+            throw StagedConfigPathError.invalidSize(expectedSize)
+        }
+
+        var data = Data()
+        data.reserveCapacity(Int(expectedSize))
+        var buffer = [UInt8](repeating: 0, count: 65_536)
+        while true {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 {
+                if errno == EINTR { continue }
+                throw StagedConfigPathError.unsafePath(String(cString: strerror(errno)))
+            }
+            if count == 0 { break }
+            if Int64(data.count + count) > maxStagedConfigBytes {
+                throw StagedConfigPathError.invalidSize(Int64(data.count + count))
+            }
+            data.append(contentsOf: buffer[0..<count])
+        }
+        guard !data.isEmpty else {
+            throw StagedConfigPathError.invalidSize(0)
+        }
+        return data
+    }
+
+    private func createSyncConfigBackup() throws -> URL {
+        let fm = FileManager.default
+        try fm.createDirectory(at: config.backupsDir, withIntermediateDirectories: true)
+        if geteuid() == 0 {
+            _ = Darwin.chown(config.backupsDir.path, 0, 0)
+        }
+        let backupName = "config.json.sync-backup-\(timestampString())-\(UUID().uuidString)"
+        let backupURL = config.backupsDir.appendingPathComponent(backupName)
+        let existingData = try Data(contentsOf: config.configPath)
+        try Self.writePrivateFileNoFollow(data: existingData, to: backupURL, mode: 0o600)
+        pruneOldSyncConfigBackups(keeping: Self.maxSyncConfigBackups)
+        return backupURL
+    }
+
+    private func pruneOldSyncConfigBackups(keeping limit: Int) {
+        let fm = FileManager.default
+        guard limit > 0,
+              let items = try? fm.contentsOfDirectory(
+                  at: config.backupsDir,
+                  includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey],
+                  options: [.skipsHiddenFiles]
+              ) else {
+            return
+        }
+        let backups = items.filter { url in
+            guard url.lastPathComponent.hasPrefix("config.json.sync-backup-") else { return false }
+            let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            return vals?.isRegularFile == true && vals?.isSymbolicLink != true
+        }.sorted { lhs, rhs in
+            lhs.lastPathComponent > rhs.lastPathComponent
+        }
+        if backups.count > limit {
+            for stale in backups.dropFirst(limit) {
+                try? fm.removeItem(at: stale)
+            }
+        }
+    }
+
+    /// Truncates and scrubs potential secret/password/token patterns from diagnostic output
+    /// before returning it over the helper wire protocol.
+    private static func sanitizeDiagnosticOutput(_ raw: String, maxChars: Int = 800) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let patterns = [
+            #"(?i)("(?:secret|password|passphrase|token|uuid|private_key|auth)"\s*:\s*)"[^"]*""#,
+            #"(?i)((?:authorization|secret|password|token)\s*[:=]\s*)[^\s,;\"']+"#
+        ]
+        for (idx, pattern) in patterns.enumerated() {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                let template = idx == 0 ? "$1\"[REDACTED]\"" : "$1[REDACTED]"
+                let range = NSRange(text.startIndex..<text.endIndex, in: text)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: template)
+            }
+        }
+        if text.count > maxChars {
+            text = String(text.prefix(maxChars)) + "…"
+        }
+        return text
     }
 
     // MARK: - App Self-Update (install-app-update)

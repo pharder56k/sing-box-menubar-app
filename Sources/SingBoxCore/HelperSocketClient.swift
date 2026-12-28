@@ -106,6 +106,31 @@ public extension HelperManaging {
         return response
     }
 
+    func exportConfig(toStagedPath stagedPath: String) async throws -> HelperResponse {
+        let response = try await send(
+            HelperRequest(
+                command: .exportConfig,
+                stagedConfigPath: stagedPath
+            ),
+            timeout: 15
+        )
+        try validateResponseOK(response)
+        return response
+    }
+
+    func applyConfig(fromStagedPath stagedPath: String, preserveLocalAPI: Bool = true) async throws -> HelperResponse {
+        let response = try await send(
+            HelperRequest(
+                command: .applyConfig,
+                stagedConfigPath: stagedPath,
+                preserveLocalAPI: preserveLocalAPI
+            ),
+            timeout: 30
+        )
+        try validateResponseOK(response)
+        return response
+    }
+
     private func validateResponseOK(_ response: HelperResponse) throws {
         guard response.ok else {
             if response.code == HelperErrorCode.externalConflict.rawValue {
