@@ -3,7 +3,7 @@
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange)](https://swift.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Release v0.5.2](https://img.shields.io/badge/Release-v0.5.2-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.2)
+[![Release v0.5.3](https://img.shields.io/badge/Release-v0.5.3-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.3)
 
 [中文](README.md) | [English](README_EN.md)
 
@@ -161,12 +161,12 @@ brew install --cask sing-box-menubar
 
 ### 2. GitHub Releases DMG
 
-Grab `SingBoxMenuBar-0.5.2.dmg` and its `.sha256` from
-[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.2),
+Grab `SingBoxMenuBar-0.5.3.dmg` and its `.sha256` from
+[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.3),
 verify, then drag the app into `/Applications`:
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.5.2.dmg   # must match the .sha256 file
+shasum -a 256 SingBoxMenuBar-0.5.3.dmg   # must match the .sha256 file
 ```
 
 > [!IMPORTANT]

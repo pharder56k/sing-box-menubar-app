@@ -1137,11 +1137,11 @@ struct SettingsView: View {
             HStack(alignment: .top, spacing: 11) {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 10) {
-                        Text("gRPC-Web 回环端点")
+                        Text("本机控制接口地址")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
 
-                        Text("sing-box 1.14 原生控制接口（仅允许本机回环地址）")
+                        Text("sing-box 1.14 原生控制接口（仅限本机访问）")
                             .font(.system(size: 11))
                             .foregroundStyle(tokens.secondaryText)
 
@@ -1205,28 +1205,27 @@ struct SettingsView: View {
                 ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 7) {
-                            Text("macOS Keychain 密钥保险箱")
+                            Text("本机核心连接密钥")
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
-                            keychainStatusBadge(stored: appState.hasStoredAPISecret, tokens: tokens)
+                            keychainStatusBadge(stored: appState.hasStoredAPISecret, storedLabel: "已配对", tokens: tokens)
                             Spacer()
                         }
 
-                        Text("Keychain: \(KeychainStore.defaultService)")
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(tokens.tertiaryText)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                        Text("仅用于本机核心通信鉴权，不跨设备同步，通常无需修改")
+                            .font(.system(size: 11))
+                            .foregroundStyle(tokens.secondaryText)
+                            .fixedSize(horizontal: false, vertical: true)
 
-                        SecureField("输入新的 Bearer 密钥（加密存入，永不回显明文）", text: $draft.draftSecret)
+                        SecureField("手动更换连接密钥（留空保持不变）", text: $draft.draftSecret)
                             .textFieldStyle(.roundedBorder)
 
                         HStack(spacing: 8) {
-                            Button("存入 Keychain") {
+                            Button("更新密钥") {
                                 do {
                                     try appState.saveAPISecret(draft.draftSecret)
                                     draft.draftSecret = ""
-                                    draft.secretFeedback = "已安全写入 macOS Keychain 并重连"
+                                    draft.secretFeedback = "已更新并加密存入系统钥匙串，正在重连"
                                     appState.reconnect()
                                 } catch {
                                     draft.secretFeedback = error.localizedDescription
@@ -1250,14 +1249,14 @@ struct SettingsView: View {
                             Spacer()
                         }
                         .confirmationDialog(
-                            "确定从 macOS Keychain 删除 API Bearer 密钥？",
+                            "确定删除本机核心连接密钥？",
                             isPresented: $draft.showClearSecretConfirmation,
                             titleVisibility: .visible
                         ) {
-                            Button("确认删除密钥", role: .destructive) {
+                            Button("确认删除", role: .destructive) {
                                 do {
                                     try appState.clearAPISecret()
-                                    draft.secretFeedback = "已从 Keychain 移除 API 密钥"
+                                    draft.secretFeedback = "已清除本机核心连接密钥"
                                     appState.reconnect()
                                 } catch {
                                     draft.secretFeedback = error.localizedDescription
@@ -1265,7 +1264,7 @@ struct SettingsView: View {
                             }
                             Button("取消", role: .cancel) {}
                         } message: {
-                            Text("删除后，若本机 sing-box API 启用了 secret 校验，将无法继续连接直到重新写入密钥。")
+                            Text("删除后，若本机 sing-box 核心启用了连接密钥校验，面板将无法连接直到重新写入。")
                         }
 
                         if let secretFeedback = draft.secretFeedback {
@@ -2397,8 +2396,8 @@ struct SettingsView: View {
     private func cloudSyncEncryptionSection(tokens: PanelThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
-                title: "端到端加密（AES-256-GCM）",
-                subtitle: "两台 Mac 填入相同口令即可自动加解密，云端只存密文",
+                title: "云端同步加密",
+                subtitle: "云端只存密文；多台 Mac 填入同一同步口令即可自动同步",
                 isOn: Binding(
                     get: { appState.syncEncryptionEnabled },
                     set: { appState.updateSyncEncryptionEnabled($0) }
@@ -2413,7 +2412,7 @@ struct SettingsView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(tokens.goodAccent)
 
-                        Text("端到端加密已就绪（口令已存 Keychain）")
+                        Text("同步口令已就绪（系统钥匙串安全保存）")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(tokens.primaryText)
                             .lineLimit(1)
@@ -2502,7 +2501,7 @@ struct SettingsView: View {
             try appState.saveSyncPassphrase(phrase)
             draft.draftSyncPassphrase = ""
             draft.isEditingSyncPassphrase = false
-            draft.syncPassphraseFeedback = (true, "同步口令已安全存入 Keychain 并启用")
+            draft.syncPassphraseFeedback = (true, "同步口令已加密存入系统钥匙串并启用")
         } catch {
             draft.syncPassphraseFeedback = (false, error.localizedDescription)
         }
@@ -3367,8 +3366,8 @@ struct SettingsView: View {
         return trimmed.hasPrefix("v") || trimmed.hasPrefix("V") ? trimmed : "v\(trimmed)"
     }
 
-    private func keychainStatusBadge(stored: Bool, tokens: PanelThemeTokens) -> some View {
-        let label = stored ? "已存储" : "未设置"
+    private func keychainStatusBadge(stored: Bool, storedLabel: String = "已存储", tokens: PanelThemeTokens) -> some View {
+        let label = stored ? storedLabel : "未设置"
         let color: Color = stored ? tokens.goodAccent : tokens.secondaryText
         return Text(label)
             .font(.system(size: 9.5, weight: .semibold))
