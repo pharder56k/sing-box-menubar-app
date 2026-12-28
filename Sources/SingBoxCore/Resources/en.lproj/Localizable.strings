@@ -446,7 +446,7 @@
 "panel.session_traffic" = "Session";
 "panel.takeover.help.disabled" = "Set up the local daemon first to switch traffic mode";
 "panel.takeover.help.enabled" = "Switch exclusively between TUN and macOS system proxy (auto-cleaned to prevent disconnects)";
-"panel.takeover_label" = "Traffic";
+"panel.takeover_label" = "TRAFFIC";
 
 /* proxy_error */
 "proxy_error.command_failed" = "Failed to configure macOS system proxy: %@";
@@ -535,7 +535,7 @@
 "settings.core.step.check" = "3.Check";
 "settings.core.step.sha256" = "1.SHA256";
 "settings.core.step.swap" = "4.Swap";
-"settings.core.update.title" = "sing-box Core Safe Update";
+"settings.core.update.title" = "Core Updates";
 "settings.core.update_to" = "Update to %@";
 "settings.daemon.autostart.subtitle" = "Controlled by system plist RunAtLoad; records preferred boot behavior on this Mac";
 "settings.daemon.autostart.title" = "LaunchDaemon Start at Boot";
@@ -619,7 +619,7 @@
 "settings.sub.status_pending" = "Pending";
 "settings.sub.token.clear" = "Clear Token";
 "settings.sub.token.cleared_feedback" = "Subscription token removed from Keychain";
-"settings.sub.token.placeholder" = "Optional Bearer token (stored in Keychain, never shown)";
+"settings.sub.token.placeholder" = "Optional Bearer token (saved in Keychain)";
 "settings.sub.token.save" = "Save Token";
 "settings.sub.token.saved_feedback" = "Token saved to macOS Keychain";
 "settings.sub.token.title" = "Global Subscription Keychain Token";
@@ -712,7 +712,7 @@
 /* sub_freq */
 "sub_freq.30m" = "Every 30 min";
 "sub_freq.60m" = "Every 60 min";
-"sub_freq.manual" = "Manual Only";
+"sub_freq.manual" = "Manual";
 
 /* sub_source */
 "sub_source.header_userinfo" = "Subscription-Userinfo Header";
@@ -790,7 +790,7 @@
 
 /* update_freq */
 "update_freq.daily" = "Daily";
-"update_freq.manual" = "Manual Only";
+"update_freq.manual" = "Manual";
 "update_freq.weekly" = "Weekly";
 
 /* update_progress */

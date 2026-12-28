@@ -832,7 +832,7 @@ struct DashboardPanelView: View {
                     .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                     .tracking(0.6)
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: 50, alignment: .leading)
 
                 ThemedSegmentedControl(
                     items: routingSegmentItems,
@@ -847,9 +847,10 @@ struct DashboardPanelView: View {
 
             HStack(spacing: 8) {
                 Text(L10n.t("panel.takeover_label"))
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .tracking(0.6)
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 48, alignment: .leading)
+                    .frame(width: 50, alignment: .leading)
 
                 ThemedSegmentedControl(
                     items: takeoverSegmentItems,
@@ -1036,7 +1037,7 @@ struct DashboardPanelView: View {
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                         .tracking(0.6)
                         .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 48, alignment: .leading)
+                        .frame(width: 50, alignment: .leading)
 
                     ThemedSegmentedControl(
                         items: routingSegmentItems,
@@ -1051,9 +1052,10 @@ struct DashboardPanelView: View {
 
                 HStack(spacing: 8) {
                     Text(L10n.t("panel.takeover_label"))
-                        .font(.system(size: 10, weight: .semibold))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.6)
                         .foregroundStyle(tokens.secondaryText)
-                        .frame(width: 48, alignment: .leading)
+                        .frame(width: 50, alignment: .leading)
 
                     ThemedSegmentedControl(
                         items: takeoverSegmentItems,

@@ -1450,6 +1450,7 @@ struct SettingsView: View {
                     Text(L10n.t("settings.core.update.title"))
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
+                        .lineLimit(1)
                     Spacer()
                     Button {
                         Task { await appState.checkCoreUpdate(force: true) }
