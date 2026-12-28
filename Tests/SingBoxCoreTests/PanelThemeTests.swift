@@ -47,11 +47,11 @@ struct PanelThemeTests {
     @Test("CaseIterable contains all three cases with expected copy")
     func caseIterableAndCopy() {
         #expect(PanelTheme.allCases == [.classic, .liquidKinetic, .tactileHardware])
-        #expect(PanelTheme.classic.displayName == "经典精密仪表盘")
+        #expect(PanelTheme.classic.displayName == "经典仪表")
         #expect(PanelTheme.classic.shortSubtitle == "深海岩蓝 · 原版精修")
-        #expect(PanelTheme.liquidKinetic.displayName == "液态流光台")
+        #expect(PanelTheme.liquidKinetic.displayName == "流光玻璃")
         #expect(PanelTheme.liquidKinetic.shortSubtitle == "琉璃分舱 · 变速流光")
-        #expect(PanelTheme.tactileHardware.displayName == "精密信号硬件台")
+        #expect(PanelTheme.tactileHardware.displayName == "复古硬件")
         #expect(PanelTheme.tactileHardware.shortSubtitle == "阳极铝 · 反射液晶 / OLED")
     }
 

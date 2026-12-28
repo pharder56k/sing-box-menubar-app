@@ -33,9 +33,9 @@ final class DashboardPanelUIState {
 }
 
 /// Unified 3-theme floating menu bar dashboard:
-/// - `.classic`: 经典精密仪表盘 · 精修版
-/// - `.liquidKinetic`: 液态流光台 · C×A 融合版
-/// - `.tactileHardware`: 精密信号硬件台 · B 精修版 (Light: Reflective Silver-Sage LCD / Dark: Obsidian OLED)
+/// - `.classic`: 经典仪表 · 精修版
+/// - `.liquidKinetic`: 流光玻璃 · C×A 融合版
+/// - `.tactileHardware`: 复古硬件 · B 精修版 (Light: Reflective Silver-Sage LCD / Dark: Obsidian OLED)
 struct DashboardPanelView: View {
     @Bindable var appState: AppState
     @Bindable var uiState: DashboardPanelUIState
@@ -776,7 +776,7 @@ struct DashboardPanelView: View {
         .help("检查 sing-box 核心版本更新")
     }
 
-    // MARK: - Theme 1: Classic (经典精密仪表盘 · 精修版)
+    // MARK: - Theme 1: Classic (经典仪表 · 精修版)
 
     private func classicHeaderAndControls(tokens: PanelThemeTokens) -> some View {
         VStack(spacing: 9) {
@@ -909,7 +909,7 @@ struct DashboardPanelView: View {
         .padding(.vertical, 10)
     }
 
-    // MARK: - Theme 2: Liquid Kinetic (液态流光台 · C×A 融合版)
+    // MARK: - Theme 2: Liquid Kinetic (流光玻璃 · C×A 融合版)
 
     private func liquidHeroChamber(tokens: PanelThemeTokens) -> some View {
         ThemedSurfaceCard(tokens: tokens, horizontalPadding: 11, verticalPadding: 10) {
@@ -1141,7 +1141,7 @@ struct DashboardPanelView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Theme 3: Tactile Hardware (精密信号硬件台 · B 精修版)
+    // MARK: - Theme 3: Tactile Hardware (复古硬件 · B 精修版)
 
     private func hardwareFaceplateHeader(tokens: PanelThemeTokens) -> some View {
         HStack(alignment: .center, spacing: 8) {

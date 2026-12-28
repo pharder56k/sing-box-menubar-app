@@ -28,9 +28,9 @@ public enum PanelTheme: String, Codable, Sendable, CaseIterable, Identifiable {
 
     public var displayName: String {
         switch self {
-        case .classic: return "经典精密仪表盘"
-        case .liquidKinetic: return "液态流光台"
-        case .tactileHardware: return "精密信号硬件台"
+        case .classic: return "经典仪表"
+        case .liquidKinetic: return "流光玻璃"
+        case .tactileHardware: return "复古硬件"
         }
     }
 
