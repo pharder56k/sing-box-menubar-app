@@ -221,7 +221,6 @@ struct WebDAVBackendTests {
     func propfind404Mkcol() async throws {
         reset { req in
             if req.httpMethod == "MKCOL" { return (201, Data()) }
-            let path = req.url?.path ?? ""
             // first PROPFIND 404, subsequent 207: track via request count
             return (WebDAVMockProtocol.requests.count <= 1 ? 404 : 207, Data())
         }
