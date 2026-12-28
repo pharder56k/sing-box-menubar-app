@@ -99,8 +99,8 @@ private final class OpticalFiberPhaseBox: ObservableObject {
     }
 }
 
-/// Trough-less floating translucent optical filament with a single centered Cyan-to-Indigo
-/// breathing light wave whose cadence scales gently with live throughput and rests cleanly between sweeps.
+/// Trough-less floating translucent monochrome optical filament with a single clean
+/// breathing signal pulse whose cadence scales gently with live throughput and rests cleanly between sweeps.
 /// 0% Idle Energy Rule: `TimelineView` pauses whenever `!isActive || accessibilityReduceMotion`.
 struct OpticalFiberRibbonView: View {
     let downlinkBytesPerSecond: Double
@@ -143,6 +143,7 @@ struct OpticalFiberRibbonView: View {
             isSubtle: isSubtle
         )
         let subtleScale = isSubtle ? 0.70 : 1.0
+        let accent = tokens.downloadAccent
 
         TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !shouldAnimate)) { context in
             let cyclePhase: Double = shouldAnimate
@@ -156,19 +157,13 @@ struct OpticalFiberRibbonView: View {
                 guard size.width > 4, size.height > 2 else { return }
                 let midY = size.height * 0.5
 
-                // Trough-less 1pt refractive micro-filament fading strictly to 0.0 at both ends
-                let baseAlpha: Double = {
-                    if isActive {
-                        return (tokens.isDark ? 0.17 : 0.14) * subtleScale
-                    } else {
-                        return 0.06 * subtleScale
-                    }
-                }()
+                // Trough-less 1.0pt monochrome micro-filament fading smoothly to 0.0 at both ends
+                let baseAlpha = (isActive ? (tokens.isDark ? 0.14 : 0.12) : 0.05) * subtleScale
                 let baseGrad = Gradient(stops: [
-                    .init(color: tokens.downloadAccent.opacity(0.0), location: 0.0),
-                    .init(color: tokens.downloadAccent.opacity(baseAlpha), location: 0.28),
-                    .init(color: tokens.uploadAccent.opacity(baseAlpha * 0.92), location: 0.72),
-                    .init(color: tokens.uploadAccent.opacity(0.0), location: 1.0)
+                    .init(color: accent.opacity(0.0), location: 0.0),
+                    .init(color: accent.opacity(baseAlpha), location: 0.15),
+                    .init(color: accent.opacity(baseAlpha), location: 0.85),
+                    .init(color: accent.opacity(0.0), location: 1.0)
                 ])
                 var centerLine = Path()
                 centerLine.move(to: CGPoint(x: 0, y: midY))
@@ -185,15 +180,13 @@ struct OpticalFiberRibbonView: View {
 
                 guard isActive else { return }
 
-                // Soft trough-less tapered static filament when reduceMotion is active
+                // Soft trough-less monochrome tapered static filament when reduceMotion is active
                 if reduceMotion {
-                    let staticStrength = (0.42 + intensity * 0.26) * subtleScale
+                    let staticAlpha = (tokens.isDark ? 0.56 : 0.48) * subtleScale
                     let haloGrad = Gradient(stops: [
-                        .init(color: tokens.downloadAccent.opacity(0.0), location: 0.0),
-                        .init(color: tokens.downloadAccent.opacity(staticStrength * 0.42), location: 0.30),
-                        .init(color: Color.white.opacity(tokens.isDark ? staticStrength * 0.32 : staticStrength * 0.22), location: 0.50),
-                        .init(color: tokens.uploadAccent.opacity(staticStrength * 0.38), location: 0.70),
-                        .init(color: tokens.uploadAccent.opacity(0.0), location: 1.0)
+                        .init(color: accent.opacity(0.0), location: 0.0),
+                        .init(color: accent.opacity(staticAlpha * 0.32), location: 0.50),
+                        .init(color: accent.opacity(0.0), location: 1.0)
                     ])
                     ctx.stroke(
                         centerLine,
@@ -202,14 +195,12 @@ struct OpticalFiberRibbonView: View {
                             startPoint: CGPoint(x: 0, y: midY),
                             endPoint: CGPoint(x: size.width, y: midY)
                         ),
-                        style: StrokeStyle(lineWidth: max(2.2, size.height * 0.62), lineCap: .round)
+                        style: StrokeStyle(lineWidth: min(size.height, isSubtle ? 4.4 : 6.0), lineCap: .round)
                     )
                     let filamentGrad = Gradient(stops: [
-                        .init(color: tokens.downloadAccent.opacity(0.0), location: 0.0),
-                        .init(color: tokens.downloadAccent.opacity(staticStrength * 0.78), location: 0.32),
-                        .init(color: Color.white.opacity(tokens.isDark ? staticStrength * 0.65 : staticStrength * 0.48), location: 0.50),
-                        .init(color: tokens.uploadAccent.opacity(staticStrength * 0.72), location: 0.68),
-                        .init(color: tokens.uploadAccent.opacity(0.0), location: 1.0)
+                        .init(color: accent.opacity(0.0), location: 0.0),
+                        .init(color: accent.opacity(staticAlpha), location: 0.50),
+                        .init(color: accent.opacity(0.0), location: 1.0)
                     ])
                     ctx.stroke(
                         centerLine,
@@ -218,7 +209,7 @@ struct OpticalFiberRibbonView: View {
                             startPoint: CGPoint(x: 0, y: midY),
                             endPoint: CGPoint(x: size.width, y: midY)
                         ),
-                        style: StrokeStyle(lineWidth: 1.25, lineCap: .round)
+                        style: StrokeStyle(lineWidth: isSubtle ? 1.8 : 2.3, lineCap: .round)
                     )
                     return
                 }
@@ -226,17 +217,18 @@ struct OpticalFiberRibbonView: View {
                 let frame = OpticalRibbonRhythm.evaluate(cyclePhase: cyclePhase)
                 guard frame.envelopeAlpha > 0.001 else { return }
 
-                let beamLength = size.width * CGFloat(0.36 + intensity * 0.14)
-                let centerX = -beamLength * 0.25 + CGFloat(frame.normalizedPosition) * (size.width + beamLength * 0.5)
-                let baseBeamAlpha = ((tokens.isDark ? 0.62 : 0.50) + intensity * 0.28) * frame.envelopeAlpha * subtleScale
+                let beamLength = size.width * CGFloat(0.34 + intensity * 0.10)
+                let centerX = -beamLength * 0.20 + CGFloat(frame.normalizedPosition) * (size.width + beamLength * 0.40)
+                let alpha = (tokens.isDark ? 0.88 : 0.78) * frame.envelopeAlpha * subtleScale
 
-                drawSingleWaveBeam(
+                drawMonochromeSignalPulse(
                     in: &ctx,
+                    accent: accent,
                     centerX: centerX,
                     midY: midY,
                     length: beamLength,
                     trackHeight: size.height,
-                    alpha: baseBeamAlpha
+                    alpha: alpha
                 )
             }
             .frame(height: height)
@@ -248,8 +240,9 @@ struct OpticalFiberRibbonView: View {
         }
     }
 
-    private func drawSingleWaveBeam(
+    private func drawMonochromeSignalPulse(
         in ctx: inout GraphicsContext,
+        accent: Color,
         centerX: CGFloat,
         midY: CGFloat,
         length: CGFloat,
@@ -258,52 +251,47 @@ struct OpticalFiberRibbonView: View {
     ) {
         let startX = centerX - length * 0.5
         let endX = centerX + length * 0.5
-        let outerHeight = max(2.2, trackHeight * 0.78)
-        let coreHeight = max(1.2, trackHeight * 0.36)
+        let haloHeight = min(trackHeight, isSubtle ? 4.4 : 6.0)
+        let coreHeight: CGFloat = isSubtle ? 1.8 : 2.3
 
-        let outerRect = CGRect(
+        let haloRect = CGRect(
             x: startX,
-            y: midY - outerHeight * 0.5,
+            y: midY - haloHeight * 0.5,
             width: length,
-            height: outerHeight
+            height: haloHeight
         )
         let coreRect = CGRect(
-            x: startX + length * 0.18,
+            x: startX,
             y: midY - coreHeight * 0.5,
-            width: length * 0.64,
+            width: length,
             height: coreHeight
         )
 
-        // Single fused gradient: transparent -> soft Cyan -> crystalline micro-core -> soft Indigo -> transparent
-        let outerGrad = Gradient(stops: [
-            .init(color: tokens.downloadAccent.opacity(0.0), location: 0.0),
-            .init(color: tokens.downloadAccent.opacity(alpha * 0.52), location: 0.28),
-            .init(color: Color.white.opacity(tokens.isDark ? alpha * 0.46 : alpha * 0.34), location: 0.50),
-            .init(color: tokens.uploadAccent.opacity(alpha * 0.50), location: 0.72),
-            .init(color: tokens.uploadAccent.opacity(0.0), location: 1.0)
+        let haloGrad = Gradient(stops: [
+            .init(color: accent.opacity(0.0), location: 0.0),
+            .init(color: accent.opacity(alpha * 0.32), location: 0.50),
+            .init(color: accent.opacity(0.0), location: 1.0)
         ])
         ctx.fill(
-            Path(roundedRect: outerRect, cornerRadius: outerHeight * 0.5),
+            Path(roundedRect: haloRect, cornerRadius: haloHeight * 0.5),
             with: .linearGradient(
-                outerGrad,
+                haloGrad,
                 startPoint: CGPoint(x: startX, y: midY),
                 endPoint: CGPoint(x: endX, y: midY)
             )
         )
 
         let coreGrad = Gradient(stops: [
-            .init(color: tokens.downloadAccent.opacity(0.0), location: 0.0),
-            .init(color: tokens.downloadAccent.opacity(alpha * 0.48), location: 0.32),
-            .init(color: Color.white.opacity(tokens.isDark ? alpha * 0.85 : alpha * 0.62), location: 0.50),
-            .init(color: tokens.uploadAccent.opacity(alpha * 0.42), location: 0.68),
-            .init(color: tokens.uploadAccent.opacity(0.0), location: 1.0)
+            .init(color: accent.opacity(0.0), location: 0.0),
+            .init(color: accent.opacity(alpha), location: 0.50),
+            .init(color: accent.opacity(0.0), location: 1.0)
         ])
         ctx.fill(
             Path(roundedRect: coreRect, cornerRadius: coreHeight * 0.5),
             with: .linearGradient(
                 coreGrad,
-                startPoint: CGPoint(x: coreRect.minX, y: midY),
-                endPoint: CGPoint(x: coreRect.maxX, y: midY)
+                startPoint: CGPoint(x: startX, y: midY),
+                endPoint: CGPoint(x: endX, y: midY)
             )
         )
     }
