@@ -128,6 +128,7 @@ public final class AppSettings: @unchecked Sendable {
         static let syncIncludeAppProfile = "syncIncludeAppProfile"
         static let syncIncludeCoreConfig = "syncIncludeCoreConfig"
         static let syncAutoApplyAppProfile = "syncAutoApplyAppProfile"
+        static let syncAutoApplyCoreConfig = "syncAutoApplyCoreConfig"
         static let syncAutoCheckEnabled = "syncAutoCheckEnabled"
         static let syncDeviceName = "syncDeviceName"
         static let lastSyncedRevision = "lastSyncedRevision"
@@ -426,6 +427,12 @@ public final class AppSettings: @unchecked Sendable {
     public var syncAutoApplyAppProfile: Bool {
         get { defaults.object(forKey: Keys.syncAutoApplyAppProfile) as? Bool ?? true }
         set { defaults.set(newValue, forKey: Keys.syncAutoApplyAppProfile) }
+    }
+
+    /// 检测到远端新 sing-box 核心配置时，是否在窗口关闭空闲后自动校验并重载（缺省开启，本机独立配置）。
+    public var syncAutoApplyCoreConfig: Bool {
+        get { defaults.object(forKey: Keys.syncAutoApplyCoreConfig) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Keys.syncAutoApplyCoreConfig) }
     }
 
     public var syncAutoCheckEnabled: Bool {

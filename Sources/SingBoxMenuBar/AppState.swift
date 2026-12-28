@@ -100,6 +100,7 @@ final class AppState {
     var syncIncludeAppProfile: Bool
     var syncIncludeCoreConfig: Bool
     var syncAutoApplyAppProfile: Bool
+    var syncAutoApplyCoreConfig: Bool
     var syncAutoCheckEnabled: Bool
     var syncDeviceName: String
     var lastSyncedRevision: Int
@@ -170,6 +171,11 @@ final class AppState {
     var setupWizardError: String?
 
     // Multi-Device Cloud Sync (iCloud Drive + WebDAV)
+    private struct CoreFileStamp: Equatable {
+        let mtime: TimeInterval
+        let size: UInt64
+    }
+
     var cloudSyncInspection: CloudSyncInspection?
     var isCloudSyncBusy: Bool = false
     var cloudSyncFeedback: String?
@@ -177,10 +183,18 @@ final class AppState {
     var pendingRemoteCoreSync: RemoteCoreSyncNotice?
     var cloudSyncConflict: CloudSyncConflictNotice?
     var dismissedRemoteCoreRevision: Int?
+    var autoCoreSyncFailedRevision: Int?
     var isICloudDriveReady: Bool = false
     var iCloudDriveReadyStatus: String?
     private var cloudSyncAutoCheckTask: Task<Void, Never>?
     private var autoPushProfileTask: Task<Void, Never>?
+    private var autoPushCoreConfigTask: Task<Void, Never>?
+    private var autoApplyCoreConfigTask: Task<Void, Never>?
+    private var coreConfigFallbackPollTask: Task<Void, Never>?
+    private let iCloudDirectoryMonitor = DirectoryChangeMonitor(label: "com.harder.sing-box-menubar.icloud-monitor")
+    private let coreDirectoryMonitor = DirectoryChangeMonitor(label: "com.harder.sing-box-menubar.core-config-monitor")
+    private var lastObservedCoreFileStamp: CoreFileStamp?
+    private var coreSyncCooldownUntil: Date?
     private var isApplyingRemoteProfile: Bool = false
 
     // Transient UI feedback
@@ -257,6 +271,7 @@ final class AppState {
         self.syncIncludeAppProfile = settings.syncIncludeAppProfile
         self.syncIncludeCoreConfig = settings.syncIncludeCoreConfig
         self.syncAutoApplyAppProfile = settings.syncAutoApplyAppProfile
+        self.syncAutoApplyCoreConfig = settings.syncAutoApplyCoreConfig
         self.syncAutoCheckEnabled = settings.syncAutoCheckEnabled
         self.syncDeviceName = settings.syncDeviceName
         self.lastSyncedRevision = settings.lastSyncedRevision
@@ -407,6 +422,7 @@ final class AppState {
         scheduleInitialAppUpdateCheck()
         startPeriodicUpdateCheckLoop()
         restartCloudSyncAutoCheckTask()
+        restartCloudSyncMonitors()
         Task { [weak self] in
             guard let self else { return }
             await self.refreshHelperStatus()
@@ -414,6 +430,7 @@ final class AppState {
             if self.syncBackendKind == .icloudDrive {
                 await self.refreshICloudDriveReadiness()
             }
+            self.restartCloudSyncMonitors()
             if !(self.helperInstalled && self.helperStatus?.running == false) {
                 self.reconnect(force: false)
             }
@@ -467,6 +484,10 @@ final class AppState {
         wakeTask?.cancel()
         wakeTask = nil
         cancelAutoUpdateIdleTask()
+        autoApplyCoreConfigTask?.cancel()
+        autoApplyCoreConfigTask = nil
+        autoPushCoreConfigTask?.cancel()
+        autoPushCoreConfigTask = nil
         cancelActiveTasks()
         let previousClient = client
         client = nil
@@ -493,6 +514,7 @@ final class AppState {
                 self.reconnect(force: false)
             }
             self.evaluateAndScheduleAutoUpdates()
+            self.evaluateAndScheduleAutoCoreSync()
         }
     }
 
@@ -501,6 +523,8 @@ final class AppState {
         isPanelVisible = visible
         if visible {
             cancelAutoUpdateIdleTask()
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
             evaluateAndScheduleAutoUpdates()
             speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
@@ -524,6 +548,7 @@ final class AppState {
             modeStreamTask = nil
             restartStatusStreamOnly()
             evaluateAndScheduleAutoUpdates()
+            evaluateAndScheduleAutoCoreSync()
         }
     }
 
@@ -532,8 +557,11 @@ final class AppState {
         isSettingsWindowVisible = visible
         if visible {
             cancelAutoUpdateIdleTask()
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
         }
         evaluateAndScheduleAutoUpdates()
+        evaluateAndScheduleAutoCoreSync()
     }
 
     func reconnect(force: Bool = true) {
@@ -762,7 +790,10 @@ final class AppState {
     // MARK: - Phase 2 LaunchDaemon Control
 
     func refreshHelperStatus() async {
-        defer { evaluateAndScheduleAutoUpdates() }
+        defer {
+            evaluateAndScheduleAutoUpdates()
+            evaluateAndScheduleAutoCoreSync()
+        }
         guard helperClient.isHelperInstalled() else {
             helperInstalled = false
             helperStatus = nil
@@ -1465,6 +1496,40 @@ final class AppState {
         return URL(fileURLWithPath: expanded, isDirectory: true).lastPathComponent
     }
 
+    var isFullAutoBidirectionalSyncActive: Bool {
+        guard syncBackendKind != .disabled else { return false }
+        let backendReady: Bool = {
+            switch syncBackendKind {
+            case .disabled: return false
+            case .icloudDrive: return isICloudDriveReady
+            case .webdav: return !syncWebDAVURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }()
+        let encryptionReady = !syncEncryptionEnabled || hasSyncPassphrase
+        return backendReady && encryptionReady && (syncIncludeAppProfile || syncIncludeCoreConfig)
+    }
+
+    private var managedCoreConfigPath: String {
+        if let helperPath = helperStatus?.configPath, !helperPath.isEmpty {
+            return helperPath
+        }
+        return "\(HelperConstants.defaultCoreDir)/config.json"
+    }
+
+    private func readCoreFileStamp() -> CoreFileStamp? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: managedCoreConfigPath),
+              let modDate = attrs[.modificationDate] as? Date,
+              let fileSize = attrs[.size] as? NSNumber else {
+            return nil
+        }
+        return CoreFileStamp(mtime: modDate.timeIntervalSince1970, size: fileSize.uint64Value)
+    }
+
+    private func markCoreSyncWriteCooldown() {
+        coreSyncCooldownUntil = Date().addingTimeInterval(5)
+        lastObservedCoreFileStamp = readCoreFileStamp()
+    }
+
     func refreshICloudDriveReadiness() async {
         guard syncBackendKind == .icloudDrive else {
             isICloudDriveReady = false
@@ -1478,6 +1543,7 @@ final class AppState {
             _ = try await backend.testConnection()
             isICloudDriveReady = true
             iCloudDriveReadyStatus = "已就绪"
+            restartCloudSyncMonitors()
         } catch {
             isICloudDriveReady = false
             iCloudDriveReadyStatus = error.localizedDescription
@@ -1491,6 +1557,7 @@ final class AppState {
         cloudSyncError = nil
         cloudSyncFeedback = nil
         cloudSyncConflict = nil
+        autoCoreSyncFailedRevision = nil
         if kind == .disabled {
             cloudSyncInspection = nil
             pendingRemoteCoreSync = nil
@@ -1498,6 +1565,10 @@ final class AppState {
             iCloudDriveReadyStatus = nil
             autoPushProfileTask?.cancel()
             autoPushProfileTask = nil
+            autoPushCoreConfigTask?.cancel()
+            autoPushCoreConfigTask = nil
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
         } else if kind == .icloudDrive {
             Task { await refreshICloudDriveReadiness() }
         } else {
@@ -1505,6 +1576,7 @@ final class AppState {
             iCloudDriveReadyStatus = nil
         }
         restartCloudSyncAutoCheckTask()
+        restartCloudSyncMonitors()
     }
 
     func updateSyncICloudDirectoryPath(_ path: String) {
@@ -1517,6 +1589,7 @@ final class AppState {
         if syncBackendKind == .icloudDrive {
             Task { await refreshICloudDriveReadiness() }
         }
+        restartCloudSyncMonitors()
     }
 
     func updateSyncWebDAVConfig(url: String, username: String) {
@@ -1534,6 +1607,7 @@ final class AppState {
         syncEncryptionEnabled = enabled
         settings.syncEncryptionEnabled = enabled
         cloudSyncError = nil
+        evaluateAndScheduleAutoCoreSync()
     }
 
     func updateSyncIncludeAppProfile(_ enabled: Bool) {
@@ -1546,12 +1620,29 @@ final class AppState {
         settings.syncIncludeCoreConfig = enabled
         if !enabled {
             pendingRemoteCoreSync = nil
+            autoPushCoreConfigTask?.cancel()
+            autoPushCoreConfigTask = nil
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
         }
+        restartCloudSyncMonitors()
+        evaluateAndScheduleAutoCoreSync()
     }
 
     func updateSyncAutoApplyAppProfile(_ enabled: Bool) {
         syncAutoApplyAppProfile = enabled
         settings.syncAutoApplyAppProfile = enabled
+    }
+
+    func updateSyncAutoApplyCoreConfig(_ enabled: Bool) {
+        syncAutoApplyCoreConfig = enabled
+        settings.syncAutoApplyCoreConfig = enabled
+        if !enabled {
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
+        } else {
+            evaluateAndScheduleAutoCoreSync()
+        }
     }
 
     func updateSyncAutoCheckEnabled(_ enabled: Bool) {
@@ -1673,7 +1764,10 @@ final class AppState {
             cloudSyncError = nil
             cloudSyncFeedback = nil
         }
-        defer { isCloudSyncBusy = false }
+        defer {
+            isCloudSyncBusy = false
+            evaluateAndScheduleAutoCoreSync()
+        }
 
         do {
             let backend = try buildCloudSyncBackend()
@@ -1821,12 +1915,14 @@ final class AppState {
             if let appHash = manifest.appProfileSHA256 {
                 settings.lastSyncedAppProfileHash = appHash
             }
-            if let coreHash = manifest.coreConfigSHA256 {
+            if coreData != nil, let coreHash = manifest.coreConfigNormalizedSHA256 ?? manifest.coreConfigSHA256 {
                 settings.lastSyncedCoreConfigHash = coreHash
+                markCoreSyncWriteCooldown()
             }
             cloudSyncConflict = nil
             pendingRemoteCoreSync = nil
             dismissedRemoteCoreRevision = nil
+            autoCoreSyncFailedRevision = nil
             cloudSyncInspection = CloudSyncInspection(
                 backend: syncBackendKind,
                 remoteManifest: manifest,
@@ -1915,19 +2011,32 @@ final class AppState {
         }
     }
 
-    func applyRemoteCoreConfig() async {
+    func applyRemoteCoreConfig(isAutomatic: Bool = false) async {
+        if !isAutomatic {
+            autoCoreSyncFailedRevision = nil
+        }
         guard syncBackendKind != .disabled, !isCloudSyncBusy else { return }
+        let targetRevision = pendingRemoteCoreSync?.revision ?? cloudSyncInspection?.remoteManifest?.revision
         isCloudSyncBusy = true
-        cloudSyncError = nil
-        cloudSyncFeedback = nil
+        if !isAutomatic {
+            cloudSyncError = nil
+            cloudSyncFeedback = nil
+        }
         defer { isCloudSyncBusy = false }
 
         if !helperInstalled || helperStatus == nil {
             await refreshHelperStatus()
         }
         if let helperErr = checkHelperReadyForCoreConfigSync() {
-            cloudSyncError = helperErr
-            showToast(helperErr)
+            if isAutomatic {
+                if let rev = targetRevision {
+                    autoCoreSyncFailedRevision = rev
+                }
+                cloudSyncError = helperErr
+            } else {
+                cloudSyncError = helperErr
+                showToast(helperErr)
+            }
             return
         }
 
@@ -1943,11 +2052,15 @@ final class AppState {
             cloudSyncInspection = inspection
 
             guard let remote = inspection.remoteManifest else {
-                cloudSyncError = "云端暂无同步记录"
+                if !isAutomatic {
+                    cloudSyncError = "云端暂无同步记录"
+                }
                 return
             }
             guard remote.coreConfigFile != nil else {
-                cloudSyncError = "云端清单不包含 sing-box 核心配置"
+                if !isAutomatic {
+                    cloudSyncError = "云端清单不包含 sing-box 核心配置"
+                }
                 return
             }
 
@@ -1957,7 +2070,9 @@ final class AppState {
                 guard let stored, !stored.isEmpty else {
                     let msg = "远端核心配置已加密，请先在设置中填写相同的同步口令"
                     cloudSyncError = msg
-                    showToast(msg)
+                    if !isAutomatic {
+                        showToast(msg)
+                    }
                     return
                 }
                 passphrase = stored
@@ -1973,7 +2088,11 @@ final class AppState {
 
             try await applyCoreConfigViaHelper(coreData)
 
-            settings.lastSyncedCoreConfigHash = remote.coreConfigSHA256 ?? SyncCrypto.sha256Hex(coreData)
+            let normalizedHash = remote.coreConfigNormalizedSHA256
+                ?? CloudSyncCoordinator.normalizedCoreConfigHash(from: coreData)
+            settings.lastSyncedCoreConfigHash = normalizedHash
+            markCoreSyncWriteCooldown()
+
             let hasPendingApp = syncIncludeAppProfile && inspection.hasRemoteAppProfileUpdate
             if !hasPendingApp {
                 lastSyncedRevision = remote.revision
@@ -1985,6 +2104,8 @@ final class AppState {
             pendingRemoteCoreSync = nil
             cloudSyncConflict = nil
             dismissedRemoteCoreRevision = nil
+            autoCoreSyncFailedRevision = nil
+            cloudSyncError = nil
             cloudSyncInspection = CloudSyncInspection(
                 backend: syncBackendKind,
                 remoteManifest: remote,
@@ -2001,11 +2122,24 @@ final class AppState {
                 reconnect(force: true)
             }
 
-            cloudSyncFeedback = "已校验并应用来自「\(remote.deviceName)」的核心配置（Rev #\(remote.revision)）"
-            showToast("已校验并应用来自「\(remote.deviceName)」的核心配置")
+            if isAutomatic {
+                let msg = "已自动同步来自「\(remote.deviceName)」的最新核心配置"
+                cloudSyncFeedback = msg
+                showToast(msg)
+            } else {
+                cloudSyncFeedback = "已校验并应用来自「\(remote.deviceName)」的核心配置（Rev #\(remote.revision)）"
+                showToast("已校验并应用来自「\(remote.deviceName)」的核心配置")
+            }
         } catch {
-            cloudSyncError = error.localizedDescription
-            showToast("应用云端配置失败：\(error.localizedDescription)")
+            if isAutomatic {
+                if let rev = targetRevision ?? cloudSyncInspection?.remoteManifest?.revision {
+                    autoCoreSyncFailedRevision = rev
+                }
+                cloudSyncError = "自动应用云端核心配置失败（已安全回滚，可手动重试）：\(error.localizedDescription)"
+            } else {
+                cloudSyncError = error.localizedDescription
+                showToast("应用云端配置失败：\(error.localizedDescription)")
+            }
             await refreshHelperStatus()
             if helperStatus?.running == true {
                 reconnect(force: false)
@@ -2089,7 +2223,10 @@ final class AppState {
                     passphrase: passphrase
                 )
                 try await applyCoreConfigViaHelper(coreData)
-                settings.lastSyncedCoreConfigHash = remote.coreConfigSHA256 ?? SyncCrypto.sha256Hex(coreData)
+                settings.lastSyncedCoreConfigHash = remote.coreConfigNormalizedSHA256
+                    ?? CloudSyncCoordinator.normalizedCoreConfigHash(from: coreData)
+                markCoreSyncWriteCooldown()
+                autoCoreSyncFailedRevision = nil
                 appliedParts.append("核心配置")
             }
 
@@ -2208,12 +2345,14 @@ final class AppState {
                 if let appHash = manifest.appProfileSHA256 {
                     settings.lastSyncedAppProfileHash = appHash
                 }
-                if coreData != nil, let coreHash = manifest.coreConfigSHA256 {
+                if coreData != nil, let coreHash = manifest.coreConfigNormalizedSHA256 ?? manifest.coreConfigSHA256 {
                     settings.lastSyncedCoreConfigHash = coreHash
+                    markCoreSyncWriteCooldown()
                 }
                 cloudSyncConflict = nil
                 pendingRemoteCoreSync = nil
                 dismissedRemoteCoreRevision = nil
+                autoCoreSyncFailedRevision = nil
                 cloudSyncInspection = CloudSyncInspection(
                     backend: syncBackendKind,
                     remoteManifest: manifest,
@@ -2446,8 +2585,260 @@ final class AppState {
                 if self.syncBackendKind != .disabled && self.syncAutoCheckEnabled && !self.isSystemSleeping {
                     await self.inspectCloudSync(silent: true)
                 }
-                try? await Task.sleep(for: .seconds(300))
+                // 3-minute fallback polling benefits WebDAV and acts as a safety net for iCloud Drive.
+                try? await Task.sleep(for: .seconds(180))
             }
+        }
+    }
+
+    private func restartCloudSyncMonitors() {
+        // 1. iCloud Drive directory kqueue monitor (2s debounce)
+        if syncBackendKind == .icloudDrive {
+            let path = syncICloudDirectoryPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectivePath = path.isEmpty ? AppSettings.defaultICloudSyncPath : path
+            iCloudDirectoryMonitor.start(directoryPath: effectivePath, debounceSeconds: 2.0) { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isSystemSleeping else { return }
+                    await self.inspectCloudSync(silent: true)
+                }
+            }
+        } else {
+            iCloudDirectoryMonitor.stop()
+        }
+
+        // 2. Local managed core config directory kqueue monitor + 60s lightweight stat(2) fallback
+        coreConfigFallbackPollTask?.cancel()
+        coreConfigFallbackPollTask = nil
+        coreDirectoryMonitor.stop()
+
+        guard syncBackendKind != .disabled, syncIncludeCoreConfig else { return }
+        if lastObservedCoreFileStamp == nil {
+            lastObservedCoreFileStamp = readCoreFileStamp()
+        }
+
+        let coreDir = URL(fileURLWithPath: managedCoreConfigPath).deletingLastPathComponent().path
+        coreDirectoryMonitor.start(directoryPath: coreDir, debounceSeconds: 2.0) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.handleLocalCoreDirectoryEvent()
+            }
+        }
+
+        coreConfigFallbackPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                guard let self, !Task.isCancelled else { return }
+                guard !self.isSystemSleeping else { continue }
+                self.handleLocalCoreDirectoryEvent()
+            }
+        }
+    }
+
+    private func handleLocalCoreDirectoryEvent() {
+        guard syncBackendKind != .disabled, syncIncludeCoreConfig, !isSystemSleeping else { return }
+        if let cooldown = coreSyncCooldownUntil, Date() < cooldown {
+            lastObservedCoreFileStamp = readCoreFileStamp()
+            return
+        }
+        guard let currentStamp = readCoreFileStamp() else { return }
+        if lastObservedCoreFileStamp == nil {
+            lastObservedCoreFileStamp = currentStamp
+            return
+        }
+        guard currentStamp != lastObservedCoreFileStamp else { return }
+
+        autoPushCoreConfigTask?.cancel()
+        autoPushCoreConfigTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard let self, !Task.isCancelled else { return }
+            self.autoPushCoreConfigTask = nil
+            await self.performAutoPushCoreConfigIfEligible()
+        }
+    }
+
+    private func autoCorePushContext(hasCoreConfigChange: Bool) -> CloudAutoCorePushContext {
+        CloudAutoCorePushContext(
+            syncEnabled: syncBackendKind != .disabled,
+            includeCoreConfig: syncIncludeCoreConfig,
+            isHelperReady: checkHelperReadyForCoreConfigSync() == nil,
+            isEncryptionReady: !syncEncryptionEnabled || hasSyncPassphrase,
+            hasConflict: cloudSyncConflict != nil,
+            isBusy: isBusyForAutoUpdate,
+            hasCoreConfigChange: hasCoreConfigChange
+        )
+    }
+
+    private func performAutoPushCoreConfigIfEligible() async {
+        if let cooldown = coreSyncCooldownUntil, Date() < cooldown {
+            lastObservedCoreFileStamp = readCoreFileStamp()
+            return
+        }
+        let currentStamp = readCoreFileStamp()
+        let hasFileMutation = currentStamp != nil && currentStamp != lastObservedCoreFileStamp
+
+        guard CloudAutoSyncPolicy.evaluateAutoCorePush(
+            autoCorePushContext(hasCoreConfigChange: hasFileMutation)
+        ) == .proceed else {
+            return
+        }
+
+        let passphrase: String?
+        if syncEncryptionEnabled {
+            guard let stored = try? keychain.read(for: .syncPassphrase), !stored.isEmpty else {
+                return
+            }
+            passphrase = stored
+        } else {
+            passphrase = nil
+        }
+
+        isCloudSyncBusy = true
+        defer { isCloudSyncBusy = false }
+
+        do {
+            let coreData = try await exportCoreConfigViaHelper()
+            let normalizedHash = CloudSyncCoordinator.normalizedCoreConfigHash(from: coreData)
+
+            // Anti-ping-pong guardrail: if shared config excluding clash_api is unchanged, stop silently.
+            if !settings.lastSyncedCoreConfigHash.isEmpty && normalizedHash == settings.lastSyncedCoreConfigHash {
+                lastObservedCoreFileStamp = currentStamp
+                return
+            }
+
+            let backend = try buildCloudSyncBackend()
+            let inspection = try await cloudSyncCoordinator.inspect(
+                backend: backend,
+                backendKind: syncBackendKind,
+                lastSyncedRevision: lastSyncedRevision,
+                localAppProfileHash: settings.lastSyncedAppProfileHash,
+                localCoreConfigHash: settings.lastSyncedCoreConfigHash
+            )
+            cloudSyncInspection = inspection
+
+            if let remote = inspection.remoteManifest, remote.revision > lastSyncedRevision {
+                // Offline concurrent edit on both Macs -> prompt_user, never overwrite silently.
+                cloudSyncConflict = CloudSyncConflictNotice(
+                    remoteDeviceName: remote.deviceName,
+                    remoteUpdatedAt: remote.updatedAt,
+                    remoteRevision: remote.revision
+                )
+                cloudSyncError = "检测到双端核心配置同时修改：云端已被「\(remote.deviceName)」更新至 Rev #\(remote.revision)，请选择以云端或本机为准"
+                return
+            }
+
+            let appProfile: SyncAppProfileSnapshot? = syncIncludeAppProfile
+                ? settings.exportSyncAppProfile()
+                : nil
+
+            let manifest = try await cloudSyncCoordinator.push(
+                backend: backend,
+                deviceName: syncDeviceName,
+                passphrase: passphrase,
+                encrypt: syncEncryptionEnabled,
+                appProfile: appProfile,
+                coreConfigData: coreData,
+                expectedBaseRevision: lastSyncedRevision,
+                forceOverwrite: false
+            )
+
+            lastSyncedRevision = manifest.revision
+            settings.lastSyncedRevision = manifest.revision
+            let now = Date()
+            lastSyncedAt = now
+            settings.lastSyncedAt = now
+            if let appHash = manifest.appProfileSHA256 {
+                settings.lastSyncedAppProfileHash = appHash
+            }
+            settings.lastSyncedCoreConfigHash = manifest.coreConfigNormalizedSHA256 ?? normalizedHash
+            lastObservedCoreFileStamp = currentStamp
+            cloudSyncConflict = nil
+            pendingRemoteCoreSync = nil
+            dismissedRemoteCoreRevision = nil
+            autoCoreSyncFailedRevision = nil
+            cloudSyncError = nil
+            cloudSyncInspection = CloudSyncInspection(
+                backend: syncBackendKind,
+                remoteManifest: manifest,
+                comparison: .inSync,
+                hasRemoteAppProfileUpdate: false,
+                hasRemoteCoreConfigUpdate: false,
+                checkedAt: now
+            )
+            cloudSyncFeedback = "已自动同步本机核心配置到 \(syncBackendKind.displayName) · Rev #\(manifest.revision)"
+        } catch let syncErr as CloudSyncError {
+            if case .conflictDetected(let remoteDevice, let remoteUpdatedAt, let remoteRevision) = syncErr {
+                cloudSyncConflict = CloudSyncConflictNotice(
+                    remoteDeviceName: remoteDevice,
+                    remoteUpdatedAt: remoteUpdatedAt,
+                    remoteRevision: remoteRevision
+                )
+                cloudSyncError = syncErr.localizedDescription
+            }
+        } catch {
+            // Silent background auto-push does not pop alarms on transient errors.
+        }
+    }
+
+    private func autoCoreApplyContext() -> CloudAutoCoreApplyContext {
+        let pending = pendingRemoteCoreSync
+        let encryptionReady: Bool = {
+            guard let pending else { return true }
+            return !pending.encrypted || hasSyncPassphrase
+        }()
+        return CloudAutoCoreApplyContext(
+            syncEnabled: syncBackendKind != .disabled,
+            includeCoreConfig: syncIncludeCoreConfig,
+            autoApplyEnabled: syncAutoApplyCoreConfig,
+            hasRemoteCoreUpdate: pending != nil,
+            remoteRevision: pending?.revision,
+            isHelperReady: checkHelperReadyForCoreConfigSync() == nil,
+            isEncryptionReady: encryptionReady,
+            hasExternalConflict: !externalConflictPIDs.isEmpty,
+            hasConflict: cloudSyncConflict != nil,
+            isBusy: isBusyForAutoUpdate,
+            isPanelVisible: isPanelVisible,
+            isSettingsVisible: isSettingsWindowVisible,
+            failedRevisionInSession: autoCoreSyncFailedRevision
+        )
+    }
+
+    func evaluateAndScheduleAutoCoreSync() {
+        let decision = CloudAutoSyncPolicy.evaluateAutoCoreApply(autoCoreApplyContext())
+        guard case .proceed(let targetRevision) = decision else {
+            autoApplyCoreConfigTask?.cancel()
+            autoApplyCoreConfigTask = nil
+            return
+        }
+
+        autoApplyCoreConfigTask?.cancel()
+        autoApplyCoreConfigTask = Task { [weak self] in
+            // 6-second idle debounce before reloading sing-box core silently.
+            try? await Task.sleep(for: .seconds(6))
+            guard let self, !Task.isCancelled else { return }
+            self.autoApplyCoreConfigTask = nil
+            guard CloudAutoSyncPolicy.evaluateAutoCoreApply(self.autoCoreApplyContext()) == .proceed(revision: targetRevision) else {
+                return
+            }
+
+            // Detect unpushed local core config edits before applying remote update (prompt_user).
+            if let currentStamp = self.readCoreFileStamp(),
+               let observed = self.lastObservedCoreFileStamp,
+               currentStamp != observed,
+               let localCoreData = try? await self.exportCoreConfigViaHelper() {
+                let localNormalized = CloudSyncCoordinator.normalizedCoreConfigHash(from: localCoreData)
+                if !self.settings.lastSyncedCoreConfigHash.isEmpty,
+                   localNormalized != self.settings.lastSyncedCoreConfigHash,
+                   let pending = self.pendingRemoteCoreSync {
+                    self.cloudSyncConflict = CloudSyncConflictNotice(
+                        remoteDeviceName: pending.deviceName,
+                        remoteUpdatedAt: pending.updatedAt,
+                        remoteRevision: pending.revision
+                    )
+                    self.cloudSyncError = "检测到本机与「\(pending.deviceName)」均修改了核心配置，已暂停自动覆盖，请选择以云端或本机为准"
+                    return
+                }
+            }
+
+            await self.applyRemoteCoreConfig(isAutomatic: true)
         }
     }
 

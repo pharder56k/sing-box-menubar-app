@@ -2055,10 +2055,16 @@ struct SettingsView: View {
         }()
 
         let subtitleText: String = {
+            let timePart: String
             if let syncedAt = appState.lastSyncedAt, appState.lastSyncedRevision > 0 {
-                return "本机：\(appState.syncDeviceName) · 上次同步 \(Self.relativeSyncTime(from: syncedAt))"
+                timePart = "上次同步 \(Self.relativeSyncTime(from: syncedAt))"
+            } else {
+                timePart = "尚未同步"
             }
-            return "本机：\(appState.syncDeviceName) · 尚未同步"
+            if appState.isFullAutoBidirectionalSyncActive {
+                return "全自动双向同步运行中 · \(timePart)"
+            }
+            return "本机：\(appState.syncDeviceName) · \(timePart)"
         }()
 
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
@@ -2516,7 +2522,7 @@ struct SettingsView: View {
 
             settingsToggleRow(
                 title: "同步 sing-box 核心配置",
-                subtitle: "节点与路由规则，保留本机 API 密钥；远端更新时提示一键校验应用",
+                subtitle: "节点与路由规则，保留本机 API 密钥；本机改动自动推送，远端更新空闲时自动校验重载",
                 isOn: Binding(
                     get: { appState.syncIncludeCoreConfig },
                     set: { appState.updateSyncIncludeCoreConfig($0) }
@@ -2571,8 +2577,19 @@ struct SettingsView: View {
             DisclosureGroup(isExpanded: $draft.showCloudSyncAdvanced) {
                 VStack(alignment: .leading, spacing: 8) {
                     settingsToggleRow(
+                        title: "远端有新核心配置时在空闲时自动校验重载",
+                        subtitle: "关闭后仅在顶部提示，需手动点击「校验并应用」",
+                        isOn: Binding(
+                            get: { appState.syncAutoApplyCoreConfig },
+                            set: { appState.updateSyncAutoApplyCoreConfig($0) }
+                        ),
+                        tokens: tokens,
+                        disabled: !appState.syncIncludeCoreConfig
+                    )
+
+                    settingsToggleRow(
                         title: "后台自动检查云端更新",
-                        subtitle: "启动后延迟 3 秒及每 5 分钟轻量检测一次",
+                        subtitle: "目录监听实时感知，外加每 3 分钟轻量兜底检测",
                         isOn: Binding(
                             get: { appState.syncAutoCheckEnabled },
                             set: { appState.updateSyncAutoCheckEnabled($0) }
