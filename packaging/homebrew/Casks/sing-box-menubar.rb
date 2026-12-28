@@ -1,6 +1,6 @@
 cask "sing-box-menubar" do
-  version "0.5.1"
-  sha256 "c3680421aee2e62b4872817d6a2b0dfc65f15ac29cb4b1d9c972fb635131ee6a"
+  version "0.5.2"
+  sha256 "19849ba9b08c19b6366b97e1987943ecce385940735964534951e9146de2d67d"
 
   url "https://github.com/pharder56k/sing-box-menubar-app/releases/download/v#{version}/SingBoxMenuBar-#{version}.dmg"
   name "SingBoxMenuBar"
