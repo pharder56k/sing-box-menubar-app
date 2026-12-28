@@ -706,6 +706,10 @@ struct DashboardPanelView: View {
         }
     }
 
+    private var takeoverTagText: String {
+        appState.takeoverMode == .tun ? "TUN" : "PROXY"
+    }
+
     private var coreVersionBadgeText: String? {
         appState.coreVersion == "—" ? nil : "v\(appState.coreVersion)"
     }
@@ -1127,30 +1131,45 @@ struct DashboardPanelView: View {
 
     private func hardwareFaceplateHeader(tokens: PanelThemeTokens) -> some View {
         HStack(alignment: .center, spacing: 8) {
-            HStack(spacing: 6) {
-                // Machined status LED
-                Circle()
-                    .fill(statusDotColor(tokens: tokens))
-                    .frame(width: 7, height: 7)
-                    .shadow(
-                        color: appState.connectionState.isConnected
-                            ? statusDotColor(tokens: tokens).opacity(tokens.isDark ? 0.85 : 0.55)
-                            : .clear,
-                        radius: 3
-                    )
-
-                Text(statusLabel)
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(tokens.primaryText)
-
-                if let versionText = coreVersionBadgeText {
-                    Text(versionText)
-                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    let revText = appState.coreVersion == "—" ? "STANDBY" : "REV v\(appState.coreVersion)"
+                    Text("SB-CORE // \(revText)")
+                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        .tracking(0.7)
                         .foregroundStyle(tokens.secondaryText)
                         .lineLimit(1)
+
+                    checkUpdateIconButton(tokens: tokens)
                 }
 
-                checkUpdateIconButton(tokens: tokens)
+                HStack(spacing: 6) {
+                    // Machined status LED
+                    Circle()
+                        .fill(statusDotColor(tokens: tokens))
+                        .frame(width: 7, height: 7)
+                        .shadow(
+                            color: appState.connectionState.isConnected
+                                ? statusDotColor(tokens: tokens).opacity(tokens.isDark ? 0.85 : 0.55)
+                                : .clear,
+                            radius: 3
+                        )
+
+                    Text(statusLabel)
+                        .font(.system(size: 12.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.primaryText)
+
+                    Text(takeoverTagText)
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(tokens.hardwareOrange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(tokens.recessedWell, in: RoundedRectangle(cornerRadius: 3.5, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                                .strokeBorder(tokens.chassisBorder, lineWidth: 0.7)
+                        )
+                }
             }
 
             Spacer(minLength: 4)
@@ -1166,33 +1185,48 @@ struct DashboardPanelView: View {
             .help(powerButtonHelpText)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 2)
     }
 
     private func hardwareSelectorBank(tokens: PanelThemeTokens) -> some View {
         VStack(spacing: 6) {
-            ThemedSegmentedControl(
-                items: routingSegmentItems,
-                selected: selectedRoutingMode,
-                tokens: tokens,
-                isDisabled: !appState.connectionState.isConnected,
-                height: 27
-            ) { mode in
-                appState.setClashMode(mode)
+            HStack(spacing: 8) {
+                Text("ROUTE")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 42, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: routingSegmentItems,
+                    selected: selectedRoutingMode,
+                    tokens: tokens,
+                    isDisabled: !appState.connectionState.isConnected,
+                    height: 27
+                ) { mode in
+                    appState.setClashMode(mode)
+                }
             }
 
-            ThemedSegmentedControl(
-                items: takeoverSegmentItems,
-                selected: appState.takeoverMode,
-                tokens: tokens,
-                isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
-                height: 27
-            ) { mode in
-                Task { await appState.setTakeoverMode(mode) }
+            HStack(spacing: 8) {
+                Text("LINK")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundStyle(tokens.secondaryText)
+                    .frame(width: 42, alignment: .leading)
+
+                ThemedSegmentedControl(
+                    items: takeoverSegmentItems,
+                    selected: appState.takeoverMode,
+                    tokens: tokens,
+                    isDisabled: appState.isDaemonBusy || !appState.helperInstalled,
+                    height: 27
+                ) { mode in
+                    Task { await appState.setTakeoverMode(mode) }
+                }
+                .help(appState.helperInstalled
+                      ? L10n.t("panel.takeover.help.enabled")
+                      : L10n.t("panel.takeover.help.disabled"))
             }
-            .help(appState.helperInstalled
-                  ? L10n.t("panel.takeover.help.enabled")
-                  : L10n.t("panel.takeover.help.disabled"))
         }
         .padding(.horizontal, 12)
     }
@@ -1207,19 +1241,17 @@ struct DashboardPanelView: View {
         let showSession = appState.showSessionTraffic
 
         return VStack(spacing: 8) {
-            // Down / Up / Memory localized instrument readouts
+            // RX DOWN | TX UP | MEM monospaced instrument readouts
             HStack(spacing: 0) {
                 hardwareDisplayMetric(
-                    symbol: "↓",
-                    label: L10n.t("panel.metric.download"),
+                    label: "RX DOWN",
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.downlinkBytesPerSecond),
                     accent: tokens.downloadAccent,
                     tokens: tokens
                 )
                 Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
                 hardwareDisplayMetric(
-                    symbol: "↑",
-                    label: L10n.t("panel.metric.upload"),
+                    label: "TX UP",
                     formatted: SpeedSmoother.formatPanelRate(appState.smoothedSpeed.uplinkBytesPerSecond),
                     accent: tokens.uploadAccent,
                     tokens: tokens
@@ -1227,8 +1259,7 @@ struct DashboardPanelView: View {
                 .padding(.leading, 8)
                 Rectangle().fill(tokens.displayUnlitCell).frame(width: 1, height: 24)
                 hardwareDisplayMetric(
-                    symbol: nil,
-                    label: L10n.t("panel.metric.memory"),
+                    label: "MEM",
                     formatted: SpeedSmoother.formatByteCount(appState.memoryBytes),
                     accent: tokens.memoryAccent,
                     tokens: tokens
@@ -1288,7 +1319,6 @@ struct DashboardPanelView: View {
     }
 
     private func hardwareDisplayMetric(
-        symbol: String?,
         label: String,
         formatted: String,
         accent: Color,
@@ -1296,18 +1326,13 @@ struct DashboardPanelView: View {
     ) -> some View {
         let parts = splitMetricValueAndUnit(formatted)
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 3.5) {
-                if let symbol {
-                    Text(symbol)
-                        .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(accent)
-                } else {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(accent)
-                        .frame(width: 4, height: 6)
-                }
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(accent)
+                    .frame(width: 4, height: 6)
                 Text(label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                    .tracking(0.5)
                     .foregroundStyle(tokens.displayMutedText)
             }
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -1422,10 +1447,10 @@ struct DashboardPanelView: View {
 
         return VStack(spacing: 4) {
             HStack {
-                Text(L10n.t("panel.session_traffic"))
+                Text(usesDisplayPalette ? "SESSION" : L10n.t("panel.session_traffic"))
                     .font(
                         usesDisplayPalette
-                            ? .system(size: 9.5, weight: .semibold)
+                            ? .system(size: 9, weight: .bold, design: .monospaced)
                             : .system(size: 10.5, weight: .medium)
                     )
                     .foregroundStyle(labelColor)
@@ -1503,12 +1528,19 @@ struct DashboardPanelView: View {
     private func proxyGroupsHeader(tokens: PanelThemeTokens) -> some View {
         let ordered = appState.orderedGroups
         let isAnyTesting = !appState.testingGroupTags.isEmpty
-        let titleText = L10n.t("panel.groups.header")
-        let countText = L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
+        let titleText = tokens.isHardware ? "PATCH BAY // OUTBOUNDS" : L10n.t("panel.groups.header")
+        let countText = tokens.isHardware
+            ? "\(ordered.count) CH · \(appState.connectionsOut) CONN"
+            : L10n.f("panel.groups.count", ordered.count, Int(appState.connectionsOut))
 
         return HStack(spacing: 6) {
             Text(titleText)
-                .font(.system(size: tokens.isHardware ? 10 : 10.5, weight: .semibold))
+                .font(
+                    tokens.isHardware
+                        ? .system(size: 9.5, weight: .bold, design: .monospaced)
+                        : .system(size: 10.5, weight: .semibold)
+                )
+                .tracking(tokens.isHardware ? 0.6 : 0)
                 .foregroundStyle(tokens.secondaryText)
                 .lineLimit(1)
 
