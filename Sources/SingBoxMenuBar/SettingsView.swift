@@ -140,9 +140,9 @@ struct SettingsView: View {
             // Row 2: Full-Width 4-Tab Segmented Navigation Rail
             settingsTabNavigationRail(tokens: tokens)
                 .padding(.horizontal, 18)
-                .padding(.bottom, tokens.isLiquid ? 10 : 12)
+                .padding(.bottom, tokens.isLiquid ? 8 : 12)
 
-            // Bottom edge separator or 5pt subtle OpticalFiberRibbon in Liquid Kinetic
+            // Bottom edge separator or 5pt subtle floating OpticalFiberRibbon in Liquid Kinetic
             if tokens.isLiquid {
                 OpticalFiberRibbonView(
                     downlinkBytesPerSecond: appState.smoothedSpeed.downlinkBytesPerSecond,
@@ -153,7 +153,7 @@ struct SettingsView: View {
                     isSubtle: true
                 )
                 .padding(.horizontal, 18)
-                .padding(.bottom, 6)
+                .padding(.bottom, 7)
             } else {
                 Rectangle()
                     .fill(tokens.isHardware ? tokens.chassisBorder : tokens.hairline)
