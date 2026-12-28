@@ -6,7 +6,7 @@
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-0F172A?style=flat-square&logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift 6 · Zero Deps](https://img.shields.io/badge/Swift_6-Zero_Deps-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
-[![Release v0.6.7](https://img.shields.io/badge/Release-v0.6.7-0891B2?style=flat-square)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.7)
+[![Latest Release](https://img.shields.io/github/v/release/pharder56k/sing-box-menubar-app?style=flat-square&color=0891B2&label=Release)](https://github.com/pharder56k/sing-box-menubar-app/releases/latest)
 [![Homebrew Cask](https://img.shields.io/badge/Homebrew-Cask-D97706?style=flat-square&logo=homebrew&logoColor=white)](#快速安装)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
@@ -16,7 +16,11 @@
 
 <br />
 
-> 面向自备 **sing-box 1.14+ 裸核配置** 的纯原生 macOS 菜单栏控制中心——实时网速、模式/节点切换、安全启停、TUN/系统代理互斥接管、双 Mac 端到端加密云同步与空闲静默升级，零第三方依赖，8GB MacBook Air 同样轻快。
+<p align="center">
+  面向自备 <strong>sing-box 1.14+ 裸核配置</strong> 的纯原生 macOS 菜单栏控制中心——<br />
+  实时网速、模式/节点切换、安全启停、TUN/系统代理互斥接管、双 Mac 端到端加密云同步与空闲静默升级，<br />
+  零第三方依赖，8GB MacBook Air 同样轻快。
+</p>
 
 </div>
 
@@ -26,71 +30,86 @@
 
 <table align="center">
   <tr>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/motion-flow.webp" width="100%" alt="流光玻璃 · Flow 实机原生动效（深浅自动切换）" />
+    </td>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/motion-tactile.webp" width="100%" alt="复古硬件 · Tactile 实机原生动效（深浅自动切换）" />
+    </td>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/motion-classic.webp" width="100%" alt="经典仪表 · Classic 实机原生动效（深浅自动切换）" />
+    </td>
+  </tr>
+  <tr>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/motion-flow.webp" width="100%" alt="流光玻璃 · Flow 实机原生动效" />
-      <br />
       <b>流光玻璃 · Flow（默认）</b>
       <br />
       <sub>单色青光丝呼吸律动与实时双通道波形</sub>
       <br />
-      <code>single-hue pulse</code> <code>zero-idle CPU</code> <code>bento glass</code>
+      <code>single-hue&nbsp;pulse</code> <code>auto&nbsp;dark/light</code> <code>0%&nbsp;idle&nbsp;CPU</code>
     </td>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/motion-tactile.webp" width="100%" alt="复古硬件 · Tactile 实机原生动效" />
-      <br />
       <b>复古硬件 · Tactile</b>
       <br />
-      <sub>阳极铝拉丝面板、32 柱液晶频谱与橙色峰值包络</sub>
+      <sub>阳极铝拉丝面板、32 柱液晶频谱与峰值包络</sub>
       <br />
-      <code>32-band LED</code> <code>anodized aluminum</code> <code>peak envelope</code>
+      <code>32-band&nbsp;LED</code> <code>auto&nbsp;dark/light</code> <code>peak&nbsp;envelope</code>
     </td>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/motion-classic.webp" width="100%" alt="经典仪表 · Classic 实机原生动效" />
-      <br />
       <b>经典仪表 · Classic</b>
       <br />
       <sub>高密度紧凑仪表与一键全组测速光带扫掠</sub>
       <br />
-      <code>dual waveform</code> <code>ping sweep</code> <code>compact density</code>
+      <code>dual&nbsp;waveform</code> <code>ping&nbsp;sweep</code> <code>compact&nbsp;density</code>
     </td>
   </tr>
 </table>
 
-<p align="center"><sub>以上均为脱敏演示数据下的 100% 原生 SwiftUI 实机逐帧录制；面板关闭或断开连接时自动暂停全部动画与流式订阅，保持 0% 空闲 CPU。</sub></p>
+<p align="center"><sub>以上均为脱敏演示数据下的 100% 原生 SwiftUI 实机逐帧录制，每 3 秒自动演示深/浅外观切换；面板关闭或断开连接时自动暂停全部动画与流式订阅，保持 0% 空闲 CPU。</sub></p>
 
 ## 深浅色全览
 
 <details>
-<summary><b>展开查看 3 套主题深 / 浅色静态高清对比（自动跟随 GitHub 外观）</b></summary>
+<summary><b>展开查看 3 套主题主面板静态高清全览（深 / 浅色 6 图）</b></summary>
 <br />
 <table align="center">
   <tr>
+    <th align="center">流光玻璃 · Flow（默认）</th>
+    <th align="center">复古硬件 · Tactile</th>
+    <th align="center">经典仪表 · Classic</th>
+  </tr>
+  <tr>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-flow-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-flow-light.webp">
-        <img src="docs/assets/panel-flow-dark.webp" width="260" alt="流光玻璃 (Flow)">
-      </picture>
+      <img src="docs/assets/panel-flow-dark.webp" width="260" alt="流光玻璃 · Flow 主面板（深色）" />
       <br />
-      <sub><b>流光玻璃 · Flow（默认）</b></sub>
+      <sub>深色模式</sub>
     </td>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-tactile-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-tactile-light.webp">
-        <img src="docs/assets/panel-tactile-dark.webp" width="260" alt="复古硬件 (Tactile)">
-      </picture>
+      <img src="docs/assets/panel-tactile-dark.webp" width="260" alt="复古硬件 · Tactile 主面板（深色）" />
       <br />
-      <sub><b>复古硬件 · Tactile</b></sub>
+      <sub>深色模式</sub>
     </td>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-classic-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-classic-light.webp">
-        <img src="docs/assets/panel-classic-dark.webp" width="260" alt="经典仪表 (Classic)">
-      </picture>
+      <img src="docs/assets/panel-classic-dark.webp" width="260" alt="经典仪表 · Classic 主面板（深色）" />
       <br />
-      <sub><b>经典仪表 · Classic</b></sub>
+      <sub>深色模式</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/panel-flow-light.webp" width="260" alt="流光玻璃 · Flow 主面板（浅色）" />
+      <br />
+      <sub>浅色模式</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/panel-tactile-light.webp" width="260" alt="复古硬件 · Tactile 主面板（浅色）" />
+      <br />
+      <sub>浅色模式</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/panel-classic-light.webp" width="260" alt="经典仪表 · Classic 主面板（浅色）" />
+      <br />
+      <sub>浅色模式</sub>
     </td>
   </tr>
 </table>

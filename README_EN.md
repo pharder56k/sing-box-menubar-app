@@ -6,7 +6,7 @@
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-0F172A?style=flat-square&logo=apple&logoColor=white)](https://www.apple.com/macos/)
 [![Swift 6 · Zero Deps](https://img.shields.io/badge/Swift_6-Zero_Deps-F05138?style=flat-square&logo=swift&logoColor=white)](https://swift.org)
-[![Release v0.6.7](https://img.shields.io/badge/Release-v0.6.7-0891B2?style=flat-square)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.7)
+[![Latest Release](https://img.shields.io/github/v/release/pharder56k/sing-box-menubar-app?style=flat-square&color=0891B2&label=Release)](https://github.com/pharder56k/sing-box-menubar-app/releases/latest)
 [![Homebrew Cask](https://img.shields.io/badge/Homebrew-Cask-D97706?style=flat-square&logo=homebrew&logoColor=white)](#quick-install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981?style=flat-square)](LICENSE)
 
@@ -16,7 +16,11 @@
 
 <br />
 
-> A lightweight native macOS menu-bar remote & status dashboard for **sing-box 1.14+ bare-core configs** — live speeds, routing & node switching, safe start/stop, mutually exclusive TUN vs. System Proxy takeover, E2E encrypted Mac-to-Mac cloud sync, and silent idle upgrades. Zero third-party dependencies, built to stay crisp on an 8GB MacBook Air.
+<p align="center">
+  A lightweight native macOS menu-bar remote &amp; status dashboard for <strong>sing-box 1.14+ bare-core configs</strong> —<br />
+  live speeds, routing &amp; node switching, safe start/stop, mutually exclusive TUN vs. System Proxy takeover,<br />
+  E2E encrypted Mac-to-Mac cloud sync, and silent idle upgrades. Zero third-party dependencies, built to stay crisp on an 8GB MacBook Air.
+</p>
 
 </div>
 
@@ -26,71 +30,86 @@
 
 <table align="center">
   <tr>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/en/motion-flow.webp" width="100%" alt="Flow theme native motion showcase (auto Dark/Light cycle)" />
+    </td>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/en/motion-tactile.webp" width="100%" alt="Tactile theme native motion showcase (auto Dark/Light cycle)" />
+    </td>
+    <td width="33%" valign="middle" align="center">
+      <img src="docs/assets/en/motion-classic.webp" width="100%" alt="Classic theme native motion showcase (auto Dark/Light cycle)" />
+    </td>
+  </tr>
+  <tr>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/en/motion-flow.webp" width="100%" alt="Flow theme native motion showcase" />
-      <br />
       <b>Flow · Luminous Glass (Default)</b>
       <br />
       <sub>Single-hue cyan fiber breath with live dual-channel telemetry</sub>
       <br />
-      <code>single-hue pulse</code> <code>zero-idle CPU</code> <code>bento glass</code>
+      <code>single-hue&nbsp;pulse</code> <code>auto&nbsp;dark/light</code> <code>0%&nbsp;idle&nbsp;CPU</code>
     </td>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/en/motion-tactile.webp" width="100%" alt="Tactile theme native motion showcase" />
-      <br />
       <b>Tactile · Retro Hardware</b>
       <br />
       <sub>Anodized aluminum chassis, 32-band LCD spectrum &amp; peak envelope</sub>
       <br />
-      <code>32-band LED</code> <code>anodized aluminum</code> <code>peak envelope</code>
+      <code>32-band&nbsp;LED</code> <code>auto&nbsp;dark/light</code> <code>peak&nbsp;envelope</code>
     </td>
     <td width="33%" valign="top" align="center">
-      <img src="docs/assets/en/motion-classic.webp" width="100%" alt="Classic theme native motion showcase" />
-      <br />
       <b>Classic · Precision Gauge</b>
       <br />
       <sub>Compact high-density readout with live ping-sweep scanline</sub>
       <br />
-      <code>dual waveform</code> <code>ping sweep</code> <code>compact density</code>
+      <code>dual&nbsp;waveform</code> <code>ping&nbsp;sweep</code> <code>compact&nbsp;density</code>
     </td>
   </tr>
 </table>
 
-<p align="center"><sub>Captured frame-by-frame from real native SwiftUI rendering using sanitized demo data; animations and live streams strictly pause when hidden or disconnected (0% idle CPU).</sub></p>
+<p align="center"><sub>Captured frame-by-frame from real native SwiftUI rendering using sanitized demo data, cycling smoothly between Dark and Light appearance every ~3 seconds; animations and live streams strictly pause when hidden or disconnected (0% idle CPU).</sub></p>
 
 ## Light & Dark Gallery
 
 <details>
-<summary><b>Expand to view Light &amp; Dark static comparison across all 3 themes (adapts to GitHub appearance)</b></summary>
+<summary><b>Expand to view static high-DPI main panel gallery across all 3 themes (Light &amp; Dark · 6 views)</b></summary>
 <br />
 <table align="center">
   <tr>
+    <th align="center">Flow (Default)</th>
+    <th align="center">Tactile</th>
+    <th align="center">Classic</th>
+  </tr>
+  <tr>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-flow-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-flow-light.webp">
-        <img src="docs/assets/en/panel-flow-dark.webp" width="260" alt="Flow theme">
-      </picture>
+      <img src="docs/assets/en/panel-flow-dark.webp" width="260" alt="Flow Main Panel (Dark)" />
       <br />
-      <sub><b>Flow (Default)</b></sub>
+      <sub>Dark Mode</sub>
     </td>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-tactile-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-tactile-light.webp">
-        <img src="docs/assets/en/panel-tactile-dark.webp" width="260" alt="Tactile theme">
-      </picture>
+      <img src="docs/assets/en/panel-tactile-dark.webp" width="260" alt="Tactile Main Panel (Dark)" />
       <br />
-      <sub><b>Tactile</b></sub>
+      <sub>Dark Mode</sub>
     </td>
     <td align="center" width="33%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/en/panel-classic-dark.webp">
-        <source media="(prefers-color-scheme: light)" srcset="docs/assets/en/panel-classic-light.webp">
-        <img src="docs/assets/en/panel-classic-dark.webp" width="260" alt="Classic theme">
-      </picture>
+      <img src="docs/assets/en/panel-classic-dark.webp" width="260" alt="Classic Main Panel (Dark)" />
       <br />
-      <sub><b>Classic</b></sub>
+      <sub>Dark Mode</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/assets/en/panel-flow-light.webp" width="260" alt="Flow Main Panel (Light)" />
+      <br />
+      <sub>Light Mode</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/en/panel-tactile-light.webp" width="260" alt="Tactile Main Panel (Light)" />
+      <br />
+      <sub>Light Mode</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/assets/en/panel-classic-light.webp" width="260" alt="Classic Main Panel (Light)" />
+      <br />
+      <sub>Light Mode</sub>
     </td>
   </tr>
 </table>
