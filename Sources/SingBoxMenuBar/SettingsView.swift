@@ -142,14 +142,15 @@ struct SettingsView: View {
                 .padding(.horizontal, 18)
                 .padding(.bottom, tokens.isLiquid ? 10 : 12)
 
-            // Bottom edge separator or 6pt OpticalFiberRibbon in Liquid Kinetic
+            // Bottom edge separator or 5pt subtle OpticalFiberRibbon in Liquid Kinetic
             if tokens.isLiquid {
                 OpticalFiberRibbonView(
                     downlinkBytesPerSecond: appState.smoothedSpeed.downlinkBytesPerSecond,
                     uplinkBytesPerSecond: appState.smoothedSpeed.uplinkBytesPerSecond,
                     isActive: appState.connectionState.isConnected && !reduceMotion,
                     tokens: tokens,
-                    height: 6
+                    height: 5,
+                    isSubtle: true
                 )
                 .padding(.horizontal, 18)
                 .padding(.bottom, 6)
