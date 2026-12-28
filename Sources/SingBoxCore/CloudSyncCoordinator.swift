@@ -87,15 +87,18 @@ public struct CloudSyncCoordinator: Sendable {
         appProfile: SyncAppProfileSnapshot?,
         coreConfigData: Data?,
         expectedBaseRevision: Int,
-        forceOverwrite: Bool = false
+        forceOverwrite: Bool = false,
+        preserveExistingRemoteCoreConfig: Bool = false
     ) async throws -> SyncManifest {
         // Conflict check first
         var remoteRevision = 0
+        var existingRemoteManifest: SyncManifest?
         if let data = try await backend.readFile(named: Self.manifestName) {
             do {
                 let remote = try Self.manifestDecoder.decode(SyncManifest.self, from: data)
                 if remote.schemaVersion > 1 { throw CloudSyncError.incompatibleVersion(remote.schemaVersion) }
                 remoteRevision = remote.revision
+                existingRemoteManifest = remote
                 if !forceOverwrite && remote.revision > expectedBaseRevision {
                     throw CloudSyncError.conflictDetected(remoteDevice: remote.deviceName,
                                                            remoteUpdatedAt: remote.updatedAt,
@@ -140,6 +143,11 @@ public struct CloudSyncCoordinator: Sendable {
                 try await backend.writeFile(named: coreFile!, data: coreConfigData)
                 try await backend.deleteFile(named: Self.coreConfigEncrypted)
             }
+        } else if preserveExistingRemoteCoreConfig,
+                  let existingRemote = existingRemoteManifest,
+                  existingRemote.encrypted == encrypt {
+            coreFile = existingRemote.coreConfigFile
+            coreHash = existingRemote.coreConfigSHA256
         }
 
         let newRevision = max(remoteRevision, expectedBaseRevision) + 1

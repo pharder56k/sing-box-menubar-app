@@ -64,6 +64,8 @@ final class SettingsDraftModel {
     var draftSyncWebDAVUsername: String = ""
     var draftSyncWebDAVPassword: String = ""
     var draftSyncPassphrase: String = ""
+    var isEditingSyncPassphrase: Bool = false
+    var showCloudSyncAdvanced: Bool = false
     var webdavPasswordFeedback: (success: Bool, message: String)?
     var syncPassphraseFeedback: (success: Bool, message: String)?
 
@@ -92,6 +94,8 @@ final class SettingsDraftModel {
         secretFeedback = nil
         proxyEnvFeedback = nil
         showClearSecretConfirmation = false
+        isEditingSyncPassphrase = false
+        showCloudSyncAdvanced = false
         webdavPasswordFeedback = nil
         syncPassphraseFeedback = nil
         draftNewSourceName = ""
@@ -132,6 +136,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 draft.draftConfigPath = appState.effectiveDisplayConfigPath
             }
             await appState.refreshGroupsSnapshotIfNeeded()
+            if appState.syncBackendKind == .icloudDrive {
+                await appState.refreshICloudDriveReadiness()
+            }
             if appState.syncBackendKind != .disabled {
                 await appState.inspectCloudSync(silent: true)
             }

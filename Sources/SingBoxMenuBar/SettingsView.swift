@@ -1,5 +1,4 @@
 import AppKit
-import Security
 import SingBoxCore
 import SwiftUI
 
@@ -1632,101 +1631,89 @@ struct SettingsView: View {
     }
 
     private func appSelfUpdateCard(tokens: PanelThemeTokens) -> some View {
-        ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
+        let releaseNotesURL = appState.latestAppUpdate?.htmlURL
+            ?? URL(string: "https://github.com/pharder56k/sing-box-menubar-app/releases")!
+        let formattedNotes: FormattedReleaseNotes? = {
+            guard appState.hasAppUpdate, let latest = appState.latestAppUpdate else { return nil }
+            let parsed = ReleaseNotesFormatter.parse(latest.notes, maxItems: 4)
+            return parsed.items.isEmpty ? nil : parsed
+        }()
+
+        return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 13, verticalPadding: 12) {
             VStack(alignment: .leading, spacing: 10) {
+                // Header: Icon + Title + Compact Dual Actions
                 HStack(spacing: 6) {
+                    Image(systemName: "arrow.down.app.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(tokens.primaryAccent)
                     Text("应用自更新")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(tokens.primaryText)
-                    Spacer()
+                    Spacer(minLength: 4)
                     Button {
                         Task { await appState.checkAppUpdate(force: true) }
                     } label: {
-                        Text(appState.appUpdateCheckState == .checking ? "检查中…" : "检查更新")
+                        HStack(spacing: 4) {
+                            if appState.appUpdateCheckState == .checking {
+                                ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 10, height: 10)
+                            }
+                            Text(appState.appUpdateCheckState == .checking ? "检查中…" : "检查更新")
+                        }
                     }
                     .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
                     .font(.system(size: 10, weight: .medium))
                     .focusEffectDisabled()
                     .disabled(appState.appUpdateCheckState == .checking)
 
-                    if let htmlURL = appState.latestAppUpdate?.htmlURL {
-                        Button("Release Notes ↗") {
-                            NSWorkspace.shared.open(htmlURL)
-                        }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
-                        .font(.system(size: 10, weight: .medium))
-                        .focusEffectDisabled()
+                    Button("更新日志 ↗") {
+                        NSWorkspace.shared.open(releaseNotesURL)
                     }
+                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 21))
+                    .font(.system(size: 10, weight: .medium))
+                    .focusEffectDisabled()
                 }
 
-                instrumentReadoutWell(tokens: tokens) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("当前版本：v\(appState.currentAppVersion)")
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(tokens.isHardware ? tokens.displayPrimaryText : tokens.primaryText)
+                // Single-Line Version Status Capsule
+                appVersionStatusCapsule(tokens: tokens)
 
-                        if let latest = appState.latestAppUpdate {
-                            Text("最新版本：\(latest.tagName)" + (appState.hasAppUpdate ? "（可更新）" : "（已是最新）"))
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundStyle(appState.hasAppUpdate ? tokens.primaryAccent : (tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText))
-                            if let published = latest.publishedAt {
-                                Text("发布时间：\(published.formatted(date: .abbreviated, time: .shortened))")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText)
-                            }
-                        } else {
-                            Text(appState.appUpdateCheckState == .checking ? "最新版本：检查中…" : "最新版本：尚未检查")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText)
-                        }
-                    }
-                }
-
-                if let latest = appState.latestAppUpdate, !latest.notes.isEmpty {
-                    let preview = draft.showAllAppNotes ? latest.notes : String(latest.notes.prefix(400))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("更新说明")
+                // Structured Highlights (shown ONLY when a newer version is available)
+                if let formattedNotes, let latest = appState.latestAppUpdate {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("新版本亮点")
                             .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(tokens.secondaryText)
-                        Text(preview)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(tokens.secondaryText)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if latest.notes.count > 400 {
-                            Button(draft.showAllAppNotes ? "收起" : "展开全部更新说明") {
-                                draft.showAllAppNotes.toggle()
+
+                        VStack(alignment: .leading, spacing: 5.5) {
+                            ForEach(Array(formattedNotes.items.enumerated()), id: \.offset) { _, item in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    releaseNoteKindBadge(item.kind, tokens: tokens)
+                                    Self.markdownInlineText(item.text)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(tokens.primaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                        }
+
+                        if formattedNotes.hasMore {
+                            Button("在 GitHub 查看完整变更日志 ↗") {
+                                NSWorkspace.shared.open(latest.htmlURL)
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 10, weight: .medium))
                             .foregroundStyle(tokens.primaryAccent)
+                            .padding(.top, 1)
                         }
                     }
-                    .padding(8)
-                    .background(tokens.segmentWellBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-
-                if appState.hasAppUpdate {
-                    Button {
-                        Task { await appState.performAppUpdate() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if appState.isAppUpdating {
-                                ProgressView().controlSize(.mini).scaleEffect(0.72).frame(width: 11, height: 11)
-                            }
-                            Text(appUpdateButtonTitle)
-                        }
-                    }
-                    .buttonStyle(
-                        ThemedPillButtonStyle(
-                            tokens: tokens,
-                            variant: tokens.isHardware ? .hardwareOrange : .prominent,
-                            height: 24
-                        )
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(tokens.segmentWellBackground.opacity(0.65), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(tokens.hairline, lineWidth: 0.6)
                     )
-                    .font(.system(size: 11, weight: .semibold))
-                    .focusEffectDisabled()
-                    .disabled(appState.isAppUpdating)
                 }
 
                 cardDivider(tokens: tokens)
@@ -1742,7 +1729,7 @@ struct SettingsView: View {
                 )
 
                 settingsToggleRow(
-                    title: "自动下载并静默升级",
+                    title: "自动下载并静默升级应用",
                     subtitle: "窗口关闭空闲后自动免密码替换并重启（需已安装守护服务）",
                     isOn: Binding(
                         get: { appState.appAutoInstallEnabled },
@@ -1794,6 +1781,130 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func appVersionStatusCapsule(tokens: PanelThemeTokens) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        let accent = tokens.isHardware ? tokens.hardwareOrange : tokens.primaryAccent
+        let primaryLabelColor = tokens.isHardware ? tokens.displayPrimaryText : tokens.primaryText
+        let mutedLabelColor = tokens.isHardware ? tokens.displayMutedText : tokens.secondaryText
+
+        return HStack(alignment: .center, spacing: 7) {
+            if appState.hasAppUpdate, let latest = appState.latestAppUpdate {
+                Circle()
+                    .fill(accent)
+                    .frame(width: 6.5, height: 6.5)
+
+                Text("v\(appState.currentAppVersion) → \(Self.displayVersionTag(latest.version))")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(primaryLabelColor)
+                    .lineLimit(1)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    Task { await appState.performAppUpdate() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if appState.isAppUpdating {
+                            ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 10, height: 10)
+                        }
+                        Text(appUpdateButtonTitle)
+                    }
+                }
+                .buttonStyle(
+                    ThemedPillButtonStyle(
+                        tokens: tokens,
+                        variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                        horizontalPadding: 9,
+                        height: 22
+                    )
+                )
+                .font(.system(size: 10.5, weight: .semibold))
+                .fixedSize(horizontal: true, vertical: false)
+                .focusEffectDisabled()
+                .disabled(appState.isAppUpdating)
+            } else {
+                Circle()
+                    .fill(tokens.goodAccent)
+                    .frame(width: 6.5, height: 6.5)
+
+                Text("v\(appState.currentAppVersion)")
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(primaryLabelColor)
+                    .lineLimit(1)
+
+                let pillText: String = {
+                    if appState.appUpdateCheckState == .checking { return "检查中" }
+                    if appState.latestAppUpdate != nil { return "已是最新" }
+                    return "当前版本"
+                }()
+
+                Text(pillText)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(tokens.goodAccent)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background(tokens.goodAccent.opacity(tokens.isDark ? 0.18 : 0.13), in: Capsule())
+
+                Spacer(minLength: 6)
+
+                if let published = appState.latestAppUpdate?.publishedAt {
+                    Text(published.formatted(date: .abbreviated, time: .omitted))
+                        .font(.system(size: 10))
+                        .foregroundStyle(mutedLabelColor)
+                        .lineLimit(1)
+                } else if let lastChecked = appState.lastAppUpdateCheckDate {
+                    Text("检查于 \(Self.relativeSyncTime(from: lastChecked))")
+                        .font(.system(size: 10))
+                        .foregroundStyle(mutedLabelColor)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if tokens.isHardware {
+                shape
+                    .fill(tokens.displaySurfaceGradient)
+                    .overlay(shape.strokeBorder(tokens.displayBorder, lineWidth: 0.9))
+            } else {
+                shape
+                    .fill(tokens.segmentWellBackground)
+                    .overlay(shape.strokeBorder(tokens.hairline, lineWidth: 0.6))
+            }
+        }
+    }
+
+    private func releaseNoteKindBadge(_ kind: ReleaseNoteKind, tokens: PanelThemeTokens) -> some View {
+        let tint: Color = {
+            switch kind {
+            case .feature: return tokens.primaryAccent
+            case .fix: return tokens.goodAccent
+            case .improvement: return tokens.downloadAccent
+            }
+        }()
+        return Text(kind.displayName)
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 5.5)
+            .padding(.vertical, 1.5)
+            .background(tint.opacity(tokens.isDark ? 0.20 : 0.13), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private static func markdownInlineText(_ raw: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: raw,
+            options: AttributedString.MarkdownParsingOptions(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace
+            )
+        ) {
+            return Text(attributed)
+        }
+        return Text(raw)
     }
 
     private func ruleSetInspectorCard(tokens: PanelThemeTokens) -> some View {
@@ -1943,18 +2054,16 @@ struct SettingsView: View {
             }
         }()
 
-        let lastSyncSummary: String = {
+        let subtitleText: String = {
             if let syncedAt = appState.lastSyncedAt, appState.lastSyncedRevision > 0 {
-                let rel = Self.relativeSyncTime(from: syncedAt)
-                let device = appState.cloudSyncInspection?.remoteManifest?.deviceName ?? appState.syncDeviceName
-                return "最近同步：Rev #\(appState.lastSyncedRevision) · \(device) · \(rel)"
+                return "本机：\(appState.syncDeviceName) · 上次同步 \(Self.relativeSyncTime(from: syncedAt))"
             }
-            return "本机标识：\(appState.syncDeviceName) · 尚未同步"
+            return "本机：\(appState.syncDeviceName) · 尚未同步"
         }()
 
         return ThemedSurfaceCard(tokens: tokens, horizontalPadding: 14, verticalPadding: 13) {
             VStack(alignment: .leading, spacing: 11) {
-                // Header: Title + Summary + Dynamic Status Badge
+                // Header: Icon + Title + Concise Subtitle | Single Smart Action + Overflow Menu
                 HStack(alignment: .center, spacing: 8) {
                     Image(systemName: appState.syncBackendKind == .webdav ? "server.rack" : (isEnabled ? "icloud.fill" : "icloud.slash"))
                         .font(.system(size: 13, weight: .semibold))
@@ -1964,8 +2073,8 @@ struct SettingsView: View {
                         Text("多端云同步")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(tokens.primaryText)
-                        Text(lastSyncSummary)
-                            .font(.system(size: 10, design: .monospaced))
+                        Text(subtitleText)
+                            .font(.system(size: 10))
                             .foregroundStyle(tokens.secondaryText)
                             .lineLimit(1)
                             .truncationMode(.tail)
@@ -1973,15 +2082,88 @@ struct SettingsView: View {
 
                     Spacer(minLength: 8)
 
-                    Text(appState.syncBackendKind.displayName)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(badgeColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(badgeColor.opacity(tokens.isDark ? 0.20 : 0.14), in: Capsule())
+                    if isEnabled {
+                        HStack(spacing: 6) {
+                            Button {
+                                commitCloudSyncDraftFields()
+                                Task { await appState.smartSyncNow() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if appState.isCloudSyncBusy {
+                                        ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 11, height: 11)
+                                    }
+                                    Text(appState.isCloudSyncBusy ? "同步中…" : "立即同步")
+                                }
+                            }
+                            .buttonStyle(
+                                ThemedPillButtonStyle(
+                                    tokens: tokens,
+                                    variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                                    horizontalPadding: 10,
+                                    height: 24
+                                )
+                            )
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .focusEffectDisabled()
+                            .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
+
+                            Menu {
+                                Button("上传本机覆盖云端") {
+                                    commitCloudSyncDraftFields()
+                                    Task { await appState.pushCloudSync(forceOverwrite: true) }
+                                }
+                                .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
+
+                                Button("从云端拉取应用") {
+                                    commitCloudSyncDraftFields()
+                                    Task { await appState.pullAndApplyCloudSync() }
+                                }
+                                .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
+
+                                Divider()
+
+                                Button("测试连接") {
+                                    commitCloudSyncDraftFields()
+                                    Task { await appState.testCloudSyncConnection() }
+                                }
+                                .disabled(appState.isCloudSyncBusy)
+
+                                if appState.syncBackendKind == .icloudDrive {
+                                    Button("在访达中打开同步目录") {
+                                        openICloudSyncDirectory()
+                                    }
+
+                                    Button("更改 iCloud 目录…") {
+                                        chooseICloudSyncDirectory()
+                                    }
+
+                                    Button("恢复默认目录") {
+                                        draft.draftSyncICloudPath = AppSettings.defaultICloudSyncPath
+                                        appState.updateSyncICloudDirectoryPath(AppSettings.defaultICloudSyncPath)
+                                    }
+                                    .disabled(!appState.isCustomICloudSyncDirectory)
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(tokens.secondaryText)
+                                    .frame(width: 26, height: 24)
+                                    .background(tokens.segmentWellBackground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                            .strokeBorder(tokens.hairline, lineWidth: 0.65)
+                                    )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .help("更多云同步操作")
+                        }
+                    }
                 }
 
-                // Backend Mode Segmented Control
+                // Backend Selector Row
                 HStack(spacing: 10) {
                     Text("同步后端")
                         .font(.system(size: 11, weight: .medium))
@@ -2009,9 +2191,9 @@ struct SettingsView: View {
                     Spacer(minLength: 0)
                 }
 
-                // Backend-Specific Configuration
+                // Backend-Specific Configuration (Ultra-Clean)
                 if appState.syncBackendKind == .icloudDrive {
-                    cloudSyncICloudSection(tokens: tokens)
+                    cloudSyncICloudStatusStrip(tokens: tokens)
                 } else if appState.syncBackendKind == .webdav {
                     cloudSyncWebDAVSection(tokens: tokens)
                 } else {
@@ -2020,7 +2202,7 @@ struct SettingsView: View {
                         .foregroundStyle(tokens.secondaryText)
                 }
 
-                // Active Backend Sections (Encryption, Scope, Status/Conflict, Action Row)
+                // Active Backend Sections (Encryption + 2 Primary Switches + Collapsible Advanced)
                 if isEnabled {
                     cardDivider(tokens: tokens)
 
@@ -2030,7 +2212,7 @@ struct SettingsView: View {
 
                     cloudSyncScopeSection(tokens: tokens)
 
-                    // Conflict or Pending Remote Update Strip
+                    // Dynamic Alerts (shown only when needed)
                     if let conflict = appState.cloudSyncConflict {
                         cloudSyncConflictStrip(conflict: conflict, tokens: tokens)
                     } else if let pending = appState.pendingRemoteCoreSync {
@@ -2053,63 +2235,6 @@ struct SettingsView: View {
                             Task { await appState.pullAndApplyCloudSync() }
                         }
                     }
-
-                    cardDivider(tokens: tokens)
-
-                    // Bottom Single-Line Action Row
-                    HStack(spacing: 7) {
-                        Button("测试连接") {
-                            commitCloudSyncDraftFields()
-                            Task { await appState.testCloudSyncConnection() }
-                        }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 9, height: 24))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .focusEffectDisabled()
-                        .disabled(appState.isCloudSyncBusy)
-
-                        Button("检查更新") {
-                            commitCloudSyncDraftFields()
-                            Task { await appState.inspectCloudSync(silent: false) }
-                        }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 9, height: 24))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .focusEffectDisabled()
-                        .disabled(appState.isCloudSyncBusy)
-
-                        Button {
-                            commitCloudSyncDraftFields()
-                            Task { await appState.pushCloudSync(forceOverwrite: false) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                if appState.isCloudSyncBusy {
-                                    ProgressView().controlSize(.mini).scaleEffect(0.68).frame(width: 11, height: 11)
-                                }
-                                Text("推送到云端")
-                            }
-                        }
-                        .buttonStyle(
-                            ThemedPillButtonStyle(
-                                tokens: tokens,
-                                variant: tokens.isHardware ? .hardwareOrange : .prominent,
-                                horizontalPadding: 10,
-                                height: 24
-                            )
-                        )
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .focusEffectDisabled()
-                        .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
-
-                        Button("从云端拉取应用") {
-                            commitCloudSyncDraftFields()
-                            Task { await appState.pullAndApplyCloudSync() }
-                        }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 9, height: 24))
-                        .font(.system(size: 10.5, weight: .medium))
-                        .focusEffectDisabled()
-                        .disabled(appState.isCloudSyncBusy || appState.isDaemonBusy)
-
-                        Spacer(minLength: 0)
-                    }
                 }
 
                 if let fb = appState.cloudSyncFeedback {
@@ -2121,78 +2246,55 @@ struct SettingsView: View {
         }
     }
 
-    private func cloudSyncICloudSection(tokens: PanelThemeTokens) -> some View {
-        let trimmed = draft.draftSyncICloudPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isDirty = !trimmed.isEmpty && trimmed != appState.syncICloudDirectoryPath
+    private func cloudSyncICloudStatusStrip(tokens: PanelThemeTokens) -> some View {
+        let dotColor: Color = appState.isICloudDriveReady ? tokens.goodAccent : tokens.warnAccent
+        let statusLabel = appState.isICloudDriveReady
+            ? "iCloud Drive · 已就绪"
+            : "iCloud Drive · \(appState.iCloudDriveReadyStatus ?? "检测中…")"
+        let detailSuffix = appState.isCustomICloudSyncDirectory
+            ? " · \(appState.iCloudSyncFolderDisplayName)"
+            : ""
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                TextField(AppSettings.defaultICloudSyncPath, text: $draft.draftSyncICloudPath)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .onSubmit {
-                        appState.updateSyncICloudDirectoryPath(draft.draftSyncICloudPath)
-                        draft.draftSyncICloudPath = appState.syncICloudDirectoryPath
-                    }
+        return HStack(spacing: 7) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6.5, height: 6.5)
 
-                if isDirty {
-                    Button("应用") {
-                        appState.updateSyncICloudDirectoryPath(draft.draftSyncICloudPath)
-                        draft.draftSyncICloudPath = appState.syncICloudDirectoryPath
-                    }
-                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
-                    .font(.system(size: 10, weight: .semibold))
-                    .focusEffectDisabled()
-                }
+            Text(statusLabel)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(tokens.primaryText)
+                .lineLimit(1)
 
-                Button("打开") {
-                    openICloudSyncDirectory()
-                }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 22))
-                .font(.system(size: 10, weight: .medium))
-                .focusEffectDisabled()
+            Spacer(minLength: 8)
 
-                Button("选择目录") {
-                    chooseICloudSyncDirectory()
-                }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 22))
-                .font(.system(size: 10, weight: .medium))
-                .focusEffectDisabled()
-
-                Button("恢复默认") {
-                    draft.draftSyncICloudPath = AppSettings.defaultICloudSyncPath
-                    appState.updateSyncICloudDirectoryPath(AppSettings.defaultICloudSyncPath)
-                }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 22))
-                .font(.system(size: 10, weight: .medium))
-                .focusEffectDisabled()
-                .disabled(appState.syncICloudDirectoryPath == AppSettings.defaultICloudSyncPath && draft.draftSyncICloudPath == AppSettings.defaultICloudSyncPath)
-                .opacity((appState.syncICloudDirectoryPath == AppSettings.defaultICloudSyncPath && draft.draftSyncICloudPath == AppSettings.defaultICloudSyncPath) ? 0.45 : 1.0)
-            }
-
-            Text("双 Mac 登录同一 Apple ID 即可通过系统 iCloud Drive 自动同步，无需 GitHub。")
+            Text("同 Apple ID 双 Mac 自动同步\(detailSuffix)")
                 .font(.system(size: 10))
                 .foregroundStyle(tokens.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.tail)
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(tokens.segmentWellBackground.opacity(0.75), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(tokens.hairline, lineWidth: 0.6)
+        )
     }
 
     private func cloudSyncWebDAVSection(tokens: PanelThemeTokens) -> some View {
-        let trimmedURL = draft.draftSyncWebDAVURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUser = draft.draftSyncWebDAVUsername.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isServerDirty = trimmedURL != appState.syncWebDAVURL || trimmedUser != appState.syncWebDAVUsername
-
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 6) {
                 Text("服务器目录")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 64, alignment: .leading)
+                    .frame(width: 60, alignment: .leading)
 
                 TextField("https://dav.jianguoyun.com/dav/SingBoxMenuBar/", text: $draft.draftSyncWebDAVURL)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 10.5, design: .monospaced))
                     .onSubmit {
-                        appState.updateSyncWebDAVConfig(url: draft.draftSyncWebDAVURL, username: draft.draftSyncWebDAVUsername)
+                        saveAndTestWebDAV()
                     }
             }
 
@@ -2200,53 +2302,54 @@ struct SettingsView: View {
                 Text("用户名")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 64, alignment: .leading)
+                    .frame(width: 60, alignment: .leading)
 
                 TextField("WebDAV 账号（如邮箱或 NAS 用户名）", text: $draft.draftSyncWebDAVUsername)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 10.5, design: .monospaced))
                     .onSubmit {
-                        appState.updateSyncWebDAVConfig(url: draft.draftSyncWebDAVURL, username: draft.draftSyncWebDAVUsername)
+                        saveAndTestWebDAV()
                     }
-
-                Button("保存配置") {
-                    appState.updateSyncWebDAVConfig(url: draft.draftSyncWebDAVURL, username: draft.draftSyncWebDAVUsername)
-                }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
-                .font(.system(size: 10, weight: .semibold))
-                .focusEffectDisabled()
-                .disabled(!isServerDirty)
-                .opacity(isServerDirty ? 1.0 : 0.45)
             }
 
             HStack(spacing: 6) {
                 Text("密码")
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(tokens.secondaryText)
-                    .frame(width: 64, alignment: .leading)
+                    .frame(width: 60, alignment: .leading)
 
-                SecureField("应用密码（仅存入本机 Keychain）", text: $draft.draftSyncWebDAVPassword)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 10.5, design: .monospaced))
-
-                keychainStatusBadge(stored: appState.hasWebDAVPassword, tokens: tokens)
-
-                Button("保存密码") {
-                    let pwd = draft.draftSyncWebDAVPassword.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !pwd.isEmpty else { return }
-                    do {
-                        try appState.saveWebDAVPassword(pwd)
-                        draft.draftSyncWebDAVPassword = ""
-                        draft.webdavPasswordFeedback = (true, "WebDAV 密码已安全存入 Keychain")
-                    } catch {
-                        draft.webdavPasswordFeedback = (false, error.localizedDescription)
-                    }
+                SecureField(
+                    appState.hasWebDAVPassword ? "已安全存入 Keychain（留空保持不变）" : "应用密码（仅存入本机 Keychain）",
+                    text: $draft.draftSyncWebDAVPassword
+                )
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 10.5, design: .monospaced))
+                .onSubmit {
+                    saveAndTestWebDAV()
                 }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
+
+                if appState.hasWebDAVPassword {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(tokens.goodAccent)
+                            .frame(width: 5.5, height: 5.5)
+                        Text("Keychain")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(tokens.goodAccent)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(tokens.goodAccent.opacity(tokens.isDark ? 0.18 : 0.12), in: Capsule())
+                }
+
+                Button("保存并测试") {
+                    saveAndTestWebDAV()
+                }
+                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 9, height: 22))
                 .font(.system(size: 10, weight: .semibold))
+                .fixedSize(horizontal: true, vertical: false)
                 .focusEffectDisabled()
-                .disabled(draft.draftSyncWebDAVPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(draft.draftSyncWebDAVPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+                .disabled(appState.isCloudSyncBusy || draft.draftSyncWebDAVURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 if appState.hasWebDAVPassword {
                     Button("清除", role: .destructive) {
@@ -2257,8 +2360,8 @@ struct SettingsView: View {
                             draft.webdavPasswordFeedback = (false, error.localizedDescription)
                         }
                     }
-                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, horizontalPadding: 8, height: 22))
-                    .font(.system(size: 10, weight: .semibold))
+                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 7, height: 22))
+                    .font(.system(size: 10, weight: .medium))
                     .focusEffectDisabled()
                 }
             }
@@ -2267,6 +2370,22 @@ struct SettingsView: View {
                 inlineFeedbackRow(success: fb.success, text: fb.message, tokens: tokens)
             }
         }
+    }
+
+    private func saveAndTestWebDAV() {
+        appState.updateSyncWebDAVConfig(url: draft.draftSyncWebDAVURL, username: draft.draftSyncWebDAVUsername)
+        let pwd = draft.draftSyncWebDAVPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pwd.isEmpty {
+            do {
+                try appState.saveWebDAVPassword(pwd)
+                draft.draftSyncWebDAVPassword = ""
+                draft.webdavPasswordFeedback = (true, "WebDAV 凭据已安全存入 Keychain")
+            } catch {
+                draft.webdavPasswordFeedback = (false, error.localizedDescription)
+                return
+            }
+        }
+        Task { await appState.testCloudSyncConnection() }
     }
 
     private func cloudSyncEncryptionSection(tokens: PanelThemeTokens) -> some View {
@@ -2282,49 +2401,84 @@ struct SettingsView: View {
             )
 
             if appState.syncEncryptionEnabled {
-                HStack(spacing: 6) {
-                    SecureField("输入同步口令（仅存各自 Mac 的 Keychain）", text: $draft.draftSyncPassphrase)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 10.5, design: .monospaced))
+                if appState.hasSyncPassphrase && !draft.isEditingSyncPassphrase {
+                    HStack(spacing: 7) {
+                        Image(systemName: "lock.shield.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(tokens.goodAccent)
 
-                    keychainStatusBadge(stored: appState.hasSyncPassphrase, tokens: tokens)
+                        Text("端到端加密已就绪（口令已存 Keychain）")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(tokens.primaryText)
+                            .lineLimit(1)
 
-                    Button("保存口令") {
-                        let phrase = draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !phrase.isEmpty else { return }
-                        do {
-                            try appState.saveSyncPassphrase(phrase)
-                            draft.draftSyncPassphrase = ""
-                            draft.syncPassphraseFeedback = (true, "同步口令已安全存入 Keychain")
-                        } catch {
-                            draft.syncPassphraseFeedback = (false, error.localizedDescription)
+                        Spacer(minLength: 6)
+
+                        Button("复制口令") {
+                            let res = appState.copySyncPassphraseToClipboard()
+                            draft.syncPassphraseFeedback = res
                         }
-                    }
-                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
-                    .font(.system(size: 10, weight: .semibold))
-                    .focusEffectDisabled()
-                    .disabled(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 21))
+                        .font(.system(size: 10, weight: .medium))
+                        .focusEffectDisabled()
 
-                    Button("生成随机口令并复制") {
-                        generateAndCopySyncPassphrase()
+                        Button("更换") {
+                            draft.draftSyncPassphrase = ""
+                            draft.syncPassphraseFeedback = nil
+                            draft.isEditingSyncPassphrase = true
+                        }
+                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 21))
+                        .font(.system(size: 10, weight: .medium))
+                        .focusEffectDisabled()
                     }
-                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 22))
-                    .font(.system(size: 10, weight: .medium))
-                    .focusEffectDisabled()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6.5)
+                    .background(tokens.segmentWellBackground.opacity(0.75), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(tokens.hairline, lineWidth: 0.6)
+                    )
+                } else {
+                    HStack(spacing: 6) {
+                        SecureField("粘贴另一台 Mac 的同步口令", text: $draft.draftSyncPassphrase)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .onSubmit {
+                                enableDraftSyncPassphrase()
+                            }
 
-                    if appState.hasSyncPassphrase {
-                        Button("清除", role: .destructive) {
-                            do {
-                                try appState.clearSyncPassphrase()
-                                draft.syncPassphraseFeedback = (true, "已从 Keychain 清除同步口令")
-                            } catch {
-                                draft.syncPassphraseFeedback = (false, error.localizedDescription)
+                        Button("启用") {
+                            enableDraftSyncPassphrase()
+                        }
+                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, horizontalPadding: 8, height: 22))
+                        .font(.system(size: 10, weight: .semibold))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .focusEffectDisabled()
+                        .disabled(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .opacity(draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+
+                        Button("一键生成并复制") {
+                            let res = appState.generateAndEnableSyncPassphrase()
+                            draft.draftSyncPassphrase = ""
+                            draft.syncPassphraseFeedback = res
+                            if res.success {
+                                draft.isEditingSyncPassphrase = false
                             }
                         }
-                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, horizontalPadding: 8, height: 22))
-                        .font(.system(size: 10, weight: .semibold))
+                        .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 22))
+                        .font(.system(size: 10, weight: .medium))
+                        .fixedSize(horizontal: true, vertical: false)
                         .focusEffectDisabled()
+
+                        if draft.isEditingSyncPassphrase && appState.hasSyncPassphrase {
+                            Button("取消") {
+                                draft.draftSyncPassphrase = ""
+                                draft.isEditingSyncPassphrase = false
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(tokens.secondaryText)
+                        }
                     }
                 }
 
@@ -2335,11 +2489,24 @@ struct SettingsView: View {
         }
     }
 
+    private func enableDraftSyncPassphrase() {
+        let phrase = draft.draftSyncPassphrase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !phrase.isEmpty else { return }
+        do {
+            try appState.saveSyncPassphrase(phrase)
+            draft.draftSyncPassphrase = ""
+            draft.isEditingSyncPassphrase = false
+            draft.syncPassphraseFeedback = (true, "同步口令已安全存入 Keychain 并启用")
+        } catch {
+            draft.syncPassphraseFeedback = (false, error.localizedDescription)
+        }
+    }
+
     private func cloudSyncScopeSection(tokens: PanelThemeTokens) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             settingsToggleRow(
                 title: "同步 App 偏好设置",
-                subtitle: "主题、外观、网速、分组排序、订阅源等（不含 API Secret 或密码）",
+                subtitle: "主题、分组排序与订阅源，修改后自动后台同步",
                 isOn: Binding(
                     get: { appState.syncIncludeAppProfile },
                     set: { appState.updateSyncIncludeAppProfile($0) }
@@ -2347,22 +2514,9 @@ struct SettingsView: View {
                 tokens: tokens
             )
 
-            if appState.syncIncludeAppProfile {
-                settingsToggleRow(
-                    title: "远端有新偏好时自动静默应用",
-                    subtitle: "检测到云端偏好变化时自动刷新主题与分组，不中断连接",
-                    isOn: Binding(
-                        get: { appState.syncAutoApplyAppProfile },
-                        set: { appState.updateSyncAutoApplyAppProfile($0) }
-                    ),
-                    tokens: tokens
-                )
-                .padding(.leading, 18)
-            }
-
             settingsToggleRow(
                 title: "同步 sing-box 核心配置",
-                subtitle: "节点与路由规则，自动保留各机本机 Clash API 密钥；远端更新时提示一键校验应用",
+                subtitle: "节点与路由规则，保留本机 API 密钥；远端更新时提示一键校验应用",
                 isOn: Binding(
                     get: { appState.syncIncludeCoreConfig },
                     set: { appState.updateSyncIncludeCoreConfig($0) }
@@ -2414,15 +2568,36 @@ struct SettingsView: View {
                 )
             }
 
-            settingsToggleRow(
-                title: "后台自动检查云端更新",
-                subtitle: "启动后延迟 3 秒及每 5 分钟轻量检测一次",
-                isOn: Binding(
-                    get: { appState.syncAutoCheckEnabled },
-                    set: { appState.updateSyncAutoCheckEnabled($0) }
-                ),
-                tokens: tokens
-            )
+            DisclosureGroup(isExpanded: $draft.showCloudSyncAdvanced) {
+                VStack(alignment: .leading, spacing: 8) {
+                    settingsToggleRow(
+                        title: "后台自动检查云端更新",
+                        subtitle: "启动后延迟 3 秒及每 5 分钟轻量检测一次",
+                        isOn: Binding(
+                            get: { appState.syncAutoCheckEnabled },
+                            set: { appState.updateSyncAutoCheckEnabled($0) }
+                        ),
+                        tokens: tokens
+                    )
+
+                    settingsToggleRow(
+                        title: "远端新偏好静默应用",
+                        subtitle: "检测到云端偏好变化时自动刷新主题与分组，不中断连接",
+                        isOn: Binding(
+                            get: { appState.syncAutoApplyAppProfile },
+                            set: { appState.updateSyncAutoApplyAppProfile($0) }
+                        ),
+                        tokens: tokens,
+                        disabled: !appState.syncIncludeAppProfile
+                    )
+                }
+                .padding(.top, 6)
+            } label: {
+                Text("高级选项")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(tokens.secondaryText)
+            }
+            .tint(tokens.secondaryText)
         }
     }
 
@@ -2524,33 +2699,12 @@ struct SettingsView: View {
             if trimmedURL != appState.syncWebDAVURL || trimmedUser != appState.syncWebDAVUsername {
                 appState.updateSyncWebDAVConfig(url: trimmedURL, username: trimmedUser)
             }
+            let pwd = draft.draftSyncWebDAVPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !pwd.isEmpty, (try? appState.saveWebDAVPassword(pwd)) != nil {
+                draft.draftSyncWebDAVPassword = ""
+            }
         case .disabled:
             break
-        }
-    }
-
-    private func generateAndCopySyncPassphrase() {
-        let alphabet = Array("ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789")
-        var bytes = [UInt8](repeating: 0, count: 24)
-        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        guard status == errSecSuccess else {
-            draft.syncPassphraseFeedback = (false, "系统随机数生成失败，请手动输入口令")
-            return
-        }
-        let raw = bytes.enumerated().map { idx, byte -> String in
-            let ch = String(alphabet[Int(byte) % alphabet.count])
-            return (idx > 0 && idx % 6 == 0) ? "-\(ch)" : ch
-        }.joined()
-
-        do {
-            try appState.saveSyncPassphrase(raw)
-            draft.draftSyncPassphrase = ""
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString(raw, forType: .string)
-            draft.syncPassphraseFeedback = (true, "已生成强随机口令、存入本机 Keychain 并复制到剪贴板，请直接粘贴到另一台 Mac")
-        } catch {
-            draft.syncPassphraseFeedback = (false, error.localizedDescription)
         }
     }
 
