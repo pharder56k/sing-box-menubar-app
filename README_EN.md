@@ -3,44 +3,132 @@
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange)](https://swift.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Release v0.4.4](https://img.shields.io/badge/Release-v0.4.4-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.4.4)
+[![Release v0.5.2](https://img.shields.io/badge/Release-v0.5.2-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.2)
 
 [中文](README.md) | [English](README_EN.md)
 
 > A lightweight native macOS menu-bar remote + status dashboard for folks who
 > bring their own **sing-box 1.14+ core config**: live speeds in the menu bar,
 > routing / node switching, safe core start/stop, mutually exclusive TUN vs.
-> system-proxy takeover, and in-app updates for both the core and the app —
-> zero third-party dependencies, light enough for an 8GB MacBook Air.
+> system-proxy takeover, end-to-end encrypted Mac-to-Mac cloud sync, and
+> silent password-free updates for both the core and the app — zero third-party
+> dependencies, light enough for an 8GB MacBook Air.
 
-<div align="center">
-  <img src="docs/assets/preview-light.png" width="360" alt="Light-mode demo panel" />
-  <img src="docs/assets/preview-dark.png" width="360" alt="Midnight deep-sea-blue dark-mode demo panel" />
-</div>
-<p align="center"><i>Demo-data panel (generic example node names, not a real screenshot); Direction B “precision instrument” design, light/dark adaptive.</i></p>
+<table align="center">
+  <tr>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-flow-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-flow-light.webp">
+        <img src="docs/assets/panel-flow-dark.webp" width="260" alt="Flow theme">
+      </picture>
+      <br />
+      <sub><b>Flow (Default)</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-tactile-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-tactile-light.webp">
+        <img src="docs/assets/panel-tactile-dark.webp" width="260" alt="Tactile theme">
+      </picture>
+      <br />
+      <sub><b>Tactile</b></sub>
+    </td>
+    <td align="center" width="33%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/assets/panel-classic-dark.webp">
+        <source media="(prefers-color-scheme: light)" srcset="docs/assets/panel-classic-light.webp">
+        <img src="docs/assets/panel-classic-dark.webp" width="260" alt="Classic theme">
+      </picture>
+      <br />
+      <sub><b>Classic</b></sub>
+    </td>
+  </tr>
+</table>
+<p align="center"><i>All 3 built-in themes automatically adapt to Light &amp; Dark mode; captured from real native SwiftUI rendering using sanitized demo data.</i></p>
+
+<details>
+<summary>Expand to view unified 4-Tab Bento Settings across all 3 themes (Light &amp; Dark)</summary>
+<br />
+<table align="center">
+  <tr>
+    <th align="center">Flow</th>
+    <th align="center">Tactile</th>
+    <th align="center">Classic</th>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/assets/settings-flow-dark.webp" width="260" alt="Flow Settings (Dark)" />
+      <br />
+      <sub>Dark Mode</sub>
+    </td>
+    <td align="center">
+      <img src="docs/assets/settings-tactile-dark.webp" width="260" alt="Tactile Settings (Dark)" />
+      <br />
+      <sub>Dark Mode</sub>
+    </td>
+    <td align="center">
+      <img src="docs/assets/settings-classic-dark.webp" width="260" alt="Classic Settings (Dark)" />
+      <br />
+      <sub>Dark Mode</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center">
+      <img src="docs/assets/settings-flow-light.webp" width="260" alt="Flow Settings (Light)" />
+      <br />
+      <sub>Light Mode</sub>
+    </td>
+    <td align="center">
+      <img src="docs/assets/settings-tactile-light.webp" width="260" alt="Tactile Settings (Light)" />
+      <br />
+      <sub>Light Mode</sub>
+    </td>
+    <td align="center">
+      <img src="docs/assets/settings-classic-light.webp" width="260" alt="Classic Settings (Light)" />
+      <br />
+      <sub>Light Mode</sub>
+    </td>
+  </tr>
+</table>
+</details>
 
 ## What this is / is not
 
-- **Is**: a remote that only does “show status + switch mode/node + safely
-  start/stop the core”. It talks directly to sing-box 1.14's native gRPC-Web
-  API (single loopback port `127.0.0.1:20124`, one Keychain-stored bearer
-  secret, hand-written zero-dependency Protobuf). Privileged actions
-  (start/stop/upgrade) go through the separate `SingBoxHelper` daemon
-  (Unix socket with UID checks); the UI process never runs `sudo` itself.
+- **Is**: a native remote that only does “show status + switch mode/node +
+  safely start/stop the core + sync between Macs”. It talks directly to
+  sing-box 1.14's native gRPC-Web API (single loopback port `127.0.0.1:20124`,
+  one Keychain-stored bearer secret, hand-written zero-dependency Protobuf).
+  Privileged actions (start/stop/validate/upgrade) go through the separate
+  `SingBoxHelper` daemon (Unix socket with UID checks); the UI process never
+  runs `sudo` itself.
 - **Is not**: a rule editor, a full-featured proxy client, a Tailscale/Mihomo
   adapter, or a Clash-API client (the legacy Clash API on `20123` is gone —
   Zashboard 3.23.0+ dropped sing-box). You still need your own sing-box 1.14+
   config (or start from the multi-device template below).
 
-Highlights: 3-state menu-bar icon with optional speed readout (3s sliding
-average, auto-hides when idle); a 336pt non-activating floating panel
-(three equal telemetry columns `DOWNLOAD / UPLOAD / MEMORY` with a dual-line
-sparkline, routing segments `Rule / Global / Direct`, a mutually exclusive
-`Takeover [TUN | System Proxy]` switch, collapsible proxy groups with inline
-latency tests, and subscription quota bars); automatic system-DNS
-takeover/restore in TUN mode; password-free in-app self-update with rollback
-on verification failure; and a one-click setup wizard (one admin prompt,
-offline bundled-core DMGs supported).
+### Highlights (v0.5.2)
+
+- **3 built-in themes + unified 4-Tab Bento Settings**: choose between **Flow**
+  (default), **Tactile**, and **Classic** (all Light/Dark adaptive) on a
+  `356pt` non-activating floating panel with live theme switching inside the
+  unified 4-Tab Bento Settings window.
+- **Snappy panel controls & 0% idle CPU**: 3-state menu-bar icon with optional
+  speed readout (3s sliding average, auto-hides when idle); three equal
+  telemetry columns (`DOWNLOAD / UPLOAD / MEMORY`) with a dual-line sparkline,
+  routing segments (`Rule / Global / Direct`), mutually exclusive
+  `Takeover [TUN | System Proxy]` switch, anti-squeeze proxy group cards,
+  **one-click test-all-groups** plus inline latency tests, and subscription
+  quota bars. Animations and live streams strictly pause when hidden or
+  disconnected (**0% idle CPU**).
+- **Safe network takeover & setup wizard**: automatic system-DNS
+  takeover/restore in TUN mode, plus a one-click setup wizard (one admin
+  prompt, offline bundled-core DMGs supported).
+- **Independent idle auto-silent upgrades**: both the app and the `sing-box`
+  core have independent **silent idle auto-upgrade** toggles — keeping
+  structured release highlights while verifying, replacing, and restarting
+  password-free once the window closes, with automatic per-version circuit
+  breaking and rollback on failure.
 
 ## 🤖 One-click install & setup with an AI agent (recommended)
 
@@ -73,12 +161,12 @@ brew install --cask sing-box-menubar
 
 ### 2. GitHub Releases DMG
 
-Grab `SingBoxMenuBar-0.4.4.dmg` and its `.sha256` from
-[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.4.4),
+Grab `SingBoxMenuBar-0.5.2.dmg` and its `.sha256` from
+[Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.5.2),
 verify, then drag the app into `/Applications`:
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.4.4.dmg   # must match the .sha256 file
+shasum -a 256 SingBoxMenuBar-0.5.2.dmg   # must match the .sha256 file
 ```
 
 > [!IMPORTANT]
@@ -119,10 +207,29 @@ swift build -c release
    exclusively disables TUN and takes over HTTP/HTTPS/SOCKS proxies — and
    stopping the core always restores the system proxy so you never get cut off.
 
-## Advanced: multi-device config sync
+## ☁️ Automatic Mac-to-Mac Cloud Sync (recommended for dual Macs)
 
-Want one shared rule set across several Macs, with iPad/Android updating in
-one tap? Start from the sanitized template in
+Enable it in **Settings → Cloud Sync** to keep two Macs (e.g. a Mac Studio and
+a MacBook Air) in sync automatically with zero custom scripts:
+
+- **Dual sync engines**: built-in **iCloud Drive folder** (no paid Apple
+  Developer certificate required; native macOS sync + `kqueue` near-instant
+  directory watching) and **WebDAV** (Jianguoyun / NAS / Nextcloud).
+- **End-to-end encryption**: all synced payloads are encrypted locally via
+  Apple **CryptoKit AES-256-GCM**, with the passphrase stored exclusively in
+  each Mac's Keychain.
+- **Anti-ping-pong normalized fingerprint**: strips host-specific fields before
+  hashing so two Macs never trigger endless sync loops.
+- **Safe idle reload & conflict protection**: app preferences sync
+  automatically; core config updates are validated via `SingBoxHelper`
+  (`sing-box check`), backed up, and reloaded automatically when idle — rolling
+  back automatically on failure and prompting a clear side-by-side choice when
+  both Macs edit concurrently.
+
+## Advanced: multi-platform config sync (including iPad / Android)
+
+Want one shared rule set across several Macs plus one-tap subscription updates
+on iPad/Android? Start from the sanitized template in
 [`templates/multi-device-sync/`](templates/multi-device-sync/) and build your
 **private** config repo: local four-platform compilation, GitHub Actions
 validation, Cloudflare KV distribution to mobile clients. Step-by-step guide:
@@ -150,8 +257,8 @@ with its own README and a dry-run check).
   the legacy Clash API (20123) is unmaintained in new cores. This project
   therefore locks onto the single loopback port 20124.
 - **Minimum system & memory**: macOS 14 (Sonoma) or later, Apple Silicon.
-  Closing the panel unsubscribes from streaming data on purpose — the app
-  targets an 8GB MacBook Air's low-memory budget.
+  Closing the panel unsubscribes from streaming data and pauses animations
+  (0% idle CPU) — built specifically for an 8GB MacBook Air's memory budget.
 
 ## Contributing
 
