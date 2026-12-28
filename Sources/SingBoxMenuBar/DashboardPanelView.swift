@@ -983,7 +983,8 @@ struct DashboardPanelView: View {
                     uplinkBytesPerSecond: appState.smoothedSpeed.uplinkBytesPerSecond,
                     isActive: isVisualActive,
                     tokens: tokens,
-                    height: 9
+                    height: 7,
+                    isSubtle: false
                 )
             }
         }
