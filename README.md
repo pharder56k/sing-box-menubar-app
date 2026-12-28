@@ -3,7 +3,7 @@
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-blue)](https://www.apple.com/macos/)
 [![Swift 6](https://img.shields.io/badge/Swift-6-orange)](https://swift.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Release v0.6.5](https://img.shields.io/badge/Release-v0.6.5-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.5)
+[![Release v0.6.6](https://img.shields.io/badge/Release-v0.6.6-brightgreen)](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.6)
 
 [中文](README.md) | [English](README_EN.md)
 
@@ -100,7 +100,7 @@
   不再接入旧 Clash API（`127.0.0.1:20123`，Zashboard 3.23.0+ 已放弃 sing-box）。
   你仍然需要一份自己维护的 sing-box 1.14+ 配置（或从下方多端模板起步）。
 
-### 核心体验一览（v0.6.5）
+### 核心体验一览（v0.6.6）
 
 - **原生中英双语界面**：默认跟随系统语言（中文系统展示简体中文，非中文系统自动展示英文），支持在偏好设置内一键无重启热切换，菜单栏、浮动面板与设置窗口即时生效。
 - **三套内置主题 + 统一 4-Tab Bento 设置中心**：内置 **流光玻璃 `Flow`**（默认）、**复古硬件 `Tactile`**、**经典仪表 `Classic`** 三套原生主题（均适配浅/深双色），搭配 `356pt` 非激活浮动面板与统一 4-Tab Bento 设置中心，支持在设置内实时预览与切换。
@@ -138,12 +138,12 @@ brew install --cask sing-box-menubar
 
 ### 方式 2：GitHub Releases DMG
 
-从 [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.5)
-下载 `SingBoxMenuBar-0.6.5.dmg` 与同名 `.sha256`，校验后打开 DMG 把 App 拖入
+从 [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.6)
+下载 `SingBoxMenuBar-0.6.6.dmg` 与同名 `.sha256`，校验后打开 DMG 把 App 拖入
 `/Applications`：
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.6.5.dmg   # 应与 .sha256 文件一致
+shasum -a 256 SingBoxMenuBar-0.6.6.dmg   # 应与 .sha256 文件一致
 ```
 
 > [!IMPORTANT]

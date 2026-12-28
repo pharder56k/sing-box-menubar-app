@@ -414,10 +414,17 @@
 "panel.banner.update_now" = "一键更新";
 "panel.banner.updating" = "更新中…";
 "panel.banner.verify_and_apply" = "校验并应用";
-"panel.footer.copied" = "✓ 已复制";
+"panel.footer.copied" = "已复制 ✓";
+"panel.footer.dashboard" = "面板 ↗";
 "panel.footer.dashboard.help" = "打开 sing-box 官方 Web Dashboard";
+"panel.footer.endpoint_help" = "本机控制接口：%@";
+"panel.footer.proxy_env" = "代理命令";
 "panel.footer.proxy_env.help" = "复制终端代理环境变量";
 "panel.footer.settings.help" = "打开设置（⌘,）";
+"panel.footer.status.connected" = "本地已连";
+"panel.footer.status.connecting" = "连接中…";
+"panel.footer.status.disconnected" = "未连接";
+"panel.footer.status.stopped" = "已停止";
 "panel.groups.count" = "%ld 组 · %ld 连接";
 "panel.groups.empty_all_hidden" = "所有节点组已在设置中隐藏";
 "panel.groups.empty_disconnected" = "连接 sing-box API 后展示节点组";
@@ -431,6 +438,9 @@
 "panel.hero.disconnected" = "未连接到核心服务";
 "panel.hero.ready" = "sing-box 已就绪";
 "panel.hero.stopped" = "核心服务已停止";
+"panel.metric.download" = "下行";
+"panel.metric.memory" = "内存";
+"panel.metric.upload" = "上行";
 "panel.outbound.block" = "拦截";
 "panel.outbound.direct" = "直连";
 "panel.power.help.busy" = "守护操作执行中…";
@@ -443,11 +453,9 @@
 "panel.power.stop" = "停止核心";
 "panel.quota.days_left" = " · 剩 %ld 天";
 "panel.quota.expired" = " · 已到期";
-"panel.routing_label" = "路由";
 "panel.session_traffic" = "本次会话";
 "panel.takeover.help.disabled" = "需先初始化本机守护服务才能切换接管模式";
 "panel.takeover.help.enabled" = "在 TUN 虚拟网卡与系统 HTTP/HTTPS/SOCKS 代理之间互斥切换（自动清理防止断网）";
-"panel.takeover_label" = "接管";
 
 /* proxy_error */
 "proxy_error.command_failed" = "设置 macOS 系统代理失败：%@";
