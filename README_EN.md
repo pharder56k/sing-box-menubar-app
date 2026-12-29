@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/en/hero-banner.webp" width="100%" alt="SingBoxMenuBar v0.6.7 — Native Swift macOS Menu Bar Remote for sing-box" />
+<img src="docs/assets/en/hero-banner.webp" width="100%" alt="SingBoxMenuBar v0.6.9 — Native Swift macOS Menu Bar Remote for sing-box" />
 
 <br /><br />
 
@@ -163,7 +163,7 @@
 
 ---
 
-## Scope & Highlights (v0.6.7)
+## Scope & Highlights (v0.6.9)
 
 - **What it is**: a focused native remote for live telemetry, mode/node switching, safe core lifecycle management, and Mac-to-Mac sync. It speaks sing-box 1.14's official gRPC-Web API (`127.0.0.1:20124` loopback + Keychain bearer secret + hand-written zero-dependency Protobuf), while privileged actions run through the isolated `SingBoxHelper` daemon (Unix socket + UID verification) — the UI process never invokes `sudo`.
 - **What it is not**: not a rule editor, not a monolithic proxy client, not a Tailscale/Mihomo adapter, and not a legacy Clash-API (`20123`) client (Zashboard 3.23.0+ dropped sing-box). Bring your own sing-box 1.14+ config or start from the multi-device template below.
@@ -188,10 +188,10 @@ brew install --cask pharder56k/tap/sing-box-menubar
 
 ### 2. GitHub Releases DMG
 
-Download `SingBoxMenuBar-0.6.7.dmg` and its `.sha256` from [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.7), verify, and drag into `/Applications`:
+Download `SingBoxMenuBar-0.6.9.dmg` and its `.sha256` from [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.9), verify, and drag into `/Applications`:
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.6.7.dmg   # must match the .sha256 file
+shasum -a 256 SingBoxMenuBar-0.6.9.dmg   # must match the .sha256 file
 ```
 
 > [!IMPORTANT]

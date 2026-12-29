@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/assets/hero-banner.webp" width="100%" alt="SingBoxMenuBar v0.6.7 — 纯原生 Swift macOS 菜单栏控制中心" />
+<img src="docs/assets/hero-banner.webp" width="100%" alt="SingBoxMenuBar v0.6.9 — 纯原生 Swift macOS 菜单栏控制中心" />
 
 <br /><br />
 
@@ -163,7 +163,7 @@
 
 ---
 
-## 核心定位与体验（v0.6.7）
+## 核心定位与体验（v0.6.9）
 
 - **是什么**：专注「状态遥测 + 模式/节点切换 + 安全启停 + 双机云同步」的原生遥控器。直连 sing-box 1.14 官方 gRPC-Web API（单回环端口 `127.0.0.1:20124` + macOS Keychain 密钥 + 零依赖手写 Protobuf），特权操作统一交给独立 `SingBoxHelper` 守护进程（Unix Socket + UID 校验），UI 进程永不执行 `sudo`。
 - **不是什么**：不是规则编辑器，不是大而全代理客户端，不适配 Tailscale / Mihomo 内核，不再接入已停止维护的旧 Clash API（`127.0.0.1:20123`，Zashboard 3.23.0+ 已放弃 sing-box）。你需要一份自己维护的 sing-box 1.14+ 配置（或使用下方多端模板起步）。
@@ -188,10 +188,10 @@ brew install --cask pharder56k/tap/sing-box-menubar
 
 ### 方式 2：GitHub Releases DMG
 
-从 [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.7) 下载 `SingBoxMenuBar-0.6.7.dmg` 与 `.sha256`，校验后拖入 `/Applications`：
+从 [Releases](https://github.com/pharder56k/sing-box-menubar-app/releases/tag/v0.6.9) 下载 `SingBoxMenuBar-0.6.9.dmg` 与 `.sha256`，校验后拖入 `/Applications`：
 
 ```bash
-shasum -a 256 SingBoxMenuBar-0.6.7.dmg   # 应与 .sha256 文件一致
+shasum -a 256 SingBoxMenuBar-0.6.9.dmg   # 应与 .sha256 文件一致
 ```
 
 > [!IMPORTANT]
