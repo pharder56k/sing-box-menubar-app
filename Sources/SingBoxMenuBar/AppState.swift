@@ -165,6 +165,8 @@ final class AppState {
     var subscriptionQuotaSnapshots: [SubscriptionQuotaSnapshot] = []
     var isFetchingSubscriptionQuota: Bool = false
     var lastSubscriptionFetchDate: Date?
+    private var lastSubscriptionFailureDate: Date?
+    private var deferredQuotaRefreshTask: Task<Void, Never>?
 
     // Phase 3: One-Click Setup Wizard
     var isRunningSetupWizard: Bool = false
@@ -286,8 +288,21 @@ final class AppState {
         self.hasWebDAVPassword = keychain.hasValue(for: .webdavPassword)
         self.hasSyncPassphrase = keychain.hasValue(for: .syncPassphrase)
         self.helperInstalled = helperClient.isHelperInstalled()
-        if !self.subscriptionSources.contains(where: { $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+        let initialEnabledSources = self.subscriptionSources.filter {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if initialEnabledSources.isEmpty {
+            self.subscriptionQuotaSnapshots = []
             self.subscriptionQuotaState = .unconfigured
+        } else {
+            let restored = SubscriptionQuotaService.restoredSnapshots(
+                from: settings.cachedSubscriptionQuotas,
+                enabledSources: initialEnabledSources
+            )
+            self.subscriptionQuotaSnapshots = restored
+            if let firstAvailable = restored.first(where: { $0.quota != nil }) {
+                self.subscriptionQuotaState = firstAvailable.state
+            }
         }
 
         refreshLoginItemStatus()
@@ -553,11 +568,7 @@ final class AppState {
             evaluateAndScheduleAutoUpdates()
             speedHistory = speedSmoother.history
             Task { await refreshHelperStatus() }
-            if hasEnabledSubscriptionSources,
-               SubscriptionQuotaService.shouldRefresh(
-                   frequency: subscriptionRefreshFrequency,
-                   lastFetched: lastSubscriptionFetchDate
-               ) {
+            if shouldAutoRefreshSubscriptionQuota() {
                 Task { await refreshSubscriptionQuota(force: false) }
             }
             if connectionState.isConnected {
@@ -659,12 +670,8 @@ final class AppState {
                     Task { await self.checkCoreUpdate(force: false) }
                 }
 
-                if self.hasEnabledSubscriptionSources,
-                   SubscriptionQuotaService.shouldRefresh(
-                       frequency: self.subscriptionRefreshFrequency,
-                       lastFetched: self.lastSubscriptionFetchDate
-                   ) {
-                    Task { await self.refreshSubscriptionQuota(force: false) }
+                if self.hasEnabledSubscriptionSources {
+                    self.scheduleDeferredQuotaRefresh(delaySeconds: 1.5)
                 }
             } catch is CancellationError {
                 return
@@ -684,6 +691,8 @@ final class AppState {
     private func cancelActiveTasks() {
         connectTask?.cancel()
         connectTask = nil
+        deferredQuotaRefreshTask?.cancel()
+        deferredQuotaRefreshTask = nil
         cancelAllStreams()
     }
 
@@ -1518,9 +1527,8 @@ final class AppState {
         subscriptionSources[idx].enabled = enabled
         settings.subscriptionSources = subscriptionSources
         if !enabled {
-            subscriptionQuotaSnapshots.removeAll { $0.sourceID == id }
-        }
-        if !hasEnabledSubscriptionSources {
+            pruneCachedSubscriptionQuotas()
+        } else if !hasEnabledSubscriptionSources {
             subscriptionQuotaSnapshots = []
             subscriptionQuotaState = .unconfigured
         }
@@ -1546,16 +1554,71 @@ final class AppState {
 
     func removeSubscriptionSource(id: String) {
         subscriptionSources.removeAll { $0.id == id }
-        subscriptionQuotaSnapshots.removeAll { $0.sourceID == id }
         settings.subscriptionSources = subscriptionSources
-        if !hasEnabledSubscriptionSources {
-            subscriptionQuotaState = .unconfigured
-        }
+        pruneCachedSubscriptionQuotas()
         scheduleAutoPushAppProfileIfNeeded()
     }
 
     func quotaSnapshot(forSourceID id: String) -> SubscriptionQuotaSnapshot? {
         subscriptionQuotaSnapshots.first(where: { $0.sourceID == id })
+    }
+
+    private var currentAppShortVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+
+    private func enabledSubscriptionSources() -> [SubscriptionSourceConfig] {
+        subscriptionSources.filter {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private func shouldAutoRefreshSubscriptionQuota(now: Date = Date()) -> Bool {
+        let enabledIDs = enabledSubscriptionSources().map(\.id)
+        return SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: subscriptionRefreshFrequency,
+            lastFetched: lastSubscriptionFetchDate,
+            currentAppVersion: currentAppShortVersion,
+            lastRefreshedAppVersion: settings.lastQuotaRefreshAppVersion,
+            enabledSourceIDs: enabledIDs,
+            currentSnapshots: subscriptionQuotaSnapshots,
+            lastFailedAttempt: lastSubscriptionFailureDate,
+            now: now
+        )
+    }
+
+    private func scheduleDeferredQuotaRefresh(delaySeconds: Double = 1.5) {
+        deferredQuotaRefreshTask?.cancel()
+        deferredQuotaRefreshTask = nil
+        guard hasEnabledSubscriptionSources else { return }
+        deferredQuotaRefreshTask = Task { [weak self] in
+            let nanos = UInt64(max(0, delaySeconds) * 1_000_000_000)
+            if nanos > 0 {
+                try? await Task.sleep(nanoseconds: nanos)
+            }
+            guard let self, !Task.isCancelled, !self.isSystemSleeping else { return }
+            guard self.connectionState.isConnected else { return }
+            await self.refreshSubscriptionQuota(force: false)
+        }
+    }
+
+    private func pruneCachedSubscriptionQuotas() {
+        let enabledIDs = Set(enabledSubscriptionSources().map(\.id))
+        subscriptionQuotaSnapshots.removeAll { !enabledIDs.contains($0.sourceID) }
+        let filteredCache = settings.cachedSubscriptionQuotas.filter { enabledIDs.contains($0.sourceID) }
+        if filteredCache != settings.cachedSubscriptionQuotas {
+            settings.cachedSubscriptionQuotas = filteredCache
+        }
+        if enabledIDs.isEmpty {
+            subscriptionQuotaSnapshots = []
+            subscriptionQuotaState = .unconfigured
+        } else if let firstAvailable = subscriptionQuotaSnapshots.first(where: { $0.quota != nil }) {
+            subscriptionQuotaState = firstAvailable.state
+        } else if let firstSnapshot = subscriptionQuotaSnapshots.first {
+            subscriptionQuotaState = firstSnapshot.state
+        } else {
+            subscriptionQuotaState = .unconfigured
+        }
     }
 
     func refreshSubscriptionQuota(force: Bool = true) async {
@@ -1565,44 +1628,71 @@ final class AppState {
             subscriptionSources = storedSources
         }
 
-        let enabledSources = subscriptionSources.filter {
-            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
+        let enabledSources = enabledSubscriptionSources()
         if enabledSources.isEmpty {
             subscriptionQuotaSnapshots = []
             subscriptionQuotaState = .unconfigured
+            if !settings.cachedSubscriptionQuotas.isEmpty {
+                settings.cachedSubscriptionQuotas = []
+            }
             return
         }
         if isFetchingSubscriptionQuota { return }
-        if !force && !SubscriptionQuotaService.shouldRefresh(
-            frequency: subscriptionRefreshFrequency,
-            lastFetched: lastSubscriptionFetchDate
-        ) {
+        if !force && !shouldAutoRefreshSubscriptionQuota() {
             return
         }
 
         isFetchingSubscriptionQuota = true
-        if subscriptionQuotaSnapshots.isEmpty {
+        let previousSnapshots = subscriptionQuotaSnapshots
+        if previousSnapshots.isEmpty {
             subscriptionQuotaState = .loading
         }
         defer { isFetchingSubscriptionQuota = false }
 
         let token = try? keychain.read(for: .subscriptionToken)
-        let snapshots = await subscriptionQuotaService.fetchQuotas(
+        let freshSnapshots = await subscriptionQuotaService.fetchQuotas(
             sources: enabledSources,
             bearerToken: token
         )
-        subscriptionQuotaSnapshots = snapshots
-        if let firstAvailable = snapshots.first(where: { $0.quota != nil }) {
+        let (merged, hadAnySuccess) = SubscriptionQuotaService.mergeFetchedSnapshots(
+            fresh: freshSnapshots,
+            previous: previousSnapshots
+        )
+        subscriptionQuotaSnapshots = merged
+        if let firstAvailable = merged.first(where: { $0.quota != nil }) {
             subscriptionQuotaState = firstAvailable.state
-        } else if let firstSnapshot = snapshots.first {
+        } else if let firstSnapshot = merged.first {
             subscriptionQuotaState = firstSnapshot.state
         } else {
             subscriptionQuotaState = .unconfigured
         }
+
         let now = Date()
-        lastSubscriptionFetchDate = now
-        settings.lastSubscriptionFetchDate = now
+        if hadAnySuccess {
+            let cacheRecords = merged.compactMap { snapshot -> CachedSubscriptionQuotaRecord? in
+                guard let quota = snapshot.quota else { return nil }
+                return CachedSubscriptionQuotaRecord(
+                    sourceID: snapshot.sourceID,
+                    sourceName: snapshot.sourceName,
+                    quota: quota,
+                    fetchedAt: snapshot.fetchedAt
+                )
+            }
+            settings.cachedSubscriptionQuotas = cacheRecords
+            lastSubscriptionFetchDate = now
+            settings.lastSubscriptionFetchDate = now
+            if let currentVersion = currentAppShortVersion, !currentVersion.isEmpty {
+                settings.lastQuotaRefreshAppVersion = currentVersion
+            }
+            lastSubscriptionFailureDate = nil
+        } else {
+            // Do not advance lastSubscriptionFetchDate or lastQuotaRefreshAppVersion on total failure.
+            lastSubscriptionFailureDate = now
+            let preservedCachedData = merged.contains { $0.quota != nil }
+            if force && preservedCachedData {
+                showToast(L10n.t("app_state.toast.quota_refresh_failed_cached"))
+            }
+        }
     }
 
     // MARK: - Multi-Device Cloud Sync (iCloud Drive + WebDAV)
@@ -3021,11 +3111,9 @@ final class AppState {
             restartStatusStreamOnly()
         }
         if subscriptionSources != previousSources {
-            if hasEnabledSubscriptionSources {
+            pruneCachedSubscriptionQuotas()
+            if hasEnabledSubscriptionSources && subscriptionRefreshFrequency != .manual {
                 Task { await refreshSubscriptionQuota(force: true) }
-            } else {
-                subscriptionQuotaSnapshots = []
-                subscriptionQuotaState = .unconfigured
             }
         }
         onStatusBarNeedsUpdate?()

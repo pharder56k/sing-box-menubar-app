@@ -122,6 +122,27 @@ public struct SubscriptionQuotaSnapshot: Equatable, Sendable, Identifiable {
     }
 }
 
+/// Non-sensitive local cache record for a single subscription source's last known traffic quota.
+/// Stores numeric quota fields only — NEVER persists subscription URLs, Bearer tokens, or secrets.
+public struct CachedSubscriptionQuotaRecord: Codable, Equatable, Sendable {
+    public let sourceID: String
+    public let sourceName: String
+    public let quota: SubscriptionQuotaInfo
+    public let fetchedAt: Date
+
+    public init(
+        sourceID: String,
+        sourceName: String,
+        quota: SubscriptionQuotaInfo,
+        fetchedAt: Date = Date()
+    ) {
+        self.sourceID = sourceID
+        self.sourceName = sourceName
+        self.quota = quota
+        self.fetchedAt = fetchedAt
+    }
+}
+
 /// Fetches and parses subscription traffic quota from `Subscription-Userinfo` response header or JSON fallback.
 /// Never logs or persists any Bearer token.
 public final class SubscriptionQuotaService: @unchecked Sendable {
@@ -155,6 +176,113 @@ public final class SubscriptionQuotaService: @unchecked Sendable {
         guard let interval = frequency.intervalSeconds else { return false }
         guard let lastFetched else { return true }
         return now.timeIntervalSince(lastFetched) >= interval
+    }
+
+    /// Restores cached snapshots in `enabledSources` order, using each source's current name
+    /// and automatically dropping deleted or disabled sources.
+    public static func restoredSnapshots(
+        from cached: [CachedSubscriptionQuotaRecord],
+        enabledSources: [SubscriptionSourceConfig]
+    ) -> [SubscriptionQuotaSnapshot] {
+        let activeSources = enabledSources.filter {
+            $0.enabled && !$0.urlString.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        guard !activeSources.isEmpty, !cached.isEmpty else { return [] }
+
+        let cachedByID = Dictionary(
+            cached.map { ($0.sourceID, $0) },
+            uniquingKeysWith: { first, second in
+                second.fetchedAt >= first.fetchedAt ? second : first
+            }
+        )
+
+        return activeSources.compactMap { source in
+            guard let record = cachedByID[source.id] else { return nil }
+            let trimmedName = source.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayName = trimmedName.isEmpty ? L10n.t("sub.default_source_name") : source.name
+            return SubscriptionQuotaSnapshot(
+                sourceID: source.id,
+                sourceName: displayName,
+                state: .available(record.quota),
+                fetchedAt: record.fetchedAt
+            )
+        }
+    }
+
+    /// Merges newly fetched snapshots with previously valid ones:
+    /// - Sources that succeeded (`quota != nil`) use the fresh value.
+    /// - Sources that failed (`quota == nil`) retain the previous valid snapshot if one exists, preventing blank bars.
+    /// - `hadAnySuccess` is `true` iff at least one fresh snapshot has a non-nil `quota`.
+    public static func mergeFetchedSnapshots(
+        fresh: [SubscriptionQuotaSnapshot],
+        previous: [SubscriptionQuotaSnapshot]
+    ) -> (merged: [SubscriptionQuotaSnapshot], hadAnySuccess: Bool) {
+        let hadAnySuccess = fresh.contains { $0.quota != nil }
+        let previousValidByID = Dictionary(
+            previous.compactMap { snapshot -> (String, SubscriptionQuotaSnapshot)? in
+                guard snapshot.quota != nil else { return nil }
+                return (snapshot.sourceID, snapshot)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let merged = fresh.map { item -> SubscriptionQuotaSnapshot in
+            if item.quota != nil {
+                return item
+            }
+            if let prev = previousValidByID[item.sourceID] {
+                return SubscriptionQuotaSnapshot(
+                    sourceID: prev.sourceID,
+                    sourceName: item.sourceName,
+                    state: prev.state,
+                    fetchedAt: prev.fetchedAt
+                )
+            }
+            return item
+        }
+        return (merged: merged, hadAnySuccess: hadAnySuccess)
+    }
+
+    /// Determines whether background auto-refresh should fire:
+    /// - Never fires when no enabled sources exist or when `frequency == .manual` (`restore_cache_only`).
+    /// - Respects a short cooldown (`failureCooldownSeconds`, default 60s) after a failed attempt.
+    /// - Triggers when any enabled source lacks valid quota data, when the app version changed since the last
+    ///   successful refresh, or when the configured refresh interval has elapsed.
+    public static func shouldAutoRefresh(
+        frequency: SubscriptionRefreshFrequency,
+        lastFetched: Date?,
+        currentAppVersion: String?,
+        lastRefreshedAppVersion: String?,
+        enabledSourceIDs: [String],
+        currentSnapshots: [SubscriptionQuotaSnapshot],
+        lastFailedAttempt: Date?,
+        failureCooldownSeconds: TimeInterval = 60,
+        now: Date = Date()
+    ) -> Bool {
+        guard !enabledSourceIDs.isEmpty else { return false }
+        guard frequency != .manual else { return false }
+
+        if let lastFailedAttempt {
+            let elapsed = now.timeIntervalSince(lastFailedAttempt)
+            if elapsed >= 0 && elapsed < failureCooldownSeconds {
+                return false
+            }
+        }
+
+        let validSnapshotIDs = Set(
+            currentSnapshots.compactMap { $0.quota != nil ? $0.sourceID : nil }
+        )
+        if enabledSourceIDs.contains(where: { !validSnapshotIDs.contains($0) }) {
+            return true
+        }
+
+        if let current = currentAppVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !current.isEmpty,
+           current != lastRefreshedAppVersion {
+            return true
+        }
+
+        return shouldRefresh(frequency: frequency, lastFetched: lastFetched, now: now)
     }
 
     public static func validateSubscriptionURL(_ raw: String) -> URL? {

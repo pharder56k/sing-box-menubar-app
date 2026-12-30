@@ -116,6 +116,7 @@
 "app_state.toast.helper_not_installed_takeover" = "Set up the local daemon before switching traffic mode";
 "app_state.toast.helper_not_installed_update" = "Daemon not installed; opened GitHub Release Notes (install daemon for one-click updates)";
 "app_state.toast.invalid_api_dashboard" = "Invalid API URL; cannot open Dashboard";
+"app_state.toast.quota_refresh_failed_cached" = "Traffic refresh failed; keeping cached data";
 "app_state.toast.select_outbound_failed" = "Failed to switch node: %@";
 "app_state.toast.set_mode_failed" = "Failed to switch mode: %@";
 "app_state.toast.testing_all_groups" = "Testing latency for all groups…";

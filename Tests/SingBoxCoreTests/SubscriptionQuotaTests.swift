@@ -316,4 +316,246 @@ struct SubscriptionQuotaTests {
         #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[1].quota?.usedBytes ?? 0) == "20.0G")
         #expect(SubscriptionQuotaInfo.formatCompactGigabytes(snapshots[1].quota?.totalBytes ?? 0) == "200.0G")
     }
+
+    @Test("AppSettings persists cachedSubscriptionQuotas and lastQuotaRefreshAppVersion locally, recovers from corrupted JSON, and excludes them from SyncAppProfile")
+    func localQuotaCachePersistenceAndSyncExclusion() throws {
+        let suiteName = "com.harder.sing-box-menubar.quotacache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.cachedSubscriptionQuotas.isEmpty)
+        #expect(settings.lastQuotaRefreshAppVersion == nil)
+
+        let fetchedAt = Date(timeIntervalSince1970: 1_767_000_000)
+        let quota = SubscriptionQuotaInfo(
+            uploadBytes: 1_073_741_824,
+            downloadBytes: 4_294_967_296,
+            totalBytes: 107_374_182_400,
+            expireTimestamp: 1_798_761_600,
+            source: .headerUserinfo
+        )
+        let record = CachedSubscriptionQuotaRecord(
+            sourceID: "vps-alpha",
+            sourceName: "Alpha",
+            quota: quota,
+            fetchedAt: fetchedAt
+        )
+
+        settings.cachedSubscriptionQuotas = [record]
+        settings.lastQuotaRefreshAppVersion = " 0.6.14 "
+
+        let reloaded = AppSettings(defaults: defaults)
+        #expect(reloaded.cachedSubscriptionQuotas == [record])
+        #expect(reloaded.lastQuotaRefreshAppVersion == "0.6.14")
+
+        // SyncAppProfile export must not include local-only quota cache or app version tracking.
+        let syncProfile = reloaded.exportSyncAppProfile()
+        let syncJSON = String(decoding: try JSONEncoder().encode(syncProfile), as: UTF8.self)
+        #expect(!syncJSON.contains("cachedSubscriptionQuotas"))
+        #expect(!syncJSON.contains("lastQuotaRefreshAppVersion"))
+        #expect(!syncJSON.contains("107374182400"))
+
+        // Corrupted JSON falls back safely to empty array without crashing.
+        defaults.set("{corrupted-json", forKey: "cachedSubscriptionQuotasJSON")
+        #expect(AppSettings(defaults: defaults).cachedSubscriptionQuotas.isEmpty)
+
+        // Setting empty array / blank version clears persisted keys.
+        settings.cachedSubscriptionQuotas = [record]
+        settings.cachedSubscriptionQuotas = []
+        #expect(defaults.object(forKey: "cachedSubscriptionQuotasJSON") == nil)
+
+        settings.lastQuotaRefreshAppVersion = "   "
+        #expect(settings.lastQuotaRefreshAppVersion == nil)
+        #expect(defaults.object(forKey: "lastQuotaRefreshAppVersion") == nil)
+    }
+
+    @Test("restoredSnapshots preserves enabled source order, applies current names, and drops deleted or disabled sources")
+    func restoredSnapshotsOrderingAndFiltering() {
+        let t1 = Date(timeIntervalSince1970: 1_767_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_767_000_600)
+        let qA = SubscriptionQuotaInfo(uploadBytes: 100, downloadBytes: 200, totalBytes: 1000, expireTimestamp: nil, source: .headerUserinfo)
+        let qB = SubscriptionQuotaInfo(uploadBytes: 300, downloadBytes: 400, totalBytes: 2000, expireTimestamp: nil, source: .jsonBody)
+        let qOld = SubscriptionQuotaInfo(uploadBytes: 10, downloadBytes: 20, totalBytes: 500, expireTimestamp: nil, source: .headerUserinfo)
+
+        let cached = [
+            CachedSubscriptionQuotaRecord(sourceID: "deleted", sourceName: "Gone", quota: qOld, fetchedAt: t1),
+            CachedSubscriptionQuotaRecord(sourceID: "s2", sourceName: "Old-S2", quota: qB, fetchedAt: t1),
+            CachedSubscriptionQuotaRecord(sourceID: "s1", sourceName: "Old-S1-Stale", quota: qOld, fetchedAt: t1),
+            CachedSubscriptionQuotaRecord(sourceID: "s1", sourceName: "Old-S1-Fresh", quota: qA, fetchedAt: t2),
+            CachedSubscriptionQuotaRecord(sourceID: "disabled", sourceName: "Off", quota: qOld, fetchedAt: t1),
+        ]
+        let sources = [
+            SubscriptionSourceConfig(id: "s1", name: "Renamed-S1", urlString: "https://s1.example.test/sub", enabled: true),
+            SubscriptionSourceConfig(id: "disabled", name: "Disabled", urlString: "https://off.example.test/sub", enabled: false),
+            SubscriptionSourceConfig(id: "empty-url", name: "NoURL", urlString: "   ", enabled: true),
+            SubscriptionSourceConfig(id: "s2", name: "Renamed-S2", urlString: "https://s2.example.test/sub", enabled: true),
+            SubscriptionSourceConfig(id: "s3-uncached", name: "New-S3", urlString: "https://s3.example.test/sub", enabled: true),
+        ]
+
+        let restored = SubscriptionQuotaService.restoredSnapshots(from: cached, enabledSources: sources)
+        #expect(restored.count == 2)
+        #expect(restored[0].sourceID == "s1")
+        #expect(restored[0].sourceName == "Renamed-S1")
+        #expect(restored[0].quota == qA)
+        #expect(restored[0].fetchedAt == t2)
+
+        #expect(restored[1].sourceID == "s2")
+        #expect(restored[1].sourceName == "Renamed-S2")
+        #expect(restored[1].quota == qB)
+        #expect(restored[1].fetchedAt == t1)
+    }
+
+    @Test("mergeFetchedSnapshots preserves previous valid quotas on partial or total failure and reports hadAnySuccess accurately")
+    func mergeFetchedSnapshotsBehavior() {
+        let oldTime = Date(timeIntervalSince1970: 1_767_000_000)
+        let newTime = Date(timeIntervalSince1970: 1_767_003_600)
+        let oldQA = SubscriptionQuotaInfo(uploadBytes: 100, downloadBytes: 200, totalBytes: 1000, expireTimestamp: nil, source: .headerUserinfo)
+        let oldQB = SubscriptionQuotaInfo(uploadBytes: 300, downloadBytes: 400, totalBytes: 2000, expireTimestamp: nil, source: .headerUserinfo)
+        let freshQA = SubscriptionQuotaInfo(uploadBytes: 150, downloadBytes: 250, totalBytes: 1000, expireTimestamp: nil, source: .headerUserinfo)
+
+        let previous = [
+            SubscriptionQuotaSnapshot(sourceID: "a", sourceName: "Old-A", state: .available(oldQA), fetchedAt: oldTime),
+            SubscriptionQuotaSnapshot(sourceID: "b", sourceName: "Old-B", state: .available(oldQB), fetchedAt: oldTime),
+        ]
+
+        // Partial failure: source A succeeds, source B fails -> keep old valid B with updated name, hadAnySuccess = true.
+        let partialFresh = [
+            SubscriptionQuotaSnapshot(sourceID: "a", sourceName: "New-A", state: .available(freshQA), fetchedAt: newTime),
+            SubscriptionQuotaSnapshot(sourceID: "b", sourceName: "New-B", state: .failed("timeout"), fetchedAt: newTime),
+        ]
+        let partial = SubscriptionQuotaService.mergeFetchedSnapshots(fresh: partialFresh, previous: previous)
+        #expect(partial.hadAnySuccess == true)
+        #expect(partial.merged.count == 2)
+        #expect(partial.merged[0].quota == freshQA)
+        #expect(partial.merged[0].fetchedAt == newTime)
+        #expect(partial.merged[1].quota == oldQB)
+        #expect(partial.merged[1].sourceName == "New-B")
+        #expect(partial.merged[1].fetchedAt == oldTime)
+
+        // Total failure: both fail -> keep both previous valid snapshots, hadAnySuccess = false.
+        let allFailed = [
+            SubscriptionQuotaSnapshot(sourceID: "a", sourceName: "A", state: .failed("offline"), fetchedAt: newTime),
+            SubscriptionQuotaSnapshot(sourceID: "b", sourceName: "B", state: .unavailable("no header"), fetchedAt: newTime),
+        ]
+        let totalFail = SubscriptionQuotaService.mergeFetchedSnapshots(fresh: allFailed, previous: previous)
+        #expect(totalFail.hadAnySuccess == false)
+        #expect(totalFail.merged[0].quota == oldQA)
+        #expect(totalFail.merged[1].quota == oldQB)
+
+        // Cold failure with no prior cache -> retains failure state and hadAnySuccess = false.
+        let coldFail = SubscriptionQuotaService.mergeFetchedSnapshots(fresh: allFailed, previous: [])
+        #expect(coldFail.hadAnySuccess == false)
+        #expect(coldFail.merged[0].quota == nil)
+        #expect(coldFail.merged[1].quota == nil)
+    }
+
+    @Test("shouldAutoRefresh enforces manual mode, failure cooldown, missing-data bypass, app-upgrade catch-up, and interval cadence")
+    func shouldAutoRefreshDecisionMatrix() {
+        let now = Date(timeIntervalSince1970: 1_767_010_000)
+        let recentFetch = now.addingTimeInterval(-300) // 5 minutes ago (< 6h interval)
+        let staleFetch = now.addingTimeInterval(-7 * 3600) // 7 hours ago (> 6h interval)
+        let quota = SubscriptionQuotaInfo(uploadBytes: 100, downloadBytes: 200, totalBytes: 1000, expireTimestamp: nil, source: .headerUserinfo)
+        let validA = SubscriptionQuotaSnapshot(sourceID: "a", sourceName: "A", state: .available(quota), fetchedAt: recentFetch)
+        let validB = SubscriptionQuotaSnapshot(sourceID: "b", sourceName: "B", state: .available(quota), fetchedAt: recentFetch)
+        let failedB = SubscriptionQuotaSnapshot(sourceID: "b", sourceName: "B", state: .failed("err"), fetchedAt: recentFetch)
+
+        // 1. No enabled sources -> false
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: nil,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: nil,
+            enabledSourceIDs: [],
+            currentSnapshots: [],
+            lastFailedAttempt: nil,
+            now: now
+        ) == false)
+
+        // 2. Manual mode (restore_cache_only) -> always false even when missing snapshots or version upgraded
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .manual,
+            lastFetched: nil,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.13",
+            enabledSourceIDs: ["a"],
+            currentSnapshots: [],
+            lastFailedAttempt: nil,
+            now: now
+        ) == false)
+
+        // 3. Within 60s failure cooldown -> false even when missing data
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: nil,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.13",
+            enabledSourceIDs: ["a"],
+            currentSnapshots: [],
+            lastFailedAttempt: now.addingTimeInterval(-30),
+            failureCooldownSeconds: 60,
+            now: now
+        ) == false)
+
+        // 4. After 60s failure cooldown expires -> true
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: nil,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.14",
+            enabledSourceIDs: ["a"],
+            currentSnapshots: [],
+            lastFailedAttempt: now.addingTimeInterval(-61),
+            failureCooldownSeconds: 60,
+            now: now
+        ) == true)
+
+        // 5. Missing valid quota for any enabled source bypasses interval throttling
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: recentFetch,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.14",
+            enabledSourceIDs: ["a", "b"],
+            currentSnapshots: [validA, failedB],
+            lastFailedAttempt: nil,
+            now: now
+        ) == true)
+
+        // 6. App version upgraded triggers one silent refresh even within interval and with cached snapshots
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: recentFetch,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.13",
+            enabledSourceIDs: ["a", "b"],
+            currentSnapshots: [validA, validB],
+            lastFailedAttempt: nil,
+            now: now
+        ) == true)
+
+        // 7. Same version + all valid snapshots + within interval -> false
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: recentFetch,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.14",
+            enabledSourceIDs: ["a", "b"],
+            currentSnapshots: [validA, validB],
+            lastFailedAttempt: nil,
+            now: now
+        ) == false)
+
+        // 8. Same version + all valid snapshots + interval elapsed -> true
+        #expect(SubscriptionQuotaService.shouldAutoRefresh(
+            frequency: .every60Minutes,
+            lastFetched: staleFetch,
+            currentAppVersion: "0.6.14",
+            lastRefreshedAppVersion: "0.6.14",
+            enabledSourceIDs: ["a", "b"],
+            currentSnapshots: [validA, validB],
+            lastFailedAttempt: nil,
+            now: now
+        ) == true)
+    }
 }

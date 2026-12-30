@@ -153,6 +153,8 @@ public final class AppSettings: @unchecked Sendable {
         static let subscriptionSourcesJSON = "subscriptionSourcesJSON"
         static let subscriptionRefreshFrequency = "subscriptionRefreshFrequency"
         static let lastSubscriptionFetchTimestamp = "lastSubscriptionFetchTimestamp"
+        static let cachedSubscriptionQuotasJSON = "cachedSubscriptionQuotasJSON"
+        static let lastQuotaRefreshAppVersion = "lastQuotaRefreshAppVersion"
         static let phase2DaemonAutostart = "phase2DaemonAutostart"
         static let showQuotaBars = "showQuotaBars"
         static let showSessionTraffic = "showSessionTraffic"
@@ -368,6 +370,56 @@ public final class AppSettings: @unchecked Sendable {
             } else {
                 defaults.removeObject(forKey: Keys.lastSubscriptionFetchTimestamp)
             }
+        }
+    }
+
+    /// Local-only cache of the last successful non-sensitive traffic quota per subscription source.
+    /// Excluded from `SyncAppProfileSnapshot` (never synced to cloud); falls back to `[]` if corrupted.
+    public var cachedSubscriptionQuotas: [CachedSubscriptionQuotaRecord] {
+        get {
+            if let rawJSON = defaults.string(forKey: Keys.cachedSubscriptionQuotasJSON) {
+                guard let data = rawJSON.data(using: .utf8),
+                      let decoded = try? JSONDecoder().decode([CachedSubscriptionQuotaRecord].self, from: data) else {
+                    return []
+                }
+                return decoded
+            }
+            if let rawData = defaults.data(forKey: Keys.cachedSubscriptionQuotasJSON),
+               let decoded = try? JSONDecoder().decode([CachedSubscriptionQuotaRecord].self, from: rawData) {
+                return decoded
+            }
+            return []
+        }
+        set {
+            if newValue.isEmpty {
+                defaults.removeObject(forKey: Keys.cachedSubscriptionQuotasJSON)
+                return
+            }
+            let encoder = JSONEncoder()
+            if let data = try? encoder.encode(newValue),
+               let jsonString = String(data: data, encoding: .utf8) {
+                defaults.set(jsonString, forKey: Keys.cachedSubscriptionQuotasJSON)
+            }
+        }
+    }
+
+    /// Local-only short app version recorded on the last successful quota refresh,
+    /// used to trigger one silent catch-up refresh right after an app upgrade.
+    public var lastQuotaRefreshAppVersion: String? {
+        get {
+            guard let raw = defaults.string(forKey: Keys.lastQuotaRefreshAppVersion) else { return nil }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        set {
+            if let newValue {
+                let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    defaults.set(trimmed, forKey: Keys.lastQuotaRefreshAppVersion)
+                    return
+                }
+            }
+            defaults.removeObject(forKey: Keys.lastQuotaRefreshAppVersion)
         }
     }
 
