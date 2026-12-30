@@ -331,6 +331,15 @@ public actor HelperDaemonEngine {
                 return await rollbackCore()
             case .refreshRuleset:
                 return await refreshRuleSet()
+            case .setRuleSetUpdateInterval:
+                guard let updateInterval = request.updateInterval else {
+                    return .failure(
+                        code: .invalidArgument,
+                        message: HelperProtocolValidationError.invalidUpdateInterval("").localizedDescription,
+                        status: currentStatus()
+                    )
+                }
+                return await handleSetRuleSetUpdateInterval(updateInterval)
             case .setTakeoverMode:
                 guard let mode = request.mode else {
                     return .failure(
@@ -1227,6 +1236,289 @@ public actor HelperDaemonEngine {
                 status: currentStatus(),
                 steps: steps
             )
+        }
+    }
+
+    // MARK: - Set Remote Rule-Set Update Interval (validate -> check -> backup -> atomic swap -> smooth reload/rollback)
+
+    public func handleSetRuleSetUpdateInterval(_ interval: String) async -> HelperResponse {
+        var steps: [String] = []
+        let fm = FileManager.default
+
+        // 1. Secondary strict interval validation
+        guard RuleSetInspector.isValidUpdateInterval(interval) else {
+            return .failure(
+                code: .invalidArgument,
+                message: HelperProtocolValidationError.invalidUpdateInterval(interval).localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 2. Verify config.json exists, parent chain has no symlinks, and target is a regular file (never symlink/dir)
+        let parentDir = config.configPath.deletingLastPathComponent()
+        do {
+            try Self.verifyNoSymlinksInDirectoryChain(parentDir.path, allowMissingTail: false)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        var st = stat()
+        guard Darwin.lstat(config.configPath.path, &st) == 0 else {
+            let err = errno
+            let message = err == ENOENT
+                ? RuleSetInspectorError.fileNotFound(config.configPath.path).localizedDescription
+                : String(cString: strerror(err))
+            return .failure(
+                code: .invalidArgument,
+                message: message,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return .failure(
+                code: .invalidArgument,
+                message: StagedConfigPathError.symlinkRejected(config.configPath.lastPathComponent).localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if fileType == S_IFDIR {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.dir_config_ruleset_interval_unsupported"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        guard fileType == S_IFREG else {
+            return .failure(
+                code: .invalidArgument,
+                message: StagedConfigPathError.notRegularFile(config.configPath.lastPathComponent).localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let originalData: Data
+        do {
+            originalData = try Self.readStagedRegularFile(at: config.configPath)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 3. Pure, lossless JSON rewrite of remote rule_set entries
+        let updatedData: Data
+        let updatedCount: Int
+        do {
+            let rewritten = try RuleSetInspector.updatingRemoteUpdateInterval(in: originalData, to: interval)
+            updatedData = rewritten.data
+            updatedCount = rewritten.updatedCount
+            steps.append("ruleset_interval_prepared:\(interval):\(updatedCount)")
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 4. Write candidate to sibling temp file (O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW, 0600, root:wheel)
+        let tempURL = parentDir.appendingPathComponent(".config.json.ruleset-interval-\(UUID().uuidString).tmp")
+        do {
+            try Self.writePrivateFileNoFollow(data: updatedData, to: tempURL, mode: 0o600)
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: L10n.f("helper_daemon.write_candidate_failed", error.localizedDescription),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        defer { try? fm.removeItem(at: tempURL) }
+
+        // 5. Mandatory `sing-box check -D <coreDir> -c <tmp>` pre-validation before mutating config.json
+        guard fm.isExecutableFile(atPath: config.binaryPath.path) else {
+            return .failure(
+                code: .binaryNotFound,
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: ("-c", tempURL.path)) {
+            return .failure(
+                code: .configCheckFailed,
+                message: L10n.f("helper_daemon.ruleset_interval_check_failed", Self.sanitizeDiagnosticOutput(checkFailure)),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        steps.append("ruleset_interval_check_passed")
+
+        // 6. Backup current config.json (0600, rotated) and atomically rename temp file over config.json
+        let backupURL: URL
+        do {
+            backupURL = try createSyncConfigBackup()
+            steps.append("ruleset_interval_backed_up:\(backupURL.lastPathComponent)")
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: L10n.f("helper_daemon.backup_current_config_failed", error.localizedDescription),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let activePID = runningManagedPID()
+        let wasCoreRunning = activePID != nil
+
+        if Darwin.rename(tempURL.path, config.configPath.path) != 0 {
+            let errMsg = String(cString: strerror(errno))
+            return .failure(
+                code: .internalError,
+                message: L10n.f("helper_error.atomic_rename_failed", errMsg),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: wasCoreRunning
+            )
+        }
+        steps.append("ruleset_interval_atomic_swapped")
+
+        let formattedInterval = RuleSetInspector.formatUpdateInterval(interval)
+
+        // 7. If core was stopped, do not start it unexpectedly
+        guard wasCoreRunning else {
+            return .success(
+                message: L10n.f("helper_daemon.ruleset_interval_updated_stopped", updatedCount, formattedInterval),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: false
+            )
+        }
+
+        // Skip restart when external sing-box process conflict is detected
+        let externalPIDs = try? processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)
+        guard let externalPIDs, externalPIDs.isEmpty else {
+            return .success(
+                message: L10n.f("helper_daemon.ruleset_interval_updated_conflict_skipped", updatedCount, formattedInterval),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true
+            )
+        }
+
+        // Prepare launch config for current takeover mode (and check derived systemProxy config if needed)
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: takeoverMode)
+            if takeoverMode == .systemProxy,
+               let derivedFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: Self.sanitizeDiagnosticOutput(derivedFailure)]
+                )
+            }
+        } catch let prepError {
+            try? atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+            steps.append("ruleset_interval_rolled_back:\(backupURL.lastPathComponent)")
+            return .failure(
+                code: .startupFailedRolledBack,
+                message: L10n.f("helper_daemon.ruleset_interval_derived_check_failed_rolled_back", Self.sanitizeDiagnosticOutput(prepError.localizedDescription)),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true
+            )
+        }
+
+        // Smooth stop -> relaunch -> health grace check; atomically roll back on failure
+        dnsGeneration += 1
+        managedProcess?.terminationHandler = nil
+        await terminateManagedChild()
+        if takeoverMode == .tun {
+            try? systemProxyManager.disableAll()
+        }
+
+        do {
+            try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: prepared.configArg)
+            if takeoverMode == .systemProxy, let inbound = prepared.inbound {
+                try systemProxyManager.enableLoopbackProxy(
+                    host: inbound.host,
+                    port: inbound.port,
+                    bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                )
+            }
+            if takeoverMode == .tun {
+                if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+            }
+            intentionallyStopped = false
+            steps.append("ruleset_interval_core_restarted_healthy")
+            return .success(
+                message: L10n.f("helper_daemon.ruleset_interval_updated_restarted", updatedCount, formattedInterval),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true
+            )
+        } catch let startError {
+            steps.append("ruleset_interval_restart_failed_triggering_rollback")
+            try? systemProxyManager.disableAll()
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
+            await terminateManagedChild()
+
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("ruleset_interval_rolled_back:\(backupURL.lastPathComponent)")
+
+                let rollbackPrepared = try? prepareConfig(for: takeoverMode)
+                try await launchManagedChild(
+                    graceSeconds: min(0.5, config.healthGraceSeconds),
+                    configArg: rollbackPrepared?.configArg
+                )
+                if takeoverMode == .systemProxy, let inbound = rollbackPrepared?.inbound {
+                    try? systemProxyManager.enableLoopbackProxy(
+                        host: inbound.host,
+                        port: inbound.port,
+                        bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                    )
+                }
+                if takeoverMode == .tun {
+                    if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+                }
+                intentionallyStopped = false
+                steps.append("rollback_old_core_restarted")
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f("helper_daemon.ruleset_interval_start_failed_rolled_back", Self.sanitizeDiagnosticOutput(startError.localizedDescription)),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let rollbackError {
+                try? systemProxyManager.disableAll()
+                _ = restoreTunDNSIfAdopted()
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f("helper_daemon.ruleset_interval_start_failed_restore_error", Self.sanitizeDiagnosticOutput(rollbackError.localizedDescription)),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
         }
     }
 

@@ -20,8 +20,13 @@
 "app_state.daemon.rollback_failed" = "Rollback failed: %@";
 "app_state.daemon.rolled_back" = "Rolled back to previous backup core";
 "app_state.daemon.rolling_back" = "Validating backup core and rolling back…";
+"app_state.daemon.ruleset_interval_helper_outdated" = "Helper daemon (%@) is older than 0.6.12; please upgrade the helper first";
+"app_state.daemon.ruleset_interval_update_failed" = "Failed to update rule-set interval: %@";
+"app_state.daemon.ruleset_interval_updated" = "Set auto-update for %ld remote rule-sets to %@";
+"app_state.daemon.ruleset_interval_updated_generic" = "Set remote rule-set auto-update interval to %@";
 "app_state.daemon.ruleset_refresh_failed" = "Rule-set refresh failed: %@";
 "app_state.daemon.rulesets_refreshed" = "Rule-sets refreshed and core restarted";
+"app_state.daemon.updating_ruleset_interval" = "Updating rule-set auto-update interval…";
 "app_state.daemon.start_failed" = "Start failed: %@";
 "app_state.daemon.started" = "sing-box core started";
 "app_state.daemon.starting" = "Checking conflicts and starting sing-box…";
@@ -143,6 +148,8 @@
 /* core_error */
 "core_error.config_file_not_found" = "Config file not found: %@";
 "core_error.config_invalid_json" = "Invalid config JSON: %@";
+"core_error.ruleset_invalid_update_interval" = "Invalid rule-set update interval (expected 1h to 90d, e.g. 12h, 1d, 7d): %@";
+"core_error.ruleset_no_remote_entries" = "No remote rule-sets (type: remote) found in config; file left unchanged";
 "core_error.decode_failed" = "Protocol decode failed: %@";
 "core_error.empty_http_response" = "Empty HTTP response";
 "core_error.grpc_frame_decode_failed" = "gRPC-Web frame decode error: %@";
@@ -329,6 +336,14 @@
 "helper_daemon.system_proxy_start_failed" = "Failed to start in System Proxy mode; system proxy cleared: %@";
 "helper_daemon.tun_source_check_failed" = "Source config check failed before switching to TUN: %@";
 "helper_daemon.tun_switch_start_failed" = "Failed to start in TUN mode: %@";
+"helper_daemon.dir_config_ruleset_interval_unsupported" = "Directory-based config (config.d) is not supported for bulk rule-set interval updates";
+"helper_daemon.ruleset_interval_check_failed" = "Config check failed after updating rule-set interval (sing-box check); active config unchanged: %@";
+"helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "Derived runtime config check failed (%@); rolled back to previous config.";
+"helper_daemon.ruleset_interval_start_failed_restore_error" = "Core failed after updating rule-set interval; config rolled back, but resuming core failed: %@";
+"helper_daemon.ruleset_interval_start_failed_rolled_back" = "Core health check failed after updating rule-set interval (%@); rolled back to backup and resumed.";
+"helper_daemon.ruleset_interval_updated_conflict_skipped" = "Set auto-update for %ld remote rule-sets to %@; skipped restart due to external sing-box conflict";
+"helper_daemon.ruleset_interval_updated_restarted" = "Set auto-update for %ld remote rule-sets to %@; core restarted cleanly";
+"helper_daemon.ruleset_interval_updated_stopped" = "Set auto-update for %ld remote rule-sets to %@ (core stopped; takes effect on next start)";
 "helper_daemon.write_candidate_failed" = "Failed to write candidate config for check: %@";
 
 /* helper_error */
@@ -341,6 +356,7 @@
 "helper_error.empty_message" = "Empty message";
 "helper_error.invalid_framing" = "Invalid protocol framing: %@";
 "helper_error.invalid_target_version" = "Invalid target version argument (rejected): %@";
+"helper_error.invalid_update_interval" = "Invalid rule-set update interval argument (rejected): %@";
 "helper_error.message_too_large" = "Request exceeds size limit (%ld bytes)";
 "helper_error.missing_staged_config_path" = "Missing valid stagedConfigPath parameter";
 "helper_error.missing_takeover_mode" = "Missing valid mode parameter (expected tun or system_proxy)";
@@ -577,10 +593,16 @@
 "ruleset.interval.every_days" = "Every %@d";
 "ruleset.interval.every_hours" = "Every %@h";
 "ruleset.interval.every_minutes" = "Every %@m";
+"ruleset.interval.every_one_day" = "Every 1d";
 "ruleset.interval.every_raw" = "Every %@";
 "ruleset.interval.every_seconds" = "Every %@s";
 "settings.ruleset.auto_update" = "Auto Update";
-"settings.ruleset.auto_update.help" = "Read from update_interval of remote rule-sets in config.json";
+"settings.ruleset.auto_update.help" = "Click to set update_interval for all remote rule-sets (validated and applied with smooth core reload)";
+"settings.ruleset.auto_update.help_busy" = "Helper daemon is busy; please wait";
+"settings.ruleset.auto_update.help_helper_outdated" = "Helper daemon (%@) is older than 0.6.12; upgrade to change auto-update interval";
+"settings.ruleset.auto_update.help_no_helper" = "Install the helper daemon to change remote rule-set auto-update interval";
+"settings.ruleset.auto_update.help_no_remote" = "No remote rule-sets (type: remote) in current config";
+"settings.ruleset.auto_update.help_unmanaged_config" = "Viewing a custom read-only config; only the managed config can be edited here";
 "settings.ruleset.auto_update_mixed" = "%@ · Mixed";
 "settings.ruleset.cache_disabled" = "Disabled";
 "settings.ruleset.cache_not_generated" = "Not Created";

@@ -20,8 +20,13 @@
 "app_state.daemon.rollback_failed" = "回滚失败：%@";
 "app_state.daemon.rolled_back" = "已回滚至上一备份核心";
 "app_state.daemon.rolling_back" = "正在校验备份核心并执行回滚…";
+"app_state.daemon.ruleset_interval_helper_outdated" = "当前守护进程版本（%@）低于 0.6.12，请先升级守护进程";
+"app_state.daemon.ruleset_interval_update_failed" = "修改规则集更新周期失败：%@";
+"app_state.daemon.ruleset_interval_updated" = "已将 %ld 条远程规则集自动更新设为%@";
+"app_state.daemon.ruleset_interval_updated_generic" = "已将远程规则集自动更新设为%@";
 "app_state.daemon.ruleset_refresh_failed" = "刷新规则集失败：%@";
 "app_state.daemon.rulesets_refreshed" = "已刷新规则集并重启核心";
+"app_state.daemon.updating_ruleset_interval" = "正在更新规则集自动更新周期…";
 "app_state.daemon.start_failed" = "启动失败：%@";
 "app_state.daemon.started" = "sing-box 核心已启动";
 "app_state.daemon.starting" = "正在检查冲突并启动 sing-box 核心…";
@@ -143,6 +148,8 @@
 /* core_error */
 "core_error.config_file_not_found" = "未找到配置文件：%@";
 "core_error.config_invalid_json" = "配置 JSON 解析失败：%@";
+"core_error.ruleset_invalid_update_interval" = "无效的规则集更新周期（支持 1h 至 90d，如 12h / 1d / 7d）：%@";
+"core_error.ruleset_no_remote_entries" = "配置中未找到任何远程规则集（type: remote），未改动配置文件";
 "core_error.decode_failed" = "协议解码失败：%@";
 "core_error.empty_http_response" = "空的 HTTP 响应";
 "core_error.grpc_frame_decode_failed" = "gRPC-Web 帧解析错误：%@";
@@ -329,6 +336,14 @@
 "helper_daemon.system_proxy_start_failed" = "系统代理模式启动失败，已清除系统代理：%@";
 "helper_daemon.tun_source_check_failed" = "切换至 TUN 前源配置校验失败：%@";
 "helper_daemon.tun_switch_start_failed" = "切换至 TUN 模式启动失败：%@";
+"helper_daemon.dir_config_ruleset_interval_unsupported" = "当前为目录配置（config.d），暂不支持通过守护进程批量修改规则集更新周期";
+"helper_daemon.ruleset_interval_check_failed" = "规则集周期修改后配置校验失败（sing-box check），原配置未改动：%@";
+"helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "派生运行配置校验失败（%@），已自动回滚至原配置并保持当前核心运行。";
+"helper_daemon.ruleset_interval_start_failed_restore_error" = "更新规则集周期后核心启动失败，已回滚配置文件但恢复核心异常：%@";
+"helper_daemon.ruleset_interval_start_failed_rolled_back" = "更新规则集周期后核心启动健康检查失败（%@），已自动回滚至备份配置并恢复运行。";
+"helper_daemon.ruleset_interval_updated_conflict_skipped" = "已将 %ld 条远程规则集自动更新设为%@，检测到外部 sing-box 进程冲突，已跳过核心重启";
+"helper_daemon.ruleset_interval_updated_restarted" = "已将 %ld 条远程规则集自动更新设为%@，核心已平滑重启";
+"helper_daemon.ruleset_interval_updated_stopped" = "已将 %ld 条远程规则集自动更新设为%@（核心未运行，下次启动生效）";
 "helper_daemon.write_candidate_failed" = "写入校验候选配置失败：%@";
 
 /* helper_error */
@@ -341,6 +356,7 @@
 "helper_error.empty_message" = "空消息";
 "helper_error.invalid_framing" = "协议帧格式无效：%@";
 "helper_error.invalid_target_version" = "非法版本号参数（已拒绝）：%@";
+"helper_error.invalid_update_interval" = "非法规则集更新周期参数（已拒绝）：%@";
 "helper_error.message_too_large" = "请求消息超出大小限制（%ld bytes）";
 "helper_error.missing_staged_config_path" = "配置导出或应用缺少有效的 stagedConfigPath 参数";
 "helper_error.missing_takeover_mode" = "切换接管模式缺少有效的 mode 参数（需为 tun 或 system_proxy）";
@@ -577,10 +593,16 @@
 "ruleset.interval.every_days" = "每 %@ 天";
 "ruleset.interval.every_hours" = "每 %@ 小时";
 "ruleset.interval.every_minutes" = "每 %@ 分钟";
+"ruleset.interval.every_one_day" = "每天";
 "ruleset.interval.every_raw" = "每 %@";
 "ruleset.interval.every_seconds" = "每 %@ 秒";
 "settings.ruleset.auto_update" = "自动更新";
-"settings.ruleset.auto_update.help" = "读取自 config.json 中远程规则集的 update_interval";
+"settings.ruleset.auto_update.help" = "点击统一调整所有远程规则集的自动更新周期（校验通过后在核心运行时平滑重载）";
+"settings.ruleset.auto_update.help_busy" = "守护进程正在执行操作，请稍后再修改";
+"settings.ruleset.auto_update.help_helper_outdated" = "当前守护进程版本（%@）低于 0.6.12，升级后可修改自动更新周期";
+"settings.ruleset.auto_update.help_no_helper" = "安装守护进程后可直接调整远程规则集自动更新周期";
+"settings.ruleset.auto_update.help_no_remote" = "当前配置没有远程规则集（type: remote）";
+"settings.ruleset.auto_update.help_unmanaged_config" = "当前查看的是自定义只读配置文件，仅托管配置支持修改自动更新周期";
 "settings.ruleset.auto_update_mixed" = "%@ · 含自定义";
 "settings.ruleset.cache_disabled" = "未启用";
 "settings.ruleset.cache_not_generated" = "未生成";

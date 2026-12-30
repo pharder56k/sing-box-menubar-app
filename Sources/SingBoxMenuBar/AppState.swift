@@ -367,6 +367,19 @@ final class AppState {
         return reported
     }
 
+    /// True when the LaunchDaemon helper is installed and reports semantic version >= 0.6.12
+    /// (supporting privileged `set-ruleset-update-interval`).
+    var helperSupportsRuleSetIntervalUpdate: Bool {
+        helperInstalled && HelperConstants.helperSupportsRuleSetIntervalUpdate(
+            installedVersion: helperStatus?.helperVersion
+        )
+    }
+
+    /// True when the rule-set inspector is displaying the LaunchDaemon-managed `config.json`.
+    var isViewingManagedRuleSetConfig: Bool {
+        shouldUseHelperRuleSetSummary()
+    }
+
     /// When the LaunchDaemon helper is installed, running state is strictly governed by `helperStatus?.running`
     /// so an external GUI.for.SingBox process is never misrepresented as managed-running.
     var isCoreEffectivelyRunning: Bool {
@@ -1155,6 +1168,82 @@ final class AppState {
         } catch {
             daemonErrorMessage = error.localizedDescription
             showToast(L10n.f("app_state.daemon.ruleset_refresh_failed", error.localizedDescription))
+            if helperStatus?.running == true { reconnect() }
+        }
+    }
+
+    func setRuleSetUpdateInterval(_ interval: String) async {
+        guard !isDaemonBusy else { return }
+        guard helperInstalled else {
+            showToast(L10n.t("app_state.toast.helper_not_installed_ruleset"))
+            return
+        }
+        guard helperSupportsRuleSetIntervalUpdate else {
+            let currentVer = helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
+            showToast(L10n.f("app_state.daemon.ruleset_interval_helper_outdated", currentVer))
+            return
+        }
+        guard RuleSetInspector.isValidUpdateInterval(interval) else {
+            showToast(L10n.f("core_error.ruleset_invalid_update_interval", interval))
+            return
+        }
+
+        let wasRunningBefore = helperStatus?.running ?? isCoreEffectivelyRunning
+        isDaemonBusy = true
+        isIntentionalDaemonMutation = true
+        daemonOperationLabel = L10n.t("app_state.daemon.updating_ruleset_interval")
+        daemonErrorMessage = nil
+        daemonFeedbackMessage = nil
+        coreUpdateSteps = []
+        if wasRunningBefore {
+            cancelActiveTasks()
+        }
+        var shouldTriggerCloudSync = false
+        defer {
+            isDaemonBusy = false
+            isIntentionalDaemonMutation = false
+            daemonOperationLabel = nil
+            if shouldTriggerCloudSync {
+                handleLocalCoreDirectoryEvent()
+            }
+        }
+
+        do {
+            let response = try await helperClient.setRuleSetUpdateInterval(interval)
+            if let status = response.status {
+                helperStatus = status
+                externalConflictPIDs = status.externalConflictPIDs
+                if let summary = status.ruleSetSummary, shouldUseHelperRuleSetSummary() {
+                    ruleSetReport = summary
+                    ruleSetError = nil
+                }
+            }
+            coreUpdateSteps = response.steps ?? []
+
+            let remoteCount = response.status?.ruleSetSummary?.remoteCount ?? ruleSetReport?.remoteCount ?? 0
+            let formattedInterval = RuleSetInspector.formatUpdateInterval(interval)
+            let feedback = remoteCount > 0
+                ? L10n.f("app_state.daemon.ruleset_interval_updated", remoteCount, formattedInterval)
+                : L10n.f("app_state.daemon.ruleset_interval_updated_generic", formattedInterval)
+            daemonFeedbackMessage = feedback
+            showToast(feedback)
+
+            await refreshRuleSetInspection()
+            shouldTriggerCloudSync = true
+
+            if response.status?.running == true || response.wasCoreRunning == true {
+                reconnect()
+            }
+        } catch let err as HelperClientError {
+            handleDaemonClientError(err)
+            await refreshHelperStatus()
+            await refreshRuleSetInspection()
+            if helperStatus?.running == true { reconnect() }
+        } catch {
+            daemonErrorMessage = error.localizedDescription
+            showToast(L10n.f("app_state.daemon.ruleset_interval_update_failed", error.localizedDescription))
+            await refreshHelperStatus()
+            await refreshRuleSetInspection()
             if helperStatus?.running == true { reconnect() }
         }
     }

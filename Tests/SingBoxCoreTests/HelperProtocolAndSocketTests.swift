@@ -206,4 +206,40 @@ struct HelperProtocolAndSocketTests {
             #expect(summaryDirect.cacheFile.enabled == true)
         }
     }
+
+    @Test("Validates and round-trips set-ruleset-update-interval requests and helper version gating")
+    func setRuleSetUpdateIntervalProtocolAndVersionGating() throws {
+        // Factory + Codable round-trip
+        let req = HelperRequest.setRuleSetUpdateInterval("7d")
+        #expect(req.command == HelperCommand.setRuleSetUpdateInterval.rawValue)
+        #expect(req.updateInterval == "7d")
+        #expect(req.validate() == .success(.setRuleSetUpdateInterval))
+
+        let encoded = try HelperWireCodec.encodeLine(req)
+        let decoded = try HelperWireCodec.decodeLine(HelperRequest.self, from: encoded)
+        #expect(decoded == req)
+
+        // Legacy request JSON without `updateInterval` remains backward compatible
+        let legacyStatus = Data("{\"command\":\"status\"}\n".utf8)
+        let decodedLegacy = try HelperWireCodec.decodeLine(HelperRequest.self, from: legacyStatus)
+        #expect(decodedLegacy.command == "status")
+        #expect(decodedLegacy.updateInterval == nil)
+
+        // Invalid intervals rejected at protocol validation layer
+        for bad in [nil, "", " ", " 7d", "7d ", "0d", "-1d", "100d", "30m", "7d;whoami"] {
+            let invalidReq = HelperRequest(command: .setRuleSetUpdateInterval, updateInterval: bad)
+            #expect(invalidReq.validate() == .failure(.invalidUpdateInterval(bad ?? "")))
+        }
+        #expect(HelperProtocolValidationError.invalidUpdateInterval("0d").code == .invalidArgument)
+
+        // Semantic version gating (>= 0.6.12)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: nil) == false)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "") == false)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "legacy") == false)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "0.6.11") == false)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "v0.6.11") == false)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "0.6.12") == true)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "v0.6.12") == true)
+        #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "0.7.0") == true)
+    }
 }

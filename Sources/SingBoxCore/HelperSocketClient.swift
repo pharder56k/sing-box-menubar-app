@@ -88,6 +88,15 @@ public extension HelperManaging {
         return status.ruleSetSummary
     }
 
+    func setRuleSetUpdateInterval(_ interval: String) async throws -> HelperResponse {
+        let response = try await send(
+            HelperRequest.setRuleSetUpdateInterval(interval),
+            timeout: 30
+        )
+        try validateResponseOK(response)
+        return response
+    }
+
     func setTakeoverMode(_ mode: TakeoverMode) async throws -> HelperStatusPayload {
         let response = try await send(HelperRequest(command: .setTakeoverMode, mode: mode), timeout: 25)
         return try unwrapStatus(from: response)
