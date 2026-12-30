@@ -339,6 +339,8 @@
 "helper_daemon.dir_config_ruleset_interval_unsupported" = "Directory-based config (config.d) is not supported for bulk rule-set interval updates";
 "helper_daemon.ruleset_interval_check_failed" = "Config check failed after updating rule-set interval (sing-box check); active config unchanged: %@";
 "helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "Derived runtime config check failed (%@); rolled back to previous config.";
+"helper_daemon.ruleset_interval_derived_check_rollback_failed" = "Derived runtime config check failed (%@), and restoring previous config from backup failed (%@); backup path: %@";
+"helper_daemon.ruleset_interval_start_failed_config_rollback_failed" = "Core failed after updating rule-set interval (%@), and restoring previous config from backup failed (%@); backup path: %@";
 "helper_daemon.ruleset_interval_start_failed_restore_error" = "Core failed after updating rule-set interval; config rolled back, but resuming core failed: %@";
 "helper_daemon.ruleset_interval_start_failed_rolled_back" = "Core health check failed after updating rule-set interval (%@); rolled back to backup and resumed.";
 "helper_daemon.ruleset_interval_updated_conflict_skipped" = "Set auto-update for %ld remote rule-sets to %@; skipped restart due to external sing-box conflict";

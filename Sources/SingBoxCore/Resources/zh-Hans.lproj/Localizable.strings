@@ -339,6 +339,8 @@
 "helper_daemon.dir_config_ruleset_interval_unsupported" = "当前为目录配置（config.d），暂不支持通过守护进程批量修改规则集更新周期";
 "helper_daemon.ruleset_interval_check_failed" = "规则集周期修改后配置校验失败（sing-box check），原配置未改动：%@";
 "helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "派生运行配置校验失败（%@），已自动回滚至原配置并保持当前核心运行。";
+"helper_daemon.ruleset_interval_derived_check_rollback_failed" = "派生运行配置校验失败（%@），且从备份恢复原配置失败（%@）；备份文件路径：%@";
+"helper_daemon.ruleset_interval_start_failed_config_rollback_failed" = "更新规则集周期后核心启动失败（%@），且从备份恢复原配置失败（%@）；备份文件路径：%@";
 "helper_daemon.ruleset_interval_start_failed_restore_error" = "更新规则集周期后核心启动失败，已回滚配置文件但恢复核心异常：%@";
 "helper_daemon.ruleset_interval_start_failed_rolled_back" = "更新规则集周期后核心启动健康检查失败（%@），已自动回滚至备份配置并恢复运行。";
 "helper_daemon.ruleset_interval_updated_conflict_skipped" = "已将 %ld 条远程规则集自动更新设为%@，检测到外部 sing-box 进程冲突，已跳过核心重启";

@@ -1434,15 +1434,31 @@ public actor HelperDaemonEngine {
                 )
             }
         } catch let prepError {
-            try? atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
-            steps.append("ruleset_interval_rolled_back:\(backupURL.lastPathComponent)")
-            return .failure(
-                code: .startupFailedRolledBack,
-                message: L10n.f("helper_daemon.ruleset_interval_derived_check_failed_rolled_back", Self.sanitizeDiagnosticOutput(prepError.localizedDescription)),
-                status: currentStatus(),
-                steps: steps,
-                wasCoreRunning: true
-            )
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("ruleset_interval_rolled_back:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f("helper_daemon.ruleset_interval_derived_check_failed_rolled_back", Self.sanitizeDiagnosticOutput(prepError.localizedDescription)),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let restoreError {
+                steps.append("ruleset_interval_rollback_failed:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .startupFailed,
+                    message: L10n.f(
+                        "helper_daemon.ruleset_interval_derived_check_rollback_failed",
+                        Self.sanitizeDiagnosticOutput(prepError.localizedDescription),
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
         }
 
         // Smooth stop -> relaunch -> health grace check; atomically roll back on failure
@@ -1483,14 +1499,32 @@ public actor HelperDaemonEngine {
             do {
                 try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
                 steps.append("ruleset_interval_rolled_back:\(backupURL.lastPathComponent)")
+            } catch let restoreError {
+                steps.append("ruleset_interval_rollback_failed:\(backupURL.lastPathComponent)")
+                try? systemProxyManager.disableAll()
+                _ = restoreTunDNSIfAdopted()
+                return .failure(
+                    code: .startupFailed,
+                    message: L10n.f(
+                        "helper_daemon.ruleset_interval_start_failed_config_rollback_failed",
+                        Self.sanitizeDiagnosticOutput(startError.localizedDescription),
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
 
-                let rollbackPrepared = try? prepareConfig(for: takeoverMode)
+            do {
+                let rollbackPrepared = try prepareConfig(for: takeoverMode)
                 try await launchManagedChild(
                     graceSeconds: min(0.5, config.healthGraceSeconds),
-                    configArg: rollbackPrepared?.configArg
+                    configArg: rollbackPrepared.configArg
                 )
-                if takeoverMode == .systemProxy, let inbound = rollbackPrepared?.inbound {
-                    try? systemProxyManager.enableLoopbackProxy(
+                if takeoverMode == .systemProxy, let inbound = rollbackPrepared.inbound {
+                    try systemProxyManager.enableLoopbackProxy(
                         host: inbound.host,
                         port: inbound.port,
                         bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
@@ -1508,12 +1542,12 @@ public actor HelperDaemonEngine {
                     steps: steps,
                     wasCoreRunning: true
                 )
-            } catch let rollbackError {
+            } catch let resumeError {
                 try? systemProxyManager.disableAll()
                 _ = restoreTunDNSIfAdopted()
                 return .failure(
                     code: .startupFailedRolledBack,
-                    message: L10n.f("helper_daemon.ruleset_interval_start_failed_restore_error", Self.sanitizeDiagnosticOutput(rollbackError.localizedDescription)),
+                    message: L10n.f("helper_daemon.ruleset_interval_start_failed_restore_error", Self.sanitizeDiagnosticOutput(resumeError.localizedDescription)),
                     status: currentStatus(),
                     steps: steps,
                     wasCoreRunning: true

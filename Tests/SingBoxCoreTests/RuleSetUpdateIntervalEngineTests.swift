@@ -19,8 +19,16 @@ private func makeRuleSetIntervalFakeSingBoxScript(
     version: String = "1.14.9",
     checkExitCode: Int32 = 0,
     checkStderr: String = "mock sing-box check failed",
-    crashRunIfConfigContains: String? = nil
+    crashRunIfConfigContains: String? = nil,
+    deleteBackupsOnCrashDir: String? = nil
 ) -> String {
+    let deleteBackupsOnCrashCmd: String
+    if let dir = deleteBackupsOnCrashDir {
+        deleteBackupsOnCrashCmd = "rm -f \"\(dir)\"/config.json.sync-backup-*"
+    } else {
+        deleteBackupsOnCrashCmd = ""
+    }
+
     let crashClause: String
     if let marker = crashRunIfConfigContains {
         crashClause = """
@@ -33,6 +41,7 @@ private func makeRuleSetIntervalFakeSingBoxScript(
           shift
         done
         if [ -n "$cfg_file" ] && grep -q '\(marker)' "$cfg_file"; then
+          \(deleteBackupsOnCrashCmd)
           echo "mock runtime crash on bad interval config" >&2
           exit 2
         fi
@@ -134,7 +143,8 @@ private func makeRuleSetIntervalSandbox(
     initialConfigJSON: String = sampleRuleSetConfigJSON,
     checkExitCode: Int32 = 0,
     checkStderr: String = "mock sing-box check failed",
-    crashRunIfConfigContains: String? = nil
+    crashRunIfConfigContains: String? = nil,
+    deleteBackupsOnCrash: Bool = false
 ) throws -> RuleSetIntervalSandbox {
     let fm = FileManager.default
     let rootDir = fm.temporaryDirectory
@@ -149,7 +159,8 @@ private func makeRuleSetIntervalSandbox(
     let script = makeRuleSetIntervalFakeSingBoxScript(
         checkExitCode: checkExitCode,
         checkStderr: checkStderr,
-        crashRunIfConfigContains: crashRunIfConfigContains
+        crashRunIfConfigContains: crashRunIfConfigContains,
+        deleteBackupsOnCrashDir: deleteBackupsOnCrash ? backupsDir.path : nil
     )
     try Data(script.utf8).write(to: binaryURL)
     try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binaryURL.path)
@@ -357,4 +368,155 @@ struct RuleSetUpdateIntervalEngineTests {
         #expect(try String(contentsOf: victimURL, encoding: .utf8) == sampleRuleSetConfigJSON)
         await engine.shutdown()
     }
+
+    @Test("Reports explicit rollback failure without false rolled_back step when restart and backup restore both fail")
+    func restartFailureWithMissingBackupReportsRollbackFailure() async throws {
+        let sandbox = try makeRuleSetIntervalSandbox(
+            crashRunIfConfigContains: "\"30d\"",
+            deleteBackupsOnCrash: true
+        )
+        defer { sandbox.cleanup() }
+
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: RuleSetIntervalTestProcessDetector(),
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        #expect(startResp.status?.running == true)
+
+        let failResp = await engine.handle(HelperRequest.setRuleSetUpdateInterval("30d"))
+        #expect(failResp.ok == false)
+        #expect(failResp.code == HelperErrorCode.startupFailed.rawValue)
+        #expect(failResp.wasCoreRunning == true)
+
+        let steps = failResp.steps ?? []
+        #expect(steps.contains(where: { $0.hasPrefix("ruleset_interval_rollback_failed:") }))
+        #expect(!steps.contains(where: { $0.hasPrefix("ruleset_interval_rolled_back:") }))
+        #expect(!steps.contains("rollback_old_core_restarted"))
+
+        let message = try #require(failResp.message)
+        #expect(message.contains(sandbox.daemonConfig.backupsDir.path))
+        #expect(message.contains("config.json.sync-backup-"))
+
+        await engine.shutdown()
+    }
+
+    @Test("Reports explicit rollback failure without false rolled_back step when derived check and backup restore both fail")
+    func derivedCheckFailureWithMissingBackupReportsRollbackFailure() async throws {
+        let systemProxyCapableConfig = """
+        {
+          "inbounds": [
+            {
+              "type": "mixed",
+              "tag": "mixed-in",
+              "listen": "127.0.0.1",
+              "listen_port": 20122
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "direct" }
+          ],
+          "route": {
+            "final": "direct",
+            "rule_set": [
+              {
+                "tag": "geosite-cn",
+                "type": "remote",
+                "format": "binary",
+                "url": "https://cdn.example.org/geosite-cn.srs",
+                "update_interval": "1d"
+              }
+            ]
+          }
+        }
+        """
+
+        let sandbox = try makeRuleSetIntervalSandbox(
+            initialConfigJSON: systemProxyCapableConfig
+        )
+        defer { sandbox.cleanup() }
+
+        // Persist system_proxy takeover mode state before engine init
+        try TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: sandbox.coreDir)
+
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: RuleSetIntervalTestProcessDetector(),
+            systemProxyManager: MockRollbackSystemProxyManager(),
+            tunDNSManager: StubTunDNSManager()
+        )
+        // Re-write fake binary so derived check (.runtime/active-config.json) passes on initial "1d" start
+        // and fails + deletes backup when checking the derived "14d" config.
+        let selectiveScript = """
+        #!/bin/sh
+        cmd="$1"
+        shift
+        case "$cmd" in
+          version)
+            echo "sing-box version 1.14.9"
+            exit 0
+            ;;
+          check)
+            check_cfg=""
+            prev=""
+            for arg in "$@"; do
+              if [ "$prev" = "-c" ]; then
+                check_cfg="$arg"
+              fi
+              prev="$arg"
+            done
+            case "$check_cfg" in
+              */.runtime/active-config.json)
+                if [ -n "$check_cfg" ] && grep -q '"14d"' "$check_cfg"; then
+                  rm -f "\(sandbox.daemonConfig.backupsDir.path)"/config.json.sync-backup-*
+                  echo "mock derived config check failed on 14d" >&2
+                  exit 1
+                fi
+                ;;
+            esac
+            exit 0
+            ;;
+          run)
+            trap 'kill "$child" 2>/dev/null; exit 0' TERM INT
+            sleep 60 &
+            child=$!
+            wait "$child"
+            ;;
+          *)
+            exit 1
+            ;;
+        esac
+        """
+        try Data(selectiveScript.utf8).write(to: sandbox.daemonConfig.binaryPath)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sandbox.daemonConfig.binaryPath.path)
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        #expect(startResp.status?.running == true)
+        #expect(startResp.status?.takeoverMode == .systemProxy)
+
+        let failResp = await engine.handle(HelperRequest.setRuleSetUpdateInterval("14d"))
+        #expect(failResp.ok == false)
+        #expect(failResp.code == HelperErrorCode.startupFailed.rawValue)
+        #expect(failResp.wasCoreRunning == true)
+
+        let steps = failResp.steps ?? []
+        #expect(steps.contains(where: { $0.hasPrefix("ruleset_interval_rollback_failed:") }))
+        #expect(!steps.contains(where: { $0.hasPrefix("ruleset_interval_rolled_back:") }))
+
+        let message = try #require(failResp.message)
+        #expect(message.contains(sandbox.daemonConfig.backupsDir.path))
+        #expect(message.contains("config.json.sync-backup-"))
+
+        await engine.shutdown()
+    }
+}
+
+private final class MockRollbackSystemProxyManager: SystemProxyManaging, @unchecked Sendable {
+    func enableLoopbackProxy(host: String, port: Int, bypassDomains: [String]) throws {}
+    func disableAll() throws {}
+    func recoverIfNeeded() throws {}
 }
