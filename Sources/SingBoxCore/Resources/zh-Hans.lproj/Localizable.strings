@@ -599,11 +599,10 @@
 "ruleset.interval.every_raw" = "每 %@";
 "ruleset.interval.every_seconds" = "每 %@ 秒";
 "settings.ruleset.auto_update" = "自动更新";
-"settings.ruleset.auto_update.help" = "点击统一调整所有远程规则集的自动更新周期（校验通过后在核心运行时平滑重载）";
+"settings.ruleset.auto_update.help" = "统一调整所有远程规则集的自动更新周期（校验通过后在核心运行时平滑重载）";
 "settings.ruleset.auto_update.help_busy" = "守护进程正在执行操作，请稍后再修改";
 "settings.ruleset.auto_update.help_helper_outdated" = "当前守护进程版本（%@）低于 0.6.12，升级后可修改自动更新周期";
 "settings.ruleset.auto_update.help_no_helper" = "安装守护进程后可直接调整远程规则集自动更新周期";
-"settings.ruleset.auto_update.help_no_remote" = "当前配置没有远程规则集（type: remote）";
 "settings.ruleset.auto_update.help_unmanaged_config" = "当前查看的是自定义只读配置文件，仅托管配置支持修改自动更新周期";
 "settings.ruleset.auto_update_mixed" = "%@ · 含自定义";
 "settings.ruleset.cache_disabled" = "未启用";
@@ -616,6 +615,9 @@
 "settings.ruleset.custom_interval.help" = "该条目使用自定义更新周期：%@";
 "settings.ruleset.empty" = "配置中未定义 route.rule_set 条目。";
 "settings.ruleset.expand_all" = "展开全部 %ld 条";
+"settings.ruleset.interval_label" = "更新周期";
+"settings.ruleset.interval_mixed_option" = "混合（主流%@）";
+"settings.ruleset.interval_unspecified" = "未指定";
 "settings.ruleset.last_refreshed_other_day" = "上次刷新 %@";
 "settings.ruleset.last_refreshed_today" = "✓ 已于 %@ 刷新";
 "settings.ruleset.local_rules" = "本地规则集";
@@ -626,7 +628,6 @@
 "settings.ruleset.refresh_now.help" = "停核备份 cache.db 并清理缓存后重启，以拉取最新远程规则集";
 "settings.ruleset.refreshing" = "刷新中…";
 "settings.ruleset.remote_rules" = "远程规则集";
-"settings.ruleset.remote_srs" = "远程 .srs";
 "settings.ruleset.title" = "规则集与缓存";
 "settings.ruleset.total_count" = "共 %ld 条规则集";
 "settings.sub.add.invalid_url" = "URL 格式无效：仅支持 http:// 或 https:// 完整地址";
