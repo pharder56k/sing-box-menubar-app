@@ -116,6 +116,7 @@
 "app_state.toast.helper_not_installed_takeover" = "请先初始化本机守护服务后再切换接管模式";
 "app_state.toast.helper_not_installed_update" = "未安装本机守护服务，已打开 GitHub Release Notes（安装 scripts/install-daemon.sh 后可一键更新）";
 "app_state.toast.invalid_api_dashboard" = "API 地址无效，无法打开 Dashboard";
+"app_state.toast.quota_refresh_failed_cached" = "流量刷新失败，已保留上次缓存数据";
 "app_state.toast.select_outbound_failed" = "切换节点失败：%@";
 "app_state.toast.set_mode_failed" = "切换模式失败：%@";
 "app_state.toast.testing_all_groups" = "正在对全部节点组测速…";
