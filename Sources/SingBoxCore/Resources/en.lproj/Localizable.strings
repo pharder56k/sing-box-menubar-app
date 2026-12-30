@@ -599,11 +599,10 @@
 "ruleset.interval.every_raw" = "Every %@";
 "ruleset.interval.every_seconds" = "Every %@s";
 "settings.ruleset.auto_update" = "Auto Update";
-"settings.ruleset.auto_update.help" = "Click to set update_interval for all remote rule-sets (validated and applied with smooth core reload)";
+"settings.ruleset.auto_update.help" = "Set update_interval for all remote rule-sets (validated and applied with smooth core reload)";
 "settings.ruleset.auto_update.help_busy" = "Helper daemon is busy; please wait";
 "settings.ruleset.auto_update.help_helper_outdated" = "Helper daemon (%@) is older than 0.6.12; upgrade to change auto-update interval";
 "settings.ruleset.auto_update.help_no_helper" = "Install the helper daemon to change remote rule-set auto-update interval";
-"settings.ruleset.auto_update.help_no_remote" = "No remote rule-sets (type: remote) in current config";
 "settings.ruleset.auto_update.help_unmanaged_config" = "Viewing a custom read-only config; only the managed config can be edited here";
 "settings.ruleset.auto_update_mixed" = "%@ · Mixed";
 "settings.ruleset.cache_disabled" = "Disabled";
@@ -616,6 +615,9 @@
 "settings.ruleset.custom_interval.help" = "Custom update interval for this rule-set: %@";
 "settings.ruleset.empty" = "No route.rule_set entries defined in config.";
 "settings.ruleset.expand_all" = "Show All %ld";
+"settings.ruleset.interval_label" = "Interval";
+"settings.ruleset.interval_mixed_option" = "Mixed (mostly %@)";
+"settings.ruleset.interval_unspecified" = "Not Set";
 "settings.ruleset.last_refreshed_other_day" = "Last updated %@";
 "settings.ruleset.last_refreshed_today" = "✓ Updated %@";
 "settings.ruleset.local_rules" = "Local Rules";
@@ -626,7 +628,6 @@
 "settings.ruleset.refresh_now.help" = "Backs up and clears cache.db, then restarts core to fetch latest remote rule-sets";
 "settings.ruleset.refreshing" = "Refreshing…";
 "settings.ruleset.remote_rules" = "Remote Rules";
-"settings.ruleset.remote_srs" = "Remote .srs";
 "settings.ruleset.title" = "Rule Sets & Cache";
 "settings.ruleset.total_count" = "%ld rule-sets total";
 "settings.sub.add.invalid_url" = "Invalid URL: only full http:// or https:// addresses are supported";

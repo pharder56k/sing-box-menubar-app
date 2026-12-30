@@ -1974,67 +1974,9 @@ struct SettingsView: View {
                         return L10n.f("settings.ruleset.cache_path_help", report.cacheFile.resolvedPath)
                     }()
 
-                    let canEditRuleSetInterval = appState.helperInstalled
-                        && appState.helperSupportsRuleSetIntervalUpdate
-                        && appState.isViewingManagedRuleSetConfig
-                        && report.remoteCount > 0
-                        && !appState.isDaemonBusy
-
-                    let autoUpdateHelp: String = {
-                        if !appState.helperInstalled {
-                            return L10n.t("settings.ruleset.auto_update.help_no_helper")
-                        }
-                        if !appState.helperSupportsRuleSetIntervalUpdate {
-                            let ver = appState.helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
-                            return L10n.f("settings.ruleset.auto_update.help_helper_outdated", ver)
-                        }
-                        if !appState.isViewingManagedRuleSetConfig {
-                            return L10n.t("settings.ruleset.auto_update.help_unmanaged_config")
-                        }
-                        if report.remoteCount == 0 {
-                            return L10n.t("settings.ruleset.auto_update.help_no_remote")
-                        }
-                        if appState.isDaemonBusy {
-                            return L10n.t("settings.ruleset.auto_update.help_busy")
-                        }
-                        return L10n.t("settings.ruleset.auto_update.help")
-                    }()
-
                     HStack(spacing: 6) {
                         statTile(title: countTile.title, value: countTile.value, tokens: tokens)
-                        if canEditRuleSetInterval {
-                            Menu {
-                                ForEach(RuleSetUpdateIntervalPreset.allCases) { preset in
-                                    let isCurrentPreset = report.hasUniformRemoteUpdateInterval
-                                        && report.dominantRemoteUpdateInterval == preset.rawValue
-                                    Toggle(
-                                        isOn: Binding(
-                                            get: { isCurrentPreset },
-                                            set: { _ in
-                                                guard !isCurrentPreset else { return }
-                                                Task { await appState.setRuleSetUpdateInterval(preset.rawValue) }
-                                            }
-                                        )
-                                    ) {
-                                        Text(preset.localizedTitle())
-                                    }
-                                }
-                            } label: {
-                                statTile(
-                                    title: L10n.t("settings.ruleset.auto_update"),
-                                    value: autoUpdateValue,
-                                    tokens: tokens,
-                                    trailingChevron: true
-                                )
-                            }
-                            .menuStyle(.borderlessButton)
-                            .menuIndicator(.hidden)
-                            .frame(maxWidth: .infinity)
-                            .help(autoUpdateHelp)
-                        } else {
-                            statTile(title: L10n.t("settings.ruleset.auto_update"), value: autoUpdateValue, tokens: tokens)
-                                .help(autoUpdateHelp)
-                        }
+                        statTile(title: L10n.t("settings.ruleset.auto_update"), value: autoUpdateValue, tokens: tokens)
                         statTile(title: "cache.db", value: cacheValue, tokens: tokens)
                             .help(cacheHelp)
                     }
@@ -2115,7 +2057,7 @@ struct SettingsView: View {
                         .foregroundStyle(tokens.secondaryText)
                 }
 
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .center, spacing: 10) {
                     Button {
                         Task { await appState.performRuleSetRefresh() }
                     } label: {
@@ -2135,6 +2077,87 @@ struct SettingsView: View {
                     .disabled(!appState.helperInstalled || appState.isDaemonBusy)
                     .opacity((!appState.helperInstalled || appState.isDaemonBusy) ? 0.45 : 1.0)
                     .help(L10n.t("settings.ruleset.refresh_now.help"))
+
+                    if let report = appState.ruleSetReport, report.remoteCount > 0 {
+                        let nonPresetTag = "__current_custom__"
+                        let canEditRuleSetInterval = appState.helperInstalled
+                            && appState.helperSupportsRuleSetIntervalUpdate
+                            && appState.isViewingManagedRuleSetConfig
+                            && !appState.isDaemonBusy
+
+                        let autoUpdateHelp: String = {
+                            if !appState.helperInstalled {
+                                return L10n.t("settings.ruleset.auto_update.help_no_helper")
+                            }
+                            if !appState.helperSupportsRuleSetIntervalUpdate {
+                                let ver = appState.helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
+                                return L10n.f("settings.ruleset.auto_update.help_helper_outdated", ver)
+                            }
+                            if !appState.isViewingManagedRuleSetConfig {
+                                return L10n.t("settings.ruleset.auto_update.help_unmanaged_config")
+                            }
+                            if appState.isDaemonBusy {
+                                return L10n.t("settings.ruleset.auto_update.help_busy")
+                            }
+                            return L10n.t("settings.ruleset.auto_update.help")
+                        }()
+
+                        let matchedPresetRawValue: String? = {
+                            guard report.hasUniformRemoteUpdateInterval,
+                                  let dominant = report.dominantRemoteUpdateInterval,
+                                  RuleSetUpdateIntervalPreset(rawValue: dominant) != nil else {
+                                return nil
+                            }
+                            return dominant
+                        }()
+
+                        let customOptionLabel: String? = {
+                            guard matchedPresetRawValue == nil else { return nil }
+                            if let dominant = report.dominantRemoteUpdateInterval {
+                                let formatted = RuleSetInspector.formatUpdateInterval(dominant)
+                                return report.hasUniformRemoteUpdateInterval
+                                    ? formatted
+                                    : L10n.f("settings.ruleset.interval_mixed_option", formatted)
+                            }
+                            return L10n.t("settings.ruleset.interval_unspecified")
+                        }()
+
+                        let intervalSelection = Binding<String>(
+                            get: { matchedPresetRawValue ?? nonPresetTag },
+                            set: { newValue in
+                                guard canEditRuleSetInterval, newValue != nonPresetTag else { return }
+                                let isAlreadyUniformTarget = report.hasUniformRemoteUpdateInterval
+                                    && report.dominantRemoteUpdateInterval == newValue
+                                guard !isAlreadyUniformTarget else { return }
+                                Task { await appState.setRuleSetUpdateInterval(newValue) }
+                            }
+                        )
+
+                        HStack(spacing: 5) {
+                            Text(L10n.t("settings.ruleset.interval_label"))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(tokens.secondaryText)
+                                .lineLimit(1)
+
+                            Picker("", selection: intervalSelection) {
+                                if let customOptionLabel {
+                                    Text(customOptionLabel)
+                                        .tag(nonPresetTag)
+                                    Divider()
+                                }
+                                ForEach(RuleSetUpdateIntervalPreset.allCases) { preset in
+                                    Text(preset.localizedTitle())
+                                        .tag(preset.rawValue)
+                                }
+                            }
+                            .labelsHidden()
+                            .pickerStyle(.menu)
+                            .controlSize(.small)
+                            .fixedSize()
+                            .disabled(!canEditRuleSetInterval)
+                        }
+                        .help(autoUpdateHelp)
+                    }
 
                     Spacer(minLength: 6)
 
@@ -3407,29 +3430,16 @@ struct SettingsView: View {
             }
     }
 
-    private func statTile(
-        title: String,
-        value: String,
-        tokens: PanelThemeTokens,
-        trailingChevron: Bool = false
-    ) -> some View {
-        HStack(alignment: .center, spacing: 4) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(tokens.secondaryText)
-                Text(value)
-                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(tokens.primaryText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
-            if trailingChevron {
-                Spacer(minLength: 2)
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9, weight: .medium))
-                    .foregroundStyle(tokens.secondaryText.opacity(0.75))
-            }
+    private func statTile(title: String, value: String, tokens: PanelThemeTokens) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 9.5, weight: .medium))
+                .foregroundStyle(tokens.secondaryText)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(tokens.primaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -3439,7 +3449,6 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(tokens.hairline, lineWidth: 0.5)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func settingsToggleRow(
