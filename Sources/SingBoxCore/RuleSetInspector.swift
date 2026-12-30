@@ -66,6 +66,60 @@ public struct RuleSetInspectionReport: Equatable, Codable, Sendable {
         entries.count - remoteCount
     }
 
+    public var hasMixedTypes: Bool {
+        remoteCount > 0 && localCount > 0
+    }
+
+    /// Most frequent non-empty `updateInterval` across remote rule-sets.
+    /// Ties are broken stably by first appearance order in `entries`.
+    public var dominantRemoteUpdateInterval: String? {
+        var counts: [String: Int] = [:]
+        var firstSeenOrder: [String] = []
+        for entry in entries where entry.isRemote {
+            guard let normalized = entry.updateInterval?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !normalized.isEmpty else {
+                continue
+            }
+            if counts[normalized] == nil {
+                firstSeenOrder.append(normalized)
+            }
+            counts[normalized, default: 0] += 1
+        }
+
+        var bestValue: String?
+        var bestCount = 0
+        for value in firstSeenOrder {
+            let count = counts[value] ?? 0
+            if count > bestCount {
+                bestCount = count
+                bestValue = value
+            }
+        }
+        return bestValue
+    }
+
+    /// True when at least one remote rule-set exists and every remote rule-set shares
+    /// `dominantRemoteUpdateInterval` with no missing or differing intervals.
+    public var hasUniformRemoteUpdateInterval: Bool {
+        guard let dominant = dominantRemoteUpdateInterval else { return false }
+        let remoteEntries = entries.filter(\.isRemote)
+        guard !remoteEntries.isEmpty else { return false }
+        return remoteEntries.allSatisfy { entry in
+            entry.updateInterval?.trimmingCharacters(in: .whitespacesAndNewlines) == dominant
+        }
+    }
+
+    /// True only for remote entries whose own non-empty `updateInterval` differs from `dominantRemoteUpdateInterval`.
+    public func isNonDefaultInterval(for entry: RuleSetEntry) -> Bool {
+        guard entry.isRemote,
+              let dominant = dominantRemoteUpdateInterval,
+              let normalized = entry.updateInterval?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !normalized.isEmpty else {
+            return false
+        }
+        return normalized != dominant
+    }
+
     public init(
         configPath: String,
         entries: [RuleSetEntry],
@@ -95,6 +149,33 @@ public enum RuleSetInspectorError: Error, LocalizedError, Equatable, Sendable {
 
 /// Strictly read-only inspector for sing-box `route.rule_set` and `experimental.cache_file` (`cache.db`).
 public enum RuleSetInspector {
+    /// Formats a sing-box `update_interval` token (e.g. `"3d"`, `"24h"`, `"30m"`, `"1d12h"`)
+    /// into a concise human-readable label in the requested language (`zh-Hans` or `en`).
+    public static func formatUpdateInterval(_ raw: String, languageCode: String = L10n.effectiveCode) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        if trimmed.count >= 2,
+           let unit = trimmed.last?.lowercased().first {
+            let digits = String(trimmed.dropLast())
+            if !digits.isEmpty, digits.allSatisfy(\.isASCII), digits.allSatisfy(\.isNumber) {
+                switch unit {
+                case "d":
+                    return L10n.f("ruleset.interval.every_days", languageCode: languageCode, digits)
+                case "h":
+                    return L10n.f("ruleset.interval.every_hours", languageCode: languageCode, digits)
+                case "m":
+                    return L10n.f("ruleset.interval.every_minutes", languageCode: languageCode, digits)
+                case "s":
+                    return L10n.f("ruleset.interval.every_seconds", languageCode: languageCode, digits)
+                default:
+                    break
+                }
+            }
+        }
+        return L10n.f("ruleset.interval.every_raw", languageCode: languageCode, trimmed)
+    }
+
     public static func inspect(path rawPath: String, fileManager: FileManager = .default) throws -> RuleSetInspectionReport {
         let expanded = (rawPath as NSString).expandingTildeInPath
         var isDirectory: ObjCBool = false

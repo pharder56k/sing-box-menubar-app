@@ -1924,17 +1924,62 @@ struct SettingsView: View {
                 }
 
                 if let report = appState.ruleSetReport {
+                    let countTile: (title: String, value: String) = {
+                        if report.hasMixedTypes {
+                            return (
+                                L10n.t("settings.ruleset.mixed_rules"),
+                                L10n.f("settings.ruleset.mixed_count_value", report.remoteCount, report.localCount)
+                            )
+                        } else if report.remoteCount > 0 {
+                            return (L10n.t("settings.ruleset.remote_rules"), "\(report.remoteCount)")
+                        } else if report.localCount > 0 {
+                            return (L10n.t("settings.ruleset.local_rules"), "\(report.localCount)")
+                        } else {
+                            return (L10n.t("settings.ruleset.mixed_rules"), "0")
+                        }
+                    }()
+
+                    let autoUpdateValue: String = {
+                        guard let dominant = report.dominantRemoteUpdateInterval else {
+                            return "—"
+                        }
+                        let formatted = RuleSetInspector.formatUpdateInterval(dominant)
+                        return report.hasUniformRemoteUpdateInterval
+                            ? formatted
+                            : L10n.f("settings.ruleset.auto_update_mixed", formatted)
+                    }()
+
+                    let cacheValue: String = {
+                        guard report.cacheFile.exists else {
+                            return report.cacheFile.enabled
+                                ? L10n.t("settings.ruleset.cache_not_generated")
+                                : L10n.t("settings.ruleset.cache_disabled")
+                        }
+                        let sizeText = report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) }
+                            ?? L10n.t("settings.ruleset.cache_present")
+                        if let modified = report.cacheFile.lastModified {
+                            return "\(sizeText) · \(Self.compactCacheTimestamp(from: modified))"
+                        }
+                        return sizeText
+                    }()
+
+                    let cacheHelp: String = {
+                        if let modified = report.cacheFile.lastModified {
+                            return L10n.f(
+                                "settings.ruleset.cache_path_time_help",
+                                report.cacheFile.resolvedPath,
+                                Self.exactCacheTimestamp(from: modified)
+                            )
+                        }
+                        return L10n.f("settings.ruleset.cache_path_help", report.cacheFile.resolvedPath)
+                    }()
+
                     HStack(spacing: 6) {
-                        statTile(title: L10n.t("settings.ruleset.remote_srs"), value: "\(report.remoteCount)", tokens: tokens)
-                        statTile(title: L10n.t("settings.ruleset.local_rules"), value: "\(report.localCount)", tokens: tokens)
-                        statTile(
-                            title: "cache.db",
-                            value: report.cacheFile.exists
-                                ? (report.cacheFile.fileSizeBytes.map { SpeedSmoother.formatByteCount($0) } ?? L10n.t("settings.ruleset.cache_present"))
-                                : (report.cacheFile.enabled ? L10n.t("settings.ruleset.cache_not_generated") : L10n.t("settings.ruleset.cache_disabled")),
-                            tokens: tokens
-                        )
-                        .help(L10n.f("settings.ruleset.cache_path_help", report.cacheFile.resolvedPath))
+                        statTile(title: countTile.title, value: countTile.value, tokens: tokens)
+                        statTile(title: L10n.t("settings.ruleset.auto_update"), value: autoUpdateValue, tokens: tokens)
+                            .help(L10n.t("settings.ruleset.auto_update.help"))
+                        statTile(title: "cache.db", value: cacheValue, tokens: tokens)
+                            .help(cacheHelp)
                     }
 
                     if report.entries.isEmpty {
@@ -1955,19 +2000,30 @@ struct SettingsView: View {
                                         .lineLimit(1)
                                         .truncationMode(.tail)
                                     Spacer(minLength: 4)
-                                    Text(entry.type)
-                                        .font(.system(size: 9, weight: .semibold))
-                                        .padding(.horizontal, 4.5)
-                                        .padding(.vertical, 1)
-                                        .background(
-                                            (entry.isRemote ? tokens.downloadAccent : tokens.secondaryText).opacity(0.14),
-                                            in: RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                        )
-                                        .foregroundStyle(entry.isRemote ? tokens.downloadAccent : tokens.secondaryText)
-                                    Text(entry.updateInterval.map { "\($0)" } ?? entry.format)
-                                        .font(.system(size: 9.5, design: .monospaced))
-                                        .foregroundStyle(tokens.secondaryText)
-                                        .frame(width: 46, alignment: .trailing)
+                                    if report.hasMixedTypes {
+                                        Text(entry.type)
+                                            .font(.system(size: 9, weight: .semibold))
+                                            .padding(.horizontal, 4.5)
+                                            .padding(.vertical, 1)
+                                            .background(
+                                                (entry.isRemote ? tokens.downloadAccent : tokens.secondaryText).opacity(0.14),
+                                                in: RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                            )
+                                            .foregroundStyle(entry.isRemote ? tokens.downloadAccent : tokens.secondaryText)
+                                    }
+                                    if report.isNonDefaultInterval(for: entry),
+                                       let customInterval = entry.updateInterval?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       !customInterval.isEmpty {
+                                        Text("↻ \(customInterval)")
+                                            .font(.system(size: 9.5, design: .monospaced))
+                                            .foregroundStyle(tokens.secondaryText)
+                                            .help(
+                                                L10n.f(
+                                                    "settings.ruleset.custom_interval.help",
+                                                    RuleSetInspector.formatUpdateInterval(customInterval)
+                                                )
+                                            )
+                                    }
                                 }
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4.5)
@@ -2002,17 +2058,44 @@ struct SettingsView: View {
                         .foregroundStyle(tokens.secondaryText)
                 }
 
-                Button {
-                    Task { await appState.performRuleSetRefresh() }
-                } label: {
-                    Text(appState.isDaemonBusy ? L10n.t("settings.daemon.running_op") : L10n.t("settings.ruleset.refresh_now"))
+                HStack(alignment: .center, spacing: 8) {
+                    Button {
+                        Task { await appState.performRuleSetRefresh() }
+                    } label: {
+                        HStack(spacing: 5) {
+                            if appState.isDaemonBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.68)
+                                    .frame(width: 11, height: 11)
+                            }
+                            Text(appState.isDaemonBusy ? L10n.t("settings.ruleset.refreshing") : L10n.t("settings.ruleset.refresh_now"))
+                        }
+                    }
+                    .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .focusEffectDisabled()
+                    .disabled(!appState.helperInstalled || appState.isDaemonBusy)
+                    .opacity((!appState.helperInstalled || appState.isDaemonBusy) ? 0.45 : 1.0)
+                    .help(L10n.t("settings.ruleset.refresh_now.help"))
+
+                    Spacer(minLength: 6)
+
+                    if let cache = appState.ruleSetReport?.cacheFile,
+                       cache.exists,
+                       let modified = cache.lastModified {
+                        let ts = Self.compactCacheTimestamp(from: modified)
+                        let statusText = Calendar.current.isDateInToday(modified)
+                            ? L10n.f("settings.ruleset.last_refreshed_today", ts)
+                            : L10n.f("settings.ruleset.last_refreshed_other_day", ts)
+                        Text(statusText)
+                            .font(.system(size: 10))
+                            .monospacedDigit()
+                            .foregroundStyle(tokens.secondaryText)
+                            .lineLimit(1)
+                            .help(Self.exactCacheTimestamp(from: modified))
+                    }
                 }
-                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
-                .font(.system(size: 10.5, weight: .medium))
-                .focusEffectDisabled()
-                .disabled(!appState.helperInstalled || appState.isDaemonBusy)
-                .opacity((!appState.helperInstalled || appState.isDaemonBusy) ? 0.45 : 1.0)
-                .help(L10n.t("settings.ruleset.refresh_now.help"))
             }
         }
     }
@@ -2710,6 +2793,20 @@ struct SettingsView: View {
         formatter.locale = L10n.effectiveLocale
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    private static func compactCacheTimestamp(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "MM/dd HH:mm"
+        return formatter.string(from: date)
+    }
+
+    private static func exactCacheTimestamp(from date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return formatter.string(from: date)
     }
 
     // MARK: - Tab 4: 订阅与流量 (.subscription)
