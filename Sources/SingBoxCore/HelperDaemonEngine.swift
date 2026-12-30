@@ -2354,9 +2354,10 @@ public actor HelperDaemonEngine {
             )
         }
 
-        // 8. Atomically swap the new app into place; rollback from backup on failure.
+        // 8. Atomically swap the new app into place; defer cleanup of `.old` bundles
+        //    and `app-swap-state.json` until step 9 (helper install) also commits.
         do {
-            try atomicSwapApp(newAppURL: stagingAppURL, currentAppURL: currentAppURL)
+            try atomicSwapApp(newAppURL: stagingAppURL, currentAppURL: currentAppURL, deferCleanup: true)
             steps.append("app_swapped")
         } catch {
             try? fm.removeItem(at: stagingAppURL)
@@ -2375,16 +2376,9 @@ public actor HelperDaemonEngine {
             )
         }
 
-        if let installedInfo = AppUpdateService.readBundleInfo(atAppURL: currentAppURL),
-           installedInfo.identifier == AppUpdateService.bundleIdentifier {
-            let fm = FileManager.default
-            let oldApps = ((try? fm.contentsOfDirectory(at: URL(fileURLWithPath: "/Applications", isDirectory: true), includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
-            for old in oldApps { try? fm.removeItem(at: old) }
-            try? fm.removeItem(at: URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups/app-swap-state.json"))
-        }
-
         // 9. Replace the helper binary only when it changed; back up the old helper first.
+        //    `newHelperURL` lives inside root-owned `rootStagingDir`, which is kept intact
+        //    until the outer `defer` runs on function exit.
         var helperBackupURL: URL?
         if helperChanged {
             do {
@@ -2406,6 +2400,10 @@ public actor HelperDaemonEngine {
                 if let helperBackupURL, fm.fileExists(atPath: helperBackupURL.path) {
                     _ = try? installHelperBinary(from: helperBackupURL)
                 }
+                // Only clean up `.SingBoxMenuBar.app.old.*` and `app-swap-state.json`
+                // if rollback left a trusted live app; otherwise keep them so startup
+                // recovery can restore the previous bundle on next daemon launch.
+                Self.cleanupAppSwapArtifacts(currentAppURL: currentAppURL, stateDirectory: appBackupsDir)
                 return .failure(
                     code: .appUpdateFailed,
                     message: L10n.f("helper_daemon.app_update_helper_failed", error.localizedDescription),
@@ -2416,11 +2414,14 @@ public actor HelperDaemonEngine {
             }
         }
 
-        // 9b. Best-effort cleanup of the isolated root staging directory now that
-        //     the install committed (the outer defer also guarantees cleanup on any exit).
-        try? fm.removeItem(at: rootStagingDir)
+        // 9b. Both app swap and (if needed) helper replacement have committed;
+        //     now remove displaced `.SingBoxMenuBar.app.old.*` bundles and swap state.
+        Self.cleanupAppSwapArtifacts(currentAppURL: currentAppURL, stateDirectory: appBackupsDir)
 
         // 10. Schedule a delayed daemon restart AFTER the response is written (never block the reply).
+        //     `installHelperBinary(from: newHelperURL)` already persisted the binary synchronously
+        //     via `ditto` + atomic `rename` to `HelperConstants.installedHelperPath`, so the
+        //     launchd kickstart does not depend on `rootStagingDir` (cleaned by the outer `defer`).
         if helperChanged {
             scheduleDelayedDaemonRestart()
             steps.append("daemon_restart_scheduled")
@@ -2701,25 +2702,30 @@ public actor HelperDaemonEngine {
         try dittoCopyRootOwned(from: backup, to: destination)
     }
 
-    private func atomicSwapApp(newAppURL: URL, currentAppURL: URL) throws {
+    private func atomicSwapApp(newAppURL: URL, currentAppURL: URL, deferCleanup: Bool = false) throws {
         let backupDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-backups", isDirectory: true)
         let backupAppURL = backupDir.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
         try Self.swapInstalledApp(
             newAppURL: newAppURL,
             currentAppURL: currentAppURL,
             backupAppURL: backupAppURL,
-            stateDirectory: backupDir
+            stateDirectory: backupDir,
+            deferCleanup: deferCleanup
         )
     }
 
     /// Swaps `newAppURL` into `currentAppURL` through `prepared → oldMoved → newMoved → verified`.
-    /// State is removed only after a successful rollback or a verified swap. A failed rollback
-    /// leaves the state file, the displaced previous bundle, and `backupAppURL` in place.
+    /// When `deferCleanup` is `false` (default), state and the displaced bundle are removed as soon
+    /// as the swap is verified. When `deferCleanup` is `true`, callers defer cleanup via
+    /// `cleanupAppSwapArtifacts(currentAppURL:stateDirectory:)` until post-swap steps (e.g. helper
+    /// binary replacement) also commit. A failed rollback always leaves the state file, the displaced
+    /// previous bundle, and `backupAppURL` in place.
     static func swapInstalledApp(
         newAppURL: URL,
         currentAppURL: URL,
         backupAppURL: URL,
-        stateDirectory: URL
+        stateDirectory: URL,
+        deferCleanup: Bool = false
     ) throws {
         let fm = FileManager.default
         if !fm.fileExists(atPath: currentAppURL.path) {
@@ -2782,8 +2788,27 @@ public actor HelperDaemonEngine {
             throw StagedAppPathError.bundleInfoMissing(currentAppURL.path)
         }
         try writePhase("verified")
-        try? fm.removeItem(at: oldURL)
-        try? fm.removeItem(at: stateURL)
+        if !deferCleanup {
+            try? fm.removeItem(at: oldURL)
+            try? fm.removeItem(at: stateURL)
+        }
+    }
+
+    /// Removes displaced `.SingBoxMenuBar.app.old.*` bundles and `app-swap-state.json`
+    /// only when `currentAppURL` holds a trusted SingBoxMenuBar bundle.
+    static func cleanupAppSwapArtifacts(
+        currentAppURL: URL,
+        stateDirectory: URL
+    ) {
+        guard isTrustedMenuBarApp(at: currentAppURL) else { return }
+        let fm = FileManager.default
+        let applicationsDir = currentAppURL.deletingLastPathComponent()
+        let oldApps = ((try? fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+        for old in oldApps {
+            try? fm.removeItem(at: old)
+        }
+        try? fm.removeItem(at: stateDirectory.appendingPathComponent("app-swap-state.json"))
     }
 
     static func isTrustedMenuBarApp(at appURL: URL) -> Bool {
@@ -2853,8 +2878,12 @@ public actor HelperDaemonEngine {
 
         switch state["phase"] {
         case "verified":
-            if let old { try? fm.removeItem(at: old) }
-            clearState()
+            if isTrustedMenuBarApp(at: current) {
+                if let old { try? fm.removeItem(at: old) }
+                clearState()
+            } else if restoreFirstAvailable() {
+                clearState()
+            }
         case "prepared":
             // Crash before the first rename: the live app is still the original.
             if isTrustedMenuBarApp(at: current) {

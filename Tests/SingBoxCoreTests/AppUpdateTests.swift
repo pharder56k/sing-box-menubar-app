@@ -672,6 +672,69 @@ struct AppUpdateTests {
         #expect(!fm.fileExists(atPath: rootStagingDir.path))
     }
 
+    @Test("Deferred swap cleanup preserves recovery artifacts when step 9 rollback fails and cleans them on commit")
+    func deferredSwapCleanupPreservesRecoveryStateAndCleansOnCommit() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sb-deferred-cleanup-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let applicationsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let backupDir = root.appendingPathComponent("app-backups", isDirectory: true)
+        try fm.createDirectory(at: applicationsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        let currentAppURL = applicationsDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let backupAppURL = backupDir.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        let stagingAppURL = HelperDaemonEngine.targetStagingAppURL(for: currentAppURL)
+        let stateURL = backupDir.appendingPathComponent("app-swap-state.json")
+
+        try writeMenuBarApp(at: currentAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.10")
+        try writeMenuBarApp(at: backupAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.10")
+        try writeMenuBarApp(at: stagingAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.11")
+
+        // Step 8 with deferCleanup keeps displaced `.old` bundle and swap state until step 9 finishes.
+        try HelperDaemonEngine.swapInstalledApp(
+            newAppURL: stagingAppURL,
+            currentAppURL: currentAppURL,
+            backupAppURL: backupAppURL,
+            stateDirectory: backupDir,
+            deferCleanup: true
+        )
+        #expect(fm.fileExists(atPath: stateURL.path))
+        let oldAfterSwap = try fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix(".SingBoxMenuBar.app.old.") }
+        #expect(oldAfterSwap.count == 1)
+
+        // Simulate step 9 failing AND restoreAppFromBackup leaving a missing/untrusted live app:
+        // cleanupAppSwapArtifacts must NOT drop `.old` or `app-swap-state.json`.
+        try fm.removeItem(at: currentAppURL)
+        HelperDaemonEngine.cleanupAppSwapArtifacts(currentAppURL: currentAppURL, stateDirectory: backupDir)
+        #expect(fm.fileExists(atPath: stateURL.path))
+        #expect(fm.fileExists(atPath: oldAfterSwap[0].path))
+
+        // Startup recovery must restore the previous bundle from `.old` and clear state.
+        HelperDaemonEngine.recoverInterruptedAppSwapIfNeeded(applicationsDir: applicationsDir, backupDir: backupDir)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: currentAppURL)?.shortVersion == "0.6.10")
+        #expect(!fm.fileExists(atPath: stateURL.path))
+        #expect(!fm.fileExists(atPath: oldAfterSwap[0].path))
+
+        // Now simulate a full commit (step 8 + step 9 succeed): cleanupAppSwapArtifacts removes both.
+        try writeMenuBarApp(at: stagingAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.11")
+        try HelperDaemonEngine.swapInstalledApp(
+            newAppURL: stagingAppURL,
+            currentAppURL: currentAppURL,
+            backupAppURL: backupAppURL,
+            stateDirectory: backupDir,
+            deferCleanup: true
+        )
+        #expect(fm.fileExists(atPath: stateURL.path))
+        HelperDaemonEngine.cleanupAppSwapArtifacts(currentAppURL: currentAppURL, stateDirectory: backupDir)
+        #expect(AppUpdateService.readBundleInfo(atAppURL: currentAppURL)?.shortVersion == "0.6.11")
+        #expect(!fm.fileExists(atPath: stateURL.path))
+        let remaining = try fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)
+        #expect(remaining.map(\.lastPathComponent) == ["SingBoxMenuBar.app"])
+    }
+
     // MARK: - Helper version gating (outdated-daemon upgrade)
 
     @Test("Helper version: 0.4.4/0.5.1/0.6.9/0.6.10 daemon needs upgrade to bundled 0.6.11; current/newer do not")
