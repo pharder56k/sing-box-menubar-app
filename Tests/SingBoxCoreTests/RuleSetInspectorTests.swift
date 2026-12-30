@@ -77,4 +77,107 @@ struct RuleSetInspectorTests {
             _ = try RuleSetInspector.inspect(path: "/nonexistent/sing-box/config.json")
         }
     }
+
+    @Test("Computes uniform 3d remote interval and non-mixed type flags")
+    func uniformRemoteIntervals() {
+        let entries = [
+            RuleSetEntry(tag: "geosite-cn", type: "remote", format: "binary", updateInterval: "3d"),
+            RuleSetEntry(tag: "geoip-cn", type: "remote", format: "binary", updateInterval: " 3d "),
+            RuleSetEntry(tag: "geosite-ads", type: "remote", format: "binary", updateInterval: "3d"),
+        ]
+        let report = RuleSetInspectionReport(
+            configPath: "/tmp/config.json",
+            entries: entries,
+            cacheFile: CacheFileInspection(enabled: true, resolvedPath: "/tmp/cache.db", exists: true, fileSizeBytes: 1024, lastModified: Date())
+        )
+
+        #expect(report.remoteCount == 3)
+        #expect(report.localCount == 0)
+        #expect(report.hasMixedTypes == false)
+        #expect(report.dominantRemoteUpdateInterval == "3d")
+        #expect(report.hasUniformRemoteUpdateInterval == true)
+        for entry in entries {
+            #expect(report.isNonDefaultInterval(for: entry) == false)
+        }
+    }
+
+    @Test("Computes dominant interval, tie-breaking, mixed intervals, and non-default entries")
+    func mixedRemoteIntervalsAndTypes() {
+        let e1 = RuleSetEntry(tag: "geosite-cn", type: "remote", format: "binary", updateInterval: "3d")
+        let e2 = RuleSetEntry(tag: "geoip-cn", type: "remote", format: "binary", updateInterval: "3d")
+        let e3 = RuleSetEntry(tag: "geosite-fast", type: "remote", format: "binary", updateInterval: "1d")
+        let e4 = RuleSetEntry(tag: "geosite-nil", type: "remote", format: "binary", updateInterval: nil)
+        let e5 = RuleSetEntry(tag: "local-custom", type: "local", format: "source", updateInterval: "12h")
+        let report = RuleSetInspectionReport(
+            configPath: "/tmp/config.json",
+            entries: [e1, e2, e3, e4, e5],
+            cacheFile: CacheFileInspection(enabled: true, resolvedPath: "/tmp/cache.db", exists: false, fileSizeBytes: nil, lastModified: nil)
+        )
+
+        #expect(report.remoteCount == 4)
+        #expect(report.localCount == 1)
+        #expect(report.hasMixedTypes == true)
+        #expect(report.dominantRemoteUpdateInterval == "3d")
+        #expect(report.hasUniformRemoteUpdateInterval == false)
+        #expect(report.isNonDefaultInterval(for: e1) == false)
+        #expect(report.isNonDefaultInterval(for: e2) == false)
+        #expect(report.isNonDefaultInterval(for: e3) == true)
+        #expect(report.isNonDefaultInterval(for: e4) == false)
+        #expect(report.isNonDefaultInterval(for: e5) == false)
+
+        // Tie-breaking preserves first appearance order
+        let tieReport = RuleSetInspectionReport(
+            configPath: "/tmp/config.json",
+            entries: [
+                RuleSetEntry(tag: "a", type: "remote", format: "binary", updateInterval: "12h"),
+                RuleSetEntry(tag: "b", type: "remote", format: "binary", updateInterval: "3d"),
+            ],
+            cacheFile: CacheFileInspection(enabled: false, resolvedPath: "/tmp/cache.db", exists: false, fileSizeBytes: nil, lastModified: nil)
+        )
+        #expect(tieReport.dominantRemoteUpdateInterval == "12h")
+        #expect(tieReport.hasUniformRemoteUpdateInterval == false)
+        #expect(tieReport.isNonDefaultInterval(for: tieReport.entries[0]) == false)
+        #expect(tieReport.isNonDefaultInterval(for: tieReport.entries[1]) == true)
+    }
+
+    @Test("Handles all-local rule-sets with no remote update interval")
+    func allLocalRuleSets() {
+        let localOnly = [
+            RuleSetEntry(tag: "local-a", type: "local", format: "binary"),
+            RuleSetEntry(tag: "local-b", type: "local", format: "source", updateInterval: "1d"),
+        ]
+        let report = RuleSetInspectionReport(
+            configPath: "/tmp/config.json",
+            entries: localOnly,
+            cacheFile: CacheFileInspection(enabled: false, resolvedPath: "/tmp/cache.db", exists: false, fileSizeBytes: nil, lastModified: nil)
+        )
+
+        #expect(report.remoteCount == 0)
+        #expect(report.localCount == 2)
+        #expect(report.hasMixedTypes == false)
+        #expect(report.dominantRemoteUpdateInterval == nil)
+        #expect(report.hasUniformRemoteUpdateInterval == false)
+        for entry in localOnly {
+            #expect(report.isNonDefaultInterval(for: entry) == false)
+        }
+    }
+
+    @Test("Formats update intervals cleanly in zh-Hans and en")
+    func formatsUpdateIntervalsBilingually() {
+        L10n.withLanguage(.zhHans) {
+            #expect(RuleSetInspector.formatUpdateInterval("3d") == "每 3 天")
+            #expect(RuleSetInspector.formatUpdateInterval("24h") == "每 24 小时")
+            #expect(RuleSetInspector.formatUpdateInterval("30m") == "每 30 分钟")
+            #expect(RuleSetInspector.formatUpdateInterval("1d12h") == "每 1d12h")
+            #expect(RuleSetInspector.formatUpdateInterval("  ") == "")
+        }
+
+        L10n.withLanguage(.en) {
+            #expect(RuleSetInspector.formatUpdateInterval("3d") == "Every 3d")
+            #expect(RuleSetInspector.formatUpdateInterval("24h") == "Every 24h")
+            #expect(RuleSetInspector.formatUpdateInterval("30m") == "Every 30m")
+            #expect(RuleSetInspector.formatUpdateInterval("1d12h") == "Every 1d12h")
+            #expect(RuleSetInspector.formatUpdateInterval("  ") == "")
+        }
+    }
 }

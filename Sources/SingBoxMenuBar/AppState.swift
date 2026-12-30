@@ -1142,6 +1142,12 @@ final class AppState {
             try? await Task.sleep(for: .milliseconds(700))
             await refreshRuleSetInspection()
             reconnect()
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(1500))
+                guard let self, !Task.isCancelled, !self.isSystemSleeping else { return }
+                await self.refreshHelperStatus()
+                await self.refreshRuleSetInspection()
+            }
         } catch let err as HelperClientError {
             handleDaemonClientError(err)
             await refreshHelperStatus()
