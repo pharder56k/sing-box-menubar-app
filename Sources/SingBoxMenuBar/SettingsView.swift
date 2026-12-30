@@ -1974,10 +1974,67 @@ struct SettingsView: View {
                         return L10n.f("settings.ruleset.cache_path_help", report.cacheFile.resolvedPath)
                     }()
 
+                    let canEditRuleSetInterval = appState.helperInstalled
+                        && appState.helperSupportsRuleSetIntervalUpdate
+                        && appState.isViewingManagedRuleSetConfig
+                        && report.remoteCount > 0
+                        && !appState.isDaemonBusy
+
+                    let autoUpdateHelp: String = {
+                        if !appState.helperInstalled {
+                            return L10n.t("settings.ruleset.auto_update.help_no_helper")
+                        }
+                        if !appState.helperSupportsRuleSetIntervalUpdate {
+                            let ver = appState.helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
+                            return L10n.f("settings.ruleset.auto_update.help_helper_outdated", ver)
+                        }
+                        if !appState.isViewingManagedRuleSetConfig {
+                            return L10n.t("settings.ruleset.auto_update.help_unmanaged_config")
+                        }
+                        if report.remoteCount == 0 {
+                            return L10n.t("settings.ruleset.auto_update.help_no_remote")
+                        }
+                        if appState.isDaemonBusy {
+                            return L10n.t("settings.ruleset.auto_update.help_busy")
+                        }
+                        return L10n.t("settings.ruleset.auto_update.help")
+                    }()
+
                     HStack(spacing: 6) {
                         statTile(title: countTile.title, value: countTile.value, tokens: tokens)
-                        statTile(title: L10n.t("settings.ruleset.auto_update"), value: autoUpdateValue, tokens: tokens)
-                            .help(L10n.t("settings.ruleset.auto_update.help"))
+                        if canEditRuleSetInterval {
+                            Menu {
+                                ForEach(RuleSetUpdateIntervalPreset.allCases) { preset in
+                                    let isCurrentPreset = report.hasUniformRemoteUpdateInterval
+                                        && report.dominantRemoteUpdateInterval == preset.rawValue
+                                    Toggle(
+                                        isOn: Binding(
+                                            get: { isCurrentPreset },
+                                            set: { _ in
+                                                guard !isCurrentPreset else { return }
+                                                Task { await appState.setRuleSetUpdateInterval(preset.rawValue) }
+                                            }
+                                        )
+                                    ) {
+                                        Text(preset.localizedTitle())
+                                    }
+                                }
+                            } label: {
+                                statTile(
+                                    title: L10n.t("settings.ruleset.auto_update"),
+                                    value: autoUpdateValue,
+                                    tokens: tokens,
+                                    trailingChevron: true
+                                )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .frame(maxWidth: .infinity)
+                            .help(autoUpdateHelp)
+                        } else {
+                            statTile(title: L10n.t("settings.ruleset.auto_update"), value: autoUpdateValue, tokens: tokens)
+                                .help(autoUpdateHelp)
+                        }
                         statTile(title: "cache.db", value: cacheValue, tokens: tokens)
                             .help(cacheHelp)
                     }
@@ -3350,16 +3407,29 @@ struct SettingsView: View {
             }
     }
 
-    private func statTile(title: String, value: String, tokens: PanelThemeTokens) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 9.5, weight: .medium))
-                .foregroundStyle(tokens.secondaryText)
-            Text(value)
-                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(tokens.primaryText)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
+    private func statTile(
+        title: String,
+        value: String,
+        tokens: PanelThemeTokens,
+        trailingChevron: Bool = false
+    ) -> some View {
+        HStack(alignment: .center, spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(tokens.secondaryText)
+                Text(value)
+                    .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(tokens.primaryText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            if trailingChevron {
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(tokens.secondaryText.opacity(0.75))
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
@@ -3369,6 +3439,7 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(tokens.hairline, lineWidth: 0.5)
         )
+        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     private func settingsToggleRow(

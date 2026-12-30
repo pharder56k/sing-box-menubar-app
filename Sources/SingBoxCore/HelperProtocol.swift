@@ -11,10 +11,25 @@ public enum HelperConstants {
     /// and enforces loopback validation on API service `listen`; 0.6.9 validates
     /// self-updates from official release DMGs and adds takeover recovery;
     /// 0.6.11 isolates root app staging from `/Applications/.SingBoxMenuBar.app.staging`
-    /// and guards `dittoCopyRootOwned` against same-path self-deletion.
+    /// and guards `dittoCopyRootOwned` against same-path self-deletion;
+    /// 0.6.12 adds privileged `set-ruleset-update-interval` to safely update remote
+    /// rule-set `update_interval` values with validation, backup, and smooth reload.
     /// the App compares the installed daemon's reported version against it to
     /// offer a one-click daemon upgrade.
-    public static let helperVersion = "0.6.11"
+    public static let helperVersion = "0.6.12"
+
+    /// Minimum helper version that supports the `set-ruleset-update-interval` RPC command.
+    public static let minimumRuleSetIntervalHelperVersion = SemanticVersion(major: 0, minor: 6, patch: 12)
+
+    /// Returns `true` when `installedVersion` parses as a semantic version `>= 0.6.12`.
+    public static func helperSupportsRuleSetIntervalUpdate(installedVersion: String?) -> Bool {
+        guard let installedVersion else { return false }
+        let trimmed = installedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = SemanticVersion(parsing: trimmed) else {
+            return false
+        }
+        return parsed >= minimumRuleSetIntervalHelperVersion
+    }
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)
@@ -78,6 +93,7 @@ public enum HelperCommand: String, Codable, CaseIterable, Sendable {
     case rollbackCore = "rollback-core"
     case refreshRuleset = "refresh-ruleset"
     case inspectRulesets = "inspect-rulesets"
+    case setRuleSetUpdateInterval = "set-ruleset-update-interval"
     case setTakeoverMode = "set-takeover-mode"
     case installAppUpdate = "install-app-update"
     case exportConfig = "export-config"
@@ -107,6 +123,7 @@ public enum HelperErrorCode: String, Codable, Sendable {
 public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sendable {
     case unknownCommand(String)
     case invalidTargetVersion(String)
+    case invalidUpdateInterval(String)
     case missingTakeoverMode
     case missingStagedConfigPath
     case messageTooLarge(Int)
@@ -116,7 +133,7 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
         switch self {
         case .unknownCommand:
             return .unknownCommand
-        case .invalidTargetVersion, .missingTakeoverMode, .missingStagedConfigPath, .messageTooLarge, .invalidFraming:
+        case .invalidTargetVersion, .invalidUpdateInterval, .missingTakeoverMode, .missingStagedConfigPath, .messageTooLarge, .invalidFraming:
             return .invalidArgument
         }
     }
@@ -127,6 +144,8 @@ public enum HelperProtocolValidationError: Error, LocalizedError, Equatable, Sen
             return L10n.f("helper_error.unknown_command", cmd)
         case .invalidTargetVersion(let ver):
             return L10n.f("helper_error.invalid_target_version", ver)
+        case .invalidUpdateInterval(let raw):
+            return L10n.f("helper_error.invalid_update_interval", raw)
         case .missingTakeoverMode:
             return L10n.t("helper_error.missing_takeover_mode")
         case .missingStagedConfigPath:
@@ -148,6 +167,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
     public let expectedVersion: String?
     public let stagedConfigPath: String?
     public let preserveLocalAPI: Bool?
+    public let updateInterval: String?
 
     public init(
         command: HelperCommand,
@@ -157,7 +177,8 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         stagedDMGPath: String? = nil,
         expectedVersion: String? = nil,
         stagedConfigPath: String? = nil,
-        preserveLocalAPI: Bool? = nil
+        preserveLocalAPI: Bool? = nil,
+        updateInterval: String? = nil
     ) {
         self.command = command.rawValue
         self.targetVersion = targetVersion
@@ -167,6 +188,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         self.expectedVersion = expectedVersion
         self.stagedConfigPath = stagedConfigPath
         self.preserveLocalAPI = preserveLocalAPI
+        self.updateInterval = updateInterval
     }
 
     public init(
@@ -177,7 +199,8 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         stagedDMGPath: String? = nil,
         expectedVersion: String? = nil,
         stagedConfigPath: String? = nil,
-        preserveLocalAPI: Bool? = nil
+        preserveLocalAPI: Bool? = nil,
+        updateInterval: String? = nil
     ) {
         self.command = rawCommand
         self.targetVersion = targetVersion
@@ -187,6 +210,11 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         self.expectedVersion = expectedVersion
         self.stagedConfigPath = stagedConfigPath
         self.preserveLocalAPI = preserveLocalAPI
+        self.updateInterval = updateInterval
+    }
+
+    public static func setRuleSetUpdateInterval(_ interval: String) -> HelperRequest {
+        HelperRequest(command: .setRuleSetUpdateInterval, updateInterval: interval)
     }
 
     /// Strict semver-like version tag validator that rejects any path traversal or shell metacharacters.
@@ -234,6 +262,12 @@ public struct HelperRequest: Codable, Equatable, Sendable {
             let trimmedPath = (stagedConfigPath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmedPath.isEmpty {
                 return .failure(.missingStagedConfigPath)
+            }
+        }
+        if parsed == .setRuleSetUpdateInterval {
+            guard let updateInterval,
+                  RuleSetInspector.isValidUpdateInterval(updateInterval) else {
+                return .failure(.invalidUpdateInterval(updateInterval ?? ""))
             }
         }
         return .success(parsed)

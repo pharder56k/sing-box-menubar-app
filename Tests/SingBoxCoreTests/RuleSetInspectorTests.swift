@@ -165,19 +165,182 @@ struct RuleSetInspectorTests {
     @Test("Formats update intervals cleanly in zh-Hans and en")
     func formatsUpdateIntervalsBilingually() {
         L10n.withLanguage(.zhHans) {
+            #expect(RuleSetInspector.formatUpdateInterval("1d") == "每天")
             #expect(RuleSetInspector.formatUpdateInterval("3d") == "每 3 天")
             #expect(RuleSetInspector.formatUpdateInterval("24h") == "每 24 小时")
             #expect(RuleSetInspector.formatUpdateInterval("30m") == "每 30 分钟")
             #expect(RuleSetInspector.formatUpdateInterval("1d12h") == "每 1d12h")
             #expect(RuleSetInspector.formatUpdateInterval("  ") == "")
+            #expect(RuleSetUpdateIntervalPreset.allCases.map { $0.localizedTitle() } == [
+                "每 12 小时", "每天", "每 3 天", "每 7 天", "每 14 天", "每 30 天"
+            ])
         }
 
         L10n.withLanguage(.en) {
+            #expect(RuleSetInspector.formatUpdateInterval("1d") == "Every 1d")
             #expect(RuleSetInspector.formatUpdateInterval("3d") == "Every 3d")
             #expect(RuleSetInspector.formatUpdateInterval("24h") == "Every 24h")
             #expect(RuleSetInspector.formatUpdateInterval("30m") == "Every 30m")
             #expect(RuleSetInspector.formatUpdateInterval("1d12h") == "Every 1d12h")
             #expect(RuleSetInspector.formatUpdateInterval("  ") == "")
+            #expect(RuleSetUpdateIntervalPreset.allCases.map { $0.localizedTitle() } == [
+                "Every 12h", "Every 1d", "Every 3d", "Every 7d", "Every 14d", "Every 30d"
+            ])
+        }
+    }
+
+    @Test("Standard presets and strict update_interval validator enforce 1h...90d bounds")
+    func validatesUpdateIntervalStrictly() {
+        #expect(RuleSetInspector.standardUpdateIntervalPresets == ["12h", "1d", "3d", "7d", "14d", "30d"])
+
+        for valid in ["1h", "12h", "24h", "2160h", "1d", "3d", "7d", "14d", "30d", "90d"] {
+            #expect(RuleSetInspector.isValidUpdateInterval(valid) == true, "Expected valid: \(valid)")
+        }
+
+        for invalid in [
+            "", " ", "\n", " 7d", "7d ", "7d\n", "0h", "0d", "01d", "-1d", "-12h",
+            "91d", "100d", "2161h", "99999d", "30m", "60s", "1d12h", "1.5d",
+            "7D", "12H", "7d;rm -rf /", "7d\0", "../7d", "d", "h", "abc"
+        ] {
+            #expect(RuleSetInspector.isValidUpdateInterval(invalid) == false, "Expected invalid: \(invalid)")
+        }
+    }
+
+    @Test("Batch-updates all remote rule-sets while preserving local entries and unrelated config sections")
+    func updatingRemoteUpdateIntervalPreservesAllOtherSections() throws {
+        let inputJSON = """
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "local-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "keep-secret-exact"
+            }
+          ],
+          "experimental": {
+            "cache_file": {
+              "enabled": true,
+              "path": "cache.db"
+            },
+            "clash_api": {
+              "external_controller": "127.0.0.1:9090"
+            }
+          },
+          "inbounds": [
+            {
+              "type": "mixed",
+              "tag": "mixed-in",
+              "listen": "127.0.0.1",
+              "listen_port": 20122
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "direct" },
+            { "type": "selector", "tag": "Proxy", "outbounds": ["direct"] }
+          ],
+          "route": {
+            "final": "Proxy",
+            "rule_set": [
+              {
+                "tag": "geosite-cn",
+                "type": "remote",
+                "format": "binary",
+                "url": "https://cdn.example.org/geosite-cn.srs",
+                "download_detour": "Proxy",
+                "update_interval": "1d"
+              },
+              {
+                "tag": "geoip-cn",
+                "type": "REMOTE",
+                "format": "binary",
+                "url": "https://cdn.example.org/geoip-cn.srs"
+              },
+              {
+                "tag": "local-custom",
+                "type": "local",
+                "format": "source",
+                "path": "custom.json",
+                "update_interval": "12h"
+              }
+            ]
+          }
+        }
+        """
+
+        let result = try RuleSetInspector.updatingRemoteUpdateInterval(
+            in: Data(inputJSON.utf8),
+            to: "7d"
+        )
+        #expect(result.updatedCount == 2)
+        #expect(result.data.last == 0x0A)
+
+        let root = try #require(JSONSerialization.jsonObject(with: result.data) as? [String: Any])
+        let services = try #require(root["services"] as? [[String: Any]])
+        #expect(services.count == 1)
+        #expect(services[0]["secret"] as? String == "keep-secret-exact")
+        #expect(services[0]["listen_port"] as? Int == 20124)
+
+        let experimental = try #require(root["experimental"] as? [String: Any])
+        let cacheFile = try #require(experimental["cache_file"] as? [String: Any])
+        #expect(cacheFile["enabled"] as? Bool == true)
+        #expect(cacheFile["path"] as? String == "cache.db")
+
+        let inbounds = try #require(root["inbounds"] as? [[String: Any]])
+        #expect(inbounds.count == 1)
+        #expect(inbounds[0]["tag"] as? String == "mixed-in")
+
+        let outbounds = try #require(root["outbounds"] as? [[String: Any]])
+        #expect(outbounds.count == 2)
+
+        let route = try #require(root["route"] as? [String: Any])
+        #expect(route["final"] as? String == "Proxy")
+        let ruleSets = try #require(route["rule_set"] as? [[String: Any]])
+        #expect(ruleSets.count == 3)
+        #expect(ruleSets[0]["update_interval"] as? String == "7d")
+        #expect(ruleSets[0]["url"] as? String == "https://cdn.example.org/geosite-cn.srs")
+        #expect(ruleSets[1]["update_interval"] as? String == "7d")
+        // Local rule-set remains completely untouched
+        #expect(ruleSets[2]["type"] as? String == "local")
+        #expect(ruleSets[2]["update_interval"] as? String == "12h")
+    }
+
+    @Test("Rejects configs without remote rule-sets and rejects invalid interval inputs")
+    func updatingRemoteUpdateIntervalRejectsMissingRemotesAndInvalidIntervals() throws {
+        let localOnlyJSON = Data("""
+        {
+          "route": {
+            "rule_set": [
+              { "tag": "local-a", "type": "local", "format": "source", "path": "a.json" }
+            ]
+          }
+        }
+        """.utf8)
+        #expect(throws: RuleSetInspectorError.noRemoteRuleSets) {
+            _ = try RuleSetInspector.updatingRemoteUpdateInterval(in: localOnlyJSON, to: "7d")
+        }
+
+        let noRuleSetJSON = Data("""
+        { "route": { "final": "direct" } }
+        """.utf8)
+        #expect(throws: RuleSetInspectorError.noRemoteRuleSets) {
+            _ = try RuleSetInspector.updatingRemoteUpdateInterval(in: noRuleSetJSON, to: "7d")
+        }
+
+        let remoteJSON = Data("""
+        {
+          "route": {
+            "rule_set": [
+              { "tag": "geosite-cn", "type": "remote", "format": "binary", "url": "https://example.com/a.srs" }
+            ]
+          }
+        }
+        """.utf8)
+        for bad in ["", "0d", "-3d", "100d", " 7d", "7d;ls"] {
+            #expect(throws: RuleSetInspectorError.invalidUpdateInterval(bad)) {
+                _ = try RuleSetInspector.updatingRemoteUpdateInterval(in: remoteJSON, to: bad)
+            }
         }
     }
 }
