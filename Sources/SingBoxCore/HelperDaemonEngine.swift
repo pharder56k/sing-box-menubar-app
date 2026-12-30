@@ -2196,7 +2196,8 @@ public actor HelperDaemonEngine {
 
         let currentAppURL = URL(fileURLWithPath: "/Applications/SingBoxMenuBar.app", isDirectory: true)
         let rootStagingDir = URL(fileURLWithPath: "/Library/Application Support/sing-box-menubar/app-staging/\(UUID().uuidString)", isDirectory: true)
-        let stagedAppURL = URL(fileURLWithPath: "/Applications/.SingBoxMenuBar.app.staging", isDirectory: true)
+        let stagedAppURL = Self.rootStagedAppURL(in: rootStagingDir)
+        defer { try? fm.removeItem(at: rootStagingDir) }
         do {
             guard !trimmedDMGPath.isEmpty else { throw StagedAppPathError.unsafePath("official DMG path required") }
             let userHome = Self.homeDirectory(forUID: config.allowedUID)
@@ -2246,19 +2247,16 @@ public actor HelperDaemonEngine {
             guard attach.exitCode == 0 else { throw StagedAppPathError.unsafePath(attach.truncatedCombinedOutput()) }
             defer {
                 _ = try? ProcessRunner.run(executable: "/usr/bin/hdiutil", arguments: ["detach", mountPoint.path])
-                try? fm.removeItem(at: rootStagingDir)
             }
             let appCandidates = (try? fm.contentsOfDirectory(at: mountPoint, includingPropertiesForKeys: nil)) ?? []
             guard let mountedApp = appCandidates.first(where: { $0.lastPathComponent == "SingBoxMenuBar.app" }) else {
                 throw StagedAppPathError.bundleInfoMissing(mountPoint.path)
             }
-            try dittoCopyRootOwned(from: mountedApp, to: stagedAppURL)
+            try Self.dittoCopyRootOwned(from: mountedApp, to: stagedAppURL)
             _ = try Self.validateStagedAppBundle(stagedAppURL: stagedAppURL, expectedVersion: trimmedVersion, currentAppURL: currentAppURL)
             let codesignCheck = try ProcessRunner.run(executable: "/usr/bin/codesign", arguments: ["--verify", "--deep", "--strict", stagedAppURL.path])
             guard codesignCheck.exitCode == 0 else { throw StagedAppPathError.unsafePath(codesignCheck.truncatedCombinedOutput()) }
         } catch {
-            try? fm.removeItem(at: rootStagingDir)
-            try? fm.removeItem(at: stagedAppURL)
             return .failure(code: .stagedAppRejected, message: error.localizedDescription, status: currentStatus())
         }
 
@@ -2335,13 +2333,15 @@ public actor HelperDaemonEngine {
         }
 
         // 7. Stage new app into /Applications/.SingBoxMenuBar.app.staging (root:wheel 0755, xattr cleared).
-        let stagingAppURL = URL(fileURLWithPath: "/Applications/.SingBoxMenuBar.app.staging", isDirectory: true)
+        let stagingAppURL = Self.targetStagingAppURL(for: currentAppURL)
+        defer { try? fm.removeItem(at: stagingAppURL) }
         do {
             if fm.fileExists(atPath: stagingAppURL.path) {
                 try fm.removeItem(at: stagingAppURL)
             }
-            try dittoCopyRootOwned(from: stagedAppURL, to: stagingAppURL)
+            try Self.dittoCopyRootOwned(from: stagedAppURL, to: stagingAppURL)
         } catch {
+            try? fm.removeItem(at: stagingAppURL)
             if didBackupApp {
                 _ = try? restoreAppFromBackup(backupAppURL, to: currentAppURL)
             }
@@ -2359,6 +2359,7 @@ public actor HelperDaemonEngine {
             try atomicSwapApp(newAppURL: stagingAppURL, currentAppURL: currentAppURL)
             steps.append("app_swapped")
         } catch {
+            try? fm.removeItem(at: stagingAppURL)
             // A successful phase rollback already put the previous bundle back.
             // ditto-restore only when that rollback did not leave a trusted app,
             // so a failed copy cannot delete the restored bundle first.
@@ -2415,9 +2416,9 @@ public actor HelperDaemonEngine {
             }
         }
 
-        // 9b. Best-effort cleanup of the staged app (and its per-attempt session
-        //     directory) now that the install committed; failure is non-fatal.
-        AppUpdateService.removeStagedSession(at: stagedAppURL)
+        // 9b. Best-effort cleanup of the isolated root staging directory now that
+        //     the install committed (the outer defer also guarantees cleanup on any exit).
+        try? fm.removeItem(at: rootStagingDir)
 
         // 10. Schedule a delayed daemon restart AFTER the response is written (never block the reply).
         if helperChanged {
@@ -2578,7 +2579,34 @@ public actor HelperDaemonEngine {
         }
     }
 
+    static func rootStagedAppURL(in rootStagingDir: URL) -> URL {
+        rootStagingDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+    }
+
+    static func targetStagingAppURL(for currentAppURL: URL) -> URL {
+        currentAppURL.deletingLastPathComponent()
+            .appendingPathComponent(".SingBoxMenuBar.app.staging", isDirectory: true)
+    }
+
     private func dittoCopyRootOwned(from source: URL, to destination: URL) throws {
+        try Self.dittoCopyRootOwned(from: source, to: destination)
+    }
+
+    static func dittoCopyRootOwned(from source: URL, to destination: URL) throws {
+        let standardizedSource = source.standardizedFileURL
+        let standardizedDestination = destination.standardizedFileURL
+        let resolvedSource = standardizedSource.resolvingSymlinksInPath()
+        let resolvedDestination = standardizedDestination.resolvingSymlinksInPath()
+        guard standardizedSource != standardizedDestination,
+              resolvedSource != resolvedDestination else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(EINVAL),
+                userInfo: [
+                    NSLocalizedDescriptionKey: "Refusing to ditto-copy a path onto itself: \(standardizedSource.path)"
+                ]
+            )
+        }
         let fm = FileManager.default
         try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if fm.fileExists(atPath: destination.path) {

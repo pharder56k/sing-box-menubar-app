@@ -9,10 +9,12 @@ public enum HelperConstants {
     /// added privileged `export-config` / `apply-config` for cloud config sync;
     /// 0.6.8 preserves sing-box 1.14 `services[type=="api"]` during config sync
     /// and enforces loopback validation on API service `listen`; 0.6.9 validates
-    /// self-updates from official release DMGs and adds takeover recovery.
+    /// self-updates from official release DMGs and adds takeover recovery;
+    /// 0.6.11 isolates root app staging from `/Applications/.SingBoxMenuBar.app.staging`
+    /// and guards `dittoCopyRootOwned` against same-path self-deletion.
     /// the App compares the installed daemon's reported version against it to
     /// offer a one-click daemon upgrade.
-    public static let helperVersion = "0.6.9"
+    public static let helperVersion = "0.6.11"
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
     /// relative to the helper bundled in this App. An uninstalled helper (nil)

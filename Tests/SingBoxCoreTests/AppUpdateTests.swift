@@ -557,11 +557,126 @@ struct AppUpdateTests {
         #expect(FileManager.default.fileExists(atPath: newerSession.path))
     }
 
+    @Test("dittoCopyRootOwned refuses same-path or symlink-aliased self-copy without deleting source")
+    func dittoCopyRootOwnedSamePathGuard() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sb-ditto-guard-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+
+        let appURL = root.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        try writeMenuBarApp(at: appURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.11")
+        let marker = appURL.appendingPathComponent("Contents/marker.txt")
+        try Data("keep-me".utf8).write(to: marker)
+
+        // 1. Exact same path must throw and never remove source.
+        #expect(throws: Error.self) {
+            try HelperDaemonEngine.dittoCopyRootOwned(from: appURL, to: appURL)
+        }
+        #expect(fm.fileExists(atPath: marker.path))
+
+        // 2. Unstandardized equivalent path must throw and never remove source.
+        let unstandardizedDest = root
+            .appendingPathComponent("nested", isDirectory: true)
+            .appendingPathComponent("..", isDirectory: true)
+            .appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        #expect(throws: Error.self) {
+            try HelperDaemonEngine.dittoCopyRootOwned(from: appURL, to: unstandardizedDest)
+        }
+        #expect(fm.fileExists(atPath: marker.path))
+
+        // 3. Symlink alias resolving to the same directory must throw and never remove source.
+        let aliasURL = root.appendingPathComponent("alias.app", isDirectory: true)
+        try fm.createSymbolicLink(at: aliasURL, withDestinationURL: appURL)
+        #expect(throws: Error.self) {
+            try HelperDaemonEngine.dittoCopyRootOwned(from: appURL, to: aliasURL)
+        }
+        #expect(fm.fileExists(atPath: marker.path))
+    }
+
+    @Test("Isolated root staging copies into target staging, swaps atomically, preserves helper source, and cleans up")
+    func isolatedRootStagingCopyAndAtomicSwapEndToEnd() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("sb-stage-swap-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: root) }
+
+        let applicationsDir = root.appendingPathComponent("Applications", isDirectory: true)
+        let backupDir = root.appendingPathComponent("app-backups", isDirectory: true)
+        let mountedDir = root.appendingPathComponent("mounted-dmg", isDirectory: true)
+        let rootStagingDir = root.appendingPathComponent("app-staging/\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: applicationsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: mountedDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: rootStagingDir, withIntermediateDirectories: true)
+
+        let currentAppURL = applicationsDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+        let backupAppURL = backupDir.appendingPathComponent("SingBoxMenuBar-previous.app", isDirectory: true)
+        let mountedAppURL = mountedDir.appendingPathComponent("SingBoxMenuBar.app", isDirectory: true)
+
+        try writeMenuBarApp(at: currentAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.10")
+        try writeMenuBarApp(at: backupAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.10")
+        try writeMenuBarApp(at: mountedAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.11")
+        let mountedHelper = mountedAppURL.appendingPathComponent("Contents/MacOS/SingBoxHelper")
+        try fm.createDirectory(at: mountedHelper.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: mountedHelper)
+        _ = Darwin.chmod(mountedHelper.path, 0o755)
+
+        let stagedAppURL = HelperDaemonEngine.rootStagedAppURL(in: rootStagingDir)
+        let stagingAppURL = HelperDaemonEngine.targetStagingAppURL(for: currentAppURL)
+
+        // Root staging and /Applications staging must never share a path.
+        #expect(stagedAppURL.standardizedFileURL != stagingAppURL.standardizedFileURL)
+        #expect(stagedAppURL.deletingLastPathComponent().standardizedFileURL == rootStagingDir.standardizedFileURL)
+        #expect(stagingAppURL.deletingLastPathComponent().standardizedFileURL == applicationsDir.standardizedFileURL)
+        #expect(stagingAppURL.lastPathComponent == ".SingBoxMenuBar.app.staging")
+
+        do {
+            defer { try? fm.removeItem(at: rootStagingDir) }
+
+            // Step 4: extract mounted DMG app into isolated rootStagingDir without touching Applications.
+            try HelperDaemonEngine.dittoCopyRootOwned(from: mountedAppURL, to: stagedAppURL)
+            #expect(!fm.fileExists(atPath: stagingAppURL.path))
+            _ = try HelperDaemonEngine.validateStagedAppBundle(
+                stagedAppURL: stagedAppURL,
+                expectedVersion: "0.6.11",
+                currentAppURL: currentAppURL
+            )
+
+            // Seed a stale leftover at target staging to prove step 7 replaces it without harming stagedAppURL.
+            try writeMenuBarApp(at: stagingAppURL, bundleID: AppUpdateService.bundleIdentifier, shortVersion: "0.6.9")
+
+            // Step 7: copy from isolated root staging into Applications/.SingBoxMenuBar.app.staging.
+            try HelperDaemonEngine.dittoCopyRootOwned(from: stagedAppURL, to: stagingAppURL)
+
+            // Step 8: atomic swap into currentAppURL.
+            try HelperDaemonEngine.swapInstalledApp(
+                newAppURL: stagingAppURL,
+                currentAppURL: currentAppURL,
+                backupAppURL: backupAppURL,
+                stateDirectory: backupDir
+            )
+
+            // Live app is updated; root-staged helper binary remains intact for step 9.
+            #expect(AppUpdateService.readBundleInfo(atAppURL: currentAppURL)?.shortVersion == "0.6.11")
+            let stagedHelper = stagedAppURL.appendingPathComponent("Contents/MacOS/SingBoxHelper")
+            #expect(fm.isExecutableFile(atPath: stagedHelper.path))
+
+            // Target directory and state file have no staging/old leftovers.
+            #expect(!fm.fileExists(atPath: stagingAppURL.path))
+            let appDirItems = try fm.contentsOfDirectory(at: applicationsDir, includingPropertiesForKeys: nil)
+            #expect(appDirItems.map(\.lastPathComponent) == ["SingBoxMenuBar.app"])
+            #expect(!fm.fileExists(atPath: backupDir.appendingPathComponent("app-swap-state.json").path))
+        }
+
+        // Outer defer removed the isolated root staging directory cleanly.
+        #expect(!fm.fileExists(atPath: rootStagingDir.path))
+    }
+
     // MARK: - Helper version gating (outdated-daemon upgrade)
 
-    @Test("Helper version: 0.4.4/0.5.1/0.6.8 daemon needs upgrade to bundled 0.6.9; current/newer do not")
+    @Test("Helper version: 0.4.4/0.5.1/0.6.9/0.6.10 daemon needs upgrade to bundled 0.6.11; current/newer do not")
     func helperVersionNeedsUpgrade() {
-        #expect(HelperConstants.helperVersion == "0.6.9")
+        #expect(HelperConstants.helperVersion == "0.6.11")
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.3.0"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.4.0"))
@@ -581,8 +696,12 @@ struct AppUpdateTests {
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.7"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.8"))
         #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.8"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.9"))
-        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.9"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.9"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.9"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.10"))
+        #expect(HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.10"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.6.11"))
+        #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "v0.6.11"))
         #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: "0.7.0"))
         // Uninstalled daemon is not an "upgrade" candidate.
         #expect(!HelperConstants.helperNeedsUpgrade(installedVersion: nil))
