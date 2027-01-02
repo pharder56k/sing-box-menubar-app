@@ -15,6 +15,103 @@ private struct RotateSecretTestProcessDetector: ExternalProcessDetecting {
     }
 }
 
+private final class ScriptedRotateProcessDetector: ExternalProcessDetecting, @unchecked Sendable {
+    enum Outcome: Sendable {
+        case pids([Int32])
+        case failure(String)
+    }
+
+    private let lock = NSLock()
+    private var defaultOutcome: Outcome
+    private var queuedOutcomes: [Outcome] = []
+
+    init(defaultOutcome: Outcome = .pids([])) {
+        self.defaultOutcome = defaultOutcome
+    }
+
+    func setDefault(_ outcome: Outcome) {
+        lock.lock()
+        defaultOutcome = outcome
+        queuedOutcomes.removeAll()
+        lock.unlock()
+    }
+
+    func enqueue(_ outcomes: [Outcome]) {
+        lock.lock()
+        queuedOutcomes.append(contentsOf: outcomes)
+        lock.unlock()
+    }
+
+    func findExternalSingBoxPIDs(excludingManagedPID: Int32?) throws -> [Int32] {
+        let outcome: Outcome
+        lock.lock()
+        if !queuedOutcomes.isEmpty {
+            outcome = queuedOutcomes.removeFirst()
+        } else {
+            outcome = defaultOutcome
+        }
+        lock.unlock()
+
+        switch outcome {
+        case .pids(let pids):
+            return pids.filter { $0 != excludingManagedPID }
+        case .failure(let message):
+            throw NSError(
+                domain: "RotateSecretTestProcessDetector",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: message]
+            )
+        }
+    }
+}
+
+private final class RecordingRotateSystemProxyManager: SystemProxyManaging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _enabledEndpoints: [(host: String, port: Int)] = []
+    private var _disableCount: Int = 0
+    private var _isEnabled: Bool = false
+
+    var enabledEndpoints: [(host: String, port: Int)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _enabledEndpoints
+    }
+
+    var enableCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _enabledEndpoints.count
+    }
+
+    var disableCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _disableCount
+    }
+
+    var isCurrentlyEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _isEnabled
+    }
+
+    func enableLoopbackProxy(host: String, port: Int, bypassDomains: [String]) throws {
+        lock.lock()
+        _enabledEndpoints.append((host, port))
+        _isEnabled = true
+        lock.unlock()
+    }
+
+    func disableAll() throws {
+        lock.lock()
+        _disableCount += 1
+        _isEnabled = false
+        lock.unlock()
+    }
+
+    func recoverIfNeeded() throws {}
+}
+
 private func makeRotateSecretFakeSingBoxScript(
     version: String = "1.14.9",
     checkExitCode: Int32 = 0,
@@ -465,5 +562,341 @@ struct RotateAPISecretEngineTests {
         #expect(restoredBytes == originalBytes)
 
         await engine.shutdown()
+    }
+
+    @Test("Aborts before mutating config.json and omits rotatedAPISecret on pre-swap external sing-box conflict")
+    func rejectsPreSwapExternalConflictWithoutMutatingConfig() async throws {
+        let sandbox = try makeRotateSecretSandbox()
+        defer { sandbox.cleanup() }
+
+        let detector = ScriptedRotateProcessDetector(defaultOutcome: .pids([]))
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: detector,
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        let originalPID = try #require(startResp.status?.pid)
+        let originalBytes = try Data(contentsOf: sandbox.daemonConfig.configPath)
+
+        // Simulate external sing-box appearing before rotation
+        detector.setDefault(.pids([88888]))
+
+        let conflictResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+        #expect(conflictResp.ok == false)
+        #expect(conflictResp.code == HelperErrorCode.externalConflict.rawValue)
+        #expect(conflictResp.rotatedAPISecret == nil)
+        #expect(conflictResp.wasCoreRunning == true)
+        #expect(conflictResp.status?.pid == originalPID)
+
+        // Active config.json untouched byte-for-byte and no backup created
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+        let backups = try FileManager.default.contentsOfDirectory(atPath: sandbox.daemonConfig.backupsDir.path)
+        #expect(backups.isEmpty)
+
+        // No 64-char hex secret leaked in message or steps
+        let hex64Regex = try NSRegularExpression(pattern: #"[0-9a-f]{64}"#)
+        let msg = conflictResp.message ?? ""
+        #expect(hex64Regex.matches(in: msg, range: NSRange(msg.startIndex..<msg.endIndex, in: msg)).isEmpty)
+
+        await engine.shutdown()
+    }
+
+    @Test("Rolls back config.json and returns failure without rotatedAPISecret on post-swap TOCTOU external conflict")
+    func rollsBackOnPostSwapExternalConflictTOCTOU() async throws {
+        let sandbox = try makeRotateSecretSandbox()
+        defer { sandbox.cleanup() }
+
+        let detector = ScriptedRotateProcessDetector(defaultOutcome: .pids([]))
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: detector,
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        let originalPID = try #require(startResp.status?.pid)
+        let originalBytes = try Data(contentsOf: sandbox.daemonConfig.configPath)
+
+        // Pre-swap check sees no conflict; post-swap TOCTOU check sees external PID 99999.
+        detector.enqueue([.pids([]), .pids([99999]), .pids([99999])])
+
+        let conflictResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+        #expect(conflictResp.ok == false)
+        #expect(conflictResp.code == HelperErrorCode.externalConflict.rawValue)
+        #expect(conflictResp.rotatedAPISecret == nil)
+        #expect(conflictResp.wasCoreRunning == true)
+        #expect(conflictResp.status?.running == true)
+        #expect(conflictResp.status?.pid == originalPID)
+
+        let steps = conflictResp.steps ?? []
+        #expect(steps.contains(where: { $0.hasPrefix("api_secret_rolled_back:") }))
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+
+        let hex64Regex = try NSRegularExpression(pattern: #"[0-9a-f]{64}"#)
+        let msg = conflictResp.message ?? ""
+        #expect(hex64Regex.matches(in: msg, range: NSRange(msg.startIndex..<msg.endIndex, in: msg)).isEmpty)
+
+        await engine.shutdown()
+    }
+
+    @Test("Fails closed on process detector failure (both pre-swap rejection and post-swap rollback) without returning rotatedAPISecret")
+    func failsClosedOnProcessDetectorFailure() async throws {
+        let sandbox = try makeRotateSecretSandbox()
+        defer { sandbox.cleanup() }
+
+        let detector = ScriptedRotateProcessDetector(defaultOutcome: .pids([]))
+        let engine = HelperDaemonEngine(
+            config: sandbox.daemonConfig,
+            processDetector: detector,
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let startResp = await engine.handle(HelperRequest(command: .start))
+        #expect(startResp.ok == true)
+        let originalBytes = try Data(contentsOf: sandbox.daemonConfig.configPath)
+
+        // 1. Pre-swap detector throws -> config.json untouched, no backup, failure without rotatedAPISecret
+        detector.setDefault(.failure("mock /bin/ps execution error"))
+        let preFailResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+        #expect(preFailResp.ok == false)
+        #expect(preFailResp.code == HelperErrorCode.externalConflict.rawValue)
+        #expect(preFailResp.rotatedAPISecret == nil)
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+        let backupsAfterPreFail = try FileManager.default.contentsOfDirectory(atPath: sandbox.daemonConfig.backupsDir.path)
+        #expect(backupsAfterPreFail.isEmpty)
+
+        // 2. Post-swap TOCTOU detector throws -> config.json rolled back byte-for-byte, failure without rotatedAPISecret
+        detector.setDefault(.pids([]))
+        detector.enqueue([.pids([]), .failure("mock post-swap /bin/ps failure")])
+        let postFailResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+        #expect(postFailResp.ok == false)
+        #expect(postFailResp.code == HelperErrorCode.externalConflict.rawValue)
+        #expect(postFailResp.rotatedAPISecret == nil)
+        #expect((postFailResp.steps ?? []).contains(where: { $0.hasPrefix("api_secret_rolled_back:") }))
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+
+        await engine.shutdown()
+    }
+
+    @Test("Rejects symlink in parent directory chain without modifying real config.json")
+    func rejectsSymlinkParentDirectoryChain() async throws {
+        let sandbox = try makeRotateSecretSandbox()
+        defer { sandbox.cleanup() }
+
+        let fm = FileManager.default
+        let symlinkParent = sandbox.rootDir.appendingPathComponent("core-link", isDirectory: true)
+        try fm.createSymbolicLink(atPath: symlinkParent.path, withDestinationPath: sandbox.coreDir.path)
+
+        let originalBytes = try Data(contentsOf: sandbox.daemonConfig.configPath)
+        let symlinkDaemonConfig = HelperDaemonConfig(
+            coreDir: symlinkParent,
+            binaryPath: sandbox.daemonConfig.binaryPath,
+            backupsDir: sandbox.daemonConfig.backupsDir,
+            configPath: symlinkParent.appendingPathComponent("config.json"),
+            logFilePath: sandbox.daemonConfig.logFilePath,
+            socketPath: sandbox.daemonConfig.socketPath,
+            allowedUID: getuid(),
+            healthGraceSeconds: 0.25,
+            stopTimeoutSeconds: 2.0
+        )
+
+        let engine = HelperDaemonEngine(
+            config: symlinkDaemonConfig,
+            processDetector: RotateSecretTestProcessDetector(),
+            tunDNSManager: StubTunDNSManager()
+        )
+
+        let resp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+        #expect(resp.ok == false)
+        #expect(resp.code == HelperErrorCode.invalidArgument.rawValue)
+        #expect(resp.rotatedAPISecret == nil)
+        #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+
+        await engine.shutdown()
+    }
+
+    @Test("Preserves TUN DNS adoption state across rotation restart and failed-restart rollback")
+    func preservesTunDNSOnRotationRestartAndRollback() async throws {
+        // 1. Successful rotation restart in TUN mode keeps TUN DNS adopted and system proxy disabled
+        do {
+            let sandbox = try makeRotateSecretSandbox()
+            defer { sandbox.cleanup() }
+
+            let tunDNS = StubTunDNSManager()
+            let proxy = RecordingRotateSystemProxyManager()
+            let engine = HelperDaemonEngine(
+                config: sandbox.daemonConfig,
+                processDetector: RotateSecretTestProcessDetector(),
+                systemProxyManager: proxy,
+                tunDNSManager: tunDNS
+            )
+
+            let startResp = await engine.handle(HelperRequest(command: .start))
+            #expect(startResp.ok == true)
+            #expect(startResp.status?.takeoverMode == .tun)
+            #expect(startResp.status?.tunDNSManaged == true)
+            #expect(tunDNS.adoptCount == 1)
+            #expect(tunDNS.restoreCount == 0)
+
+            let rotateResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+            #expect(rotateResp.ok == true)
+            #expect(rotateResp.rotatedAPISecret != nil)
+            #expect(rotateResp.status?.running == true)
+            #expect(rotateResp.status?.takeoverMode == .tun)
+            #expect(rotateResp.status?.tunDNSManaged == true)
+            #expect(tunDNS.hasBackup() == true)
+            #expect(tunDNS.restoreCount == 0)
+            #expect(proxy.enableCount == 0)
+            #expect(proxy.isCurrentlyEnabled == false)
+
+            await engine.shutdown()
+        }
+
+        // 2. Failed rotation restart with rollback in TUN mode keeps TUN DNS adopted once old core resumes
+        do {
+            let sandbox = try makeRotateSecretSandbox(
+                crashRunUnlessConfigContains: "old-api-secret-token"
+            )
+            defer { sandbox.cleanup() }
+
+            let tunDNS = StubTunDNSManager()
+            let proxy = RecordingRotateSystemProxyManager()
+            let engine = HelperDaemonEngine(
+                config: sandbox.daemonConfig,
+                processDetector: RotateSecretTestProcessDetector(),
+                systemProxyManager: proxy,
+                tunDNSManager: tunDNS
+            )
+
+            let startResp = await engine.handle(HelperRequest(command: .start))
+            #expect(startResp.ok == true)
+            #expect(tunDNS.hasBackup() == true)
+
+            let failResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+            #expect(failResp.ok == false)
+            #expect(failResp.code == HelperErrorCode.startupFailedRolledBack.rawValue)
+            #expect(failResp.rotatedAPISecret == nil)
+            #expect(failResp.status?.running == true)
+            #expect(failResp.status?.takeoverMode == .tun)
+            #expect(failResp.status?.tunDNSManaged == true)
+            #expect(tunDNS.hasBackup() == true)
+            // If the crashing candidate triggered anti-blackhole DNS restore, rollback must re-adopt TUN DNS.
+            if tunDNS.restoreCount > 0 {
+                #expect(tunDNS.adoptCount >= 2)
+            }
+            #expect(proxy.enableCount == 0)
+
+            await engine.shutdown()
+        }
+    }
+
+    @Test("Preserves System Proxy mode across rotation restart and failed-restart rollback")
+    func preservesSystemProxyOnRotationRestartAndRollback() async throws {
+        let systemProxyAPIConfig = """
+        {
+          "services": [
+            {
+              "type": "api",
+              "tag": "local-api",
+              "listen": "127.0.0.1",
+              "listen_port": 20124,
+              "secret": "old-api-secret-token"
+            }
+          ],
+          "inbounds": [
+            {
+              "type": "mixed",
+              "tag": "mixed-in",
+              "listen": "127.0.0.1",
+              "listen_port": 20122
+            }
+          ],
+          "outbounds": [
+            { "type": "direct", "tag": "direct" }
+          ],
+          "route": {
+            "final": "direct"
+          }
+        }
+        """
+
+        // 1. Successful rotation restart in System Proxy mode re-enables loopback proxy and leaves TUN DNS untouched
+        do {
+            let sandbox = try makeRotateSecretSandbox(initialConfigJSON: systemProxyAPIConfig)
+            defer { sandbox.cleanup() }
+            try TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: sandbox.coreDir)
+
+            let tunDNS = StubTunDNSManager()
+            let proxy = RecordingRotateSystemProxyManager()
+            let engine = HelperDaemonEngine(
+                config: sandbox.daemonConfig,
+                processDetector: RotateSecretTestProcessDetector(),
+                systemProxyManager: proxy,
+                tunDNSManager: tunDNS
+            )
+
+            let startResp = await engine.handle(HelperRequest(command: .start))
+            #expect(startResp.ok == true)
+            #expect(startResp.status?.takeoverMode == .systemProxy)
+            #expect(proxy.enableCount == 1)
+            #expect(proxy.enabledEndpoints.last?.host == "127.0.0.1")
+            #expect(proxy.enabledEndpoints.last?.port == 20122)
+            #expect(tunDNS.adoptCount == 0)
+
+            let rotateResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+            #expect(rotateResp.ok == true)
+            #expect(rotateResp.rotatedAPISecret != nil)
+            #expect(rotateResp.status?.running == true)
+            #expect(rotateResp.status?.takeoverMode == .systemProxy)
+            #expect(proxy.enableCount == 2)
+            #expect(proxy.isCurrentlyEnabled == true)
+            #expect(proxy.enabledEndpoints.last?.port == 20122)
+            #expect(tunDNS.adoptCount == 0)
+
+            await engine.shutdown()
+        }
+
+        // 2. Failed rotation restart with rollback in System Proxy mode restores config, resumes core, and re-enables proxy
+        do {
+            let sandbox = try makeRotateSecretSandbox(
+                initialConfigJSON: systemProxyAPIConfig,
+                crashRunUnlessConfigContains: "old-api-secret-token"
+            )
+            defer { sandbox.cleanup() }
+            try TakeoverConfigDeriver.saveState(HelperPersistentState(takeoverMode: .systemProxy), in: sandbox.coreDir)
+
+            let originalBytes = try Data(contentsOf: sandbox.daemonConfig.configPath)
+            let tunDNS = StubTunDNSManager()
+            let proxy = RecordingRotateSystemProxyManager()
+            let engine = HelperDaemonEngine(
+                config: sandbox.daemonConfig,
+                processDetector: RotateSecretTestProcessDetector(),
+                systemProxyManager: proxy,
+                tunDNSManager: tunDNS
+            )
+
+            let startResp = await engine.handle(HelperRequest(command: .start))
+            #expect(startResp.ok == true)
+            #expect(proxy.isCurrentlyEnabled == true)
+
+            let failResp = await engine.handle(HelperRequest(command: .rotateAPISecret))
+            #expect(failResp.ok == false)
+            #expect(failResp.code == HelperErrorCode.startupFailedRolledBack.rawValue)
+            #expect(failResp.rotatedAPISecret == nil)
+            #expect(failResp.status?.running == true)
+            #expect(failResp.status?.takeoverMode == .systemProxy)
+            #expect(try Data(contentsOf: sandbox.daemonConfig.configPath) == originalBytes)
+            #expect(proxy.disableCount >= 1)
+            #expect(proxy.enableCount == 2)
+            #expect(proxy.isCurrentlyEnabled == true)
+            #expect(proxy.enabledEndpoints.last?.port == 20122)
+            #expect(tunDNS.adoptCount == 0)
+
+            await engine.shutdown()
+        }
     }
 }

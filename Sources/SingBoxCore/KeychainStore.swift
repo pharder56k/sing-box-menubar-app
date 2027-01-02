@@ -266,6 +266,17 @@ public enum APIAuthIssue: Equatable, Sendable {
             return .secretMismatch(detail: detail)
         }
     }
+
+    /// Produces a retryable `APIAuthIssue` when saving a newly rotated secret to Keychain fails,
+    /// keeping the dashboard repair action available for one-click self-healing.
+    public static func fromKeychainSaveFailure(_ error: Error) -> APIAuthIssue {
+        if let keychainError = error as? KeychainError {
+            return keychainError.isAccessDenied
+                ? .keychainAccessDenied(status: keychainError.statusCode)
+                : .keychainReadFailed(keychainError)
+        }
+        return .secretMismatch(detail: error.localizedDescription)
+    }
 }
 
 /// Per-connection Keychain reader that loads `api-bearer-secret` once off the MainActor

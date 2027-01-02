@@ -202,4 +202,45 @@ struct KeychainStoreTests {
             #expect(deniedMock.events == ["copyData", "copyData"])
         }
     }
+
+    @Test("Keychain save failure after secret rotation preserves retryable APIAuthIssue and recovers on retry")
+    func keychainSaveFailurePreservesRetryableAuthIssueAndRecovers() throws {
+        let mock = MockKeychainOperations()
+        let store = KeychainStore(service: "com.harder.test", ops: mock)
+
+        // 1. User cancels Keychain prompt during save -> retryable .keychainAccessDenied
+        mock.updateStatus = errSecUserCanceled
+        let firstRotatedSecret = "first-rotated-secret-never-leak-aaaa"
+        do {
+            try store.save(firstRotatedSecret, for: .apiSecret)
+            Issue.record("Expected save to throw on errSecUserCanceled")
+        } catch {
+            let issue = APIAuthIssue.fromKeychainSaveFailure(error)
+            #expect(issue == .keychainAccessDenied(status: errSecUserCanceled))
+            #expect(issue.bannerMessage.isEmpty == false)
+            #expect(!error.localizedDescription.contains(firstRotatedSecret))
+        }
+
+        // 2. Transient Keychain I/O error -> retryable .keychainReadFailed
+        mock.updateStatus = errSecIO
+        do {
+            try store.save(firstRotatedSecret, for: .apiSecret)
+            Issue.record("Expected save to throw on errSecIO")
+        } catch {
+            let issue = APIAuthIssue.fromKeychainSaveFailure(error)
+            #expect(issue == .keychainReadFailed(.unexpectedStatus(errSecIO)))
+        }
+
+        // 3. User clicks one-click repair again -> ACL conflict delete+add takeover succeeds and provider reads new secret
+        mock.updateStatus = errSecAuthFailed
+        mock.deleteStatus = errSecSuccess
+        mock.addStatus = errSecSuccess
+        let secondRotatedSecret = "second-rotated-secret-recovered-bbbb"
+        try store.save(secondRotatedSecret, for: .apiSecret)
+        mock.copyResult = (errSecSuccess, mock.storedData)
+
+        let provider = CachedAPISecretProvider(keychain: store)
+        #expect(provider.readSecret() == secondRotatedSecret)
+        #expect(provider.lastReadState == .found)
+    }
 }

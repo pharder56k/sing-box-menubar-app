@@ -433,7 +433,7 @@ struct DashboardPanelView: View {
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(tokens.dangerAccent)
                             .padding(.top, 1.5)
-                        Text(authIssue.bannerMessage)
+                        Text(message.isEmpty ? authIssue.bannerMessage : message)
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(tokens.primaryText)
                             .lineLimit(3)

@@ -1820,7 +1820,22 @@ public actor HelperDaemonEngine {
         }
         steps.append("api_secret_check_passed")
 
-        // 6. Create 0600 rotated backup of current config.json and atomically rename temp file over it.
+        // 6. Fail-closed external sing-box conflict check BEFORE mutating config.json when core is running.
+        let preSwapPID = runningManagedPID()
+        if preSwapPID != nil, let preSwapConflict = checkExternalConflicts(excludingManagedPID: preSwapPID) {
+            return .failure(
+                code: .externalConflict,
+                message: Self.sanitizeDiagnosticOutput(
+                    preSwapConflict.message ?? L10n.t("helper_daemon.rotate_secret_conflict_aborted"),
+                    redactingSecret: newSecret
+                ),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true
+            )
+        }
+
+        // 7. Create 0600 rotated backup of current config.json and atomically rename temp file over it.
         let backupURL: URL
         do {
             backupURL = try createSyncConfigBackup()
@@ -1852,7 +1867,7 @@ public actor HelperDaemonEngine {
         }
         steps.append("api_secret_atomic_swapped")
 
-        // 7. If core was stopped, return the new secret without starting core unexpectedly.
+        // 8. If core was stopped, return the new secret without starting core unexpectedly.
         guard wasCoreRunning else {
             return .success(
                 message: L10n.t("helper_daemon.rotate_secret_updated_stopped"),
@@ -1863,16 +1878,39 @@ public actor HelperDaemonEngine {
             )
         }
 
-        // Skip restart if an external sing-box process conflict is detected.
-        let externalPIDs = try? processDetector.findExternalSingBoxPIDs(excludingManagedPID: activePID)
-        guard let externalPIDs, externalPIDs.isEmpty else {
-            return .success(
-                message: L10n.t("helper_daemon.rotate_secret_updated_conflict_skipped"),
-                status: currentStatus(),
-                steps: steps,
-                wasCoreRunning: true,
-                rotatedAPISecret: newSecret
+        // Re-check external conflicts after atomic swap (TOCTOU defense):
+        // never leave config.json rotated without restarting the running core, and never return
+        // rotatedAPISecret on conflict or process-detection failure.
+        if let postSwapConflict = checkExternalConflicts(excludingManagedPID: activePID) {
+            let conflictDetail = Self.sanitizeDiagnosticOutput(
+                postSwapConflict.message ?? L10n.t("helper_daemon.rotate_secret_conflict_aborted"),
+                redactingSecret: newSecret
             )
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("api_secret_rolled_back:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .externalConflict,
+                    message: L10n.f("helper_daemon.rotate_secret_conflict_rolled_back", conflictDetail),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let restoreError {
+                steps.append("api_secret_rollback_failed:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .externalConflict,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_conflict_rollback_failed",
+                        conflictDetail,
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription, redactingSecret: newSecret),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
         }
 
         // Prepare launch config for current takeover mode (including derived systemProxy check).

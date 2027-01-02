@@ -3610,6 +3610,15 @@ final class AppState {
                 try keychain.save(newSecret, for: .apiSecret)
             } catch {
                 let msg = L10n.f("app_state.api_secret.repair_keychain_save_failed", error.localizedDescription)
+                hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
+                apiAuthIssue = APIAuthIssue.fromKeychainSaveFailure(error)
+                if updatedStatus?.running == false {
+                    connectionState = .stopped
+                } else {
+                    connectionState = .disconnected(msg)
+                }
+                smoothedSpeed = .zero
+                onStatusBarNeedsUpdate?()
                 showToast(msg)
                 return (false, msg)
             }
