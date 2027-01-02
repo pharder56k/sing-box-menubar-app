@@ -1,6 +1,15 @@
 /* SingBoxMenuBar Localizable.strings (zh-Hans) */
 
 /* app_state */
+"app_state.api_secret.copied" = "已复制 API 密钥到剪贴板，可直接粘贴登录本地 Dashboard";
+"app_state.api_secret.copy_access_denied" = "当前应用未获钥匙串读取授权，请点击「重新配对」重新生成并写入密钥";
+"app_state.api_secret.copy_not_found" = "钥匙串中未找到已保存的 API 密钥";
+"app_state.api_secret.repair_failed" = "重配本机 API 密钥失败：%@";
+"app_state.api_secret.repair_helper_not_installed" = "尚未安装本机守护服务，请先在「设置 → 核心与同步」安装守护服务或手动更新密钥";
+"app_state.api_secret.repair_helper_outdated" = "当前守护服务（%@）低于 %@，请先到「设置 → 核心与同步」升级守护服务后再一键重配，或手动更新密钥";
+"app_state.api_secret.repair_in_progress" = "正在重配本机 API 密钥，请稍候…";
+"app_state.api_secret.repair_keychain_save_failed" = "守护服务已更新 config.json，但写入系统钥匙串失败：%@";
+"app_state.api_secret.repaired_toast" = "已重新配对本机 API 密钥并写入钥匙串";
 "app_state.app_update.auto_degraded" = "自动升级 v%@ 需要较新版本的守护服务，已静默降级为手动更新提示";
 "app_state.app_update.auto_needs_helper" = "自动升级 v%@ 需要先安装或升级守护服务，已静默保留更新提示";
 "app_state.app_update.downloading" = "正在下载…";
@@ -202,6 +211,7 @@
 "helper_client.connection_failed" = "无法连接本机守护服务：%@";
 "helper_client.external_conflict" = "检测到外部 sing-box 进程正在运行（PID: %@），已阻止启动以避免双 TUN 冲突。";
 "helper_client.invalid_response" = "守护服务返回了无效响应：%@";
+"helper_client.missing_rotated_secret" = "守护服务返回成功但缺少新的 API 密钥";
 "helper_client.missing_status_field" = "缺少 status 字段";
 "helper_client.not_installed" = "尚未安装本机守护服务（未找到 %@），请运行 scripts/install-daemon.sh 启用启停与安全更新。";
 "helper_client.operation_failed" = "守护服务操作失败";
@@ -337,7 +347,19 @@
 "helper_daemon.system_proxy_start_failed" = "系统代理模式启动失败，已清除系统代理：%@";
 "helper_daemon.tun_source_check_failed" = "切换至 TUN 前源配置校验失败：%@";
 "helper_daemon.tun_switch_start_failed" = "切换至 TUN 模式启动失败：%@";
+"helper_daemon.dir_config_rotate_secret_unsupported" = "当前为目录配置（config.d），暂不支持通过守护进程自动轮换 API 密钥";
 "helper_daemon.dir_config_ruleset_interval_unsupported" = "当前为目录配置（config.d），暂不支持通过守护进程批量修改规则集更新周期";
+"helper_daemon.rotate_secret_check_failed" = "轮换 API 密钥后配置校验失败（sing-box check），原配置未改动：%@";
+"helper_daemon.rotate_secret_derived_check_failed_rolled_back" = "轮换 API 密钥后派生运行配置校验失败（%@），已自动回滚至原配置并保持当前核心运行。";
+"helper_daemon.rotate_secret_derived_check_rollback_failed" = "轮换 API 密钥后派生运行配置校验失败（%@），且从备份恢复原配置失败（%@）；备份文件路径：%@";
+"helper_daemon.rotate_secret_no_api_service" = "当前 config.json 未配置本地 API 服务（services[type=\"api\"] 或 experimental.clash_api），无法轮换密钥";
+"helper_daemon.rotate_secret_rng_failed" = "系统安全随机数生成失败（OSStatus %ld），已中止轮换";
+"helper_daemon.rotate_secret_start_failed_config_rollback_failed" = "轮换 API 密钥后核心启动失败（%@），且从备份恢复原配置失败（%@）；备份文件路径：%@";
+"helper_daemon.rotate_secret_start_failed_restore_error" = "轮换 API 密钥后核心启动失败，已回滚配置文件但恢复核心异常：%@";
+"helper_daemon.rotate_secret_start_failed_rolled_back" = "轮换 API 密钥后核心启动健康检查失败（%@），已自动回滚至备份配置并恢复运行。";
+"helper_daemon.rotate_secret_updated_conflict_skipped" = "已安全轮换本地 API 密钥并写入 config.json，检测到外部 sing-box 进程冲突，已跳过核心重启";
+"helper_daemon.rotate_secret_updated_restarted" = "已安全轮换本地 API 密钥，sing-box 核心已平滑重启";
+"helper_daemon.rotate_secret_updated_stopped" = "已安全轮换本地 API 密钥（核心未运行，下次启动生效）";
 "helper_daemon.ruleset_interval_check_failed" = "规则集周期修改后配置校验失败（sing-box check），原配置未改动：%@";
 "helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "派生运行配置校验失败（%@），已自动回滚至原配置并保持当前核心运行。";
 "helper_daemon.ruleset_interval_derived_check_rollback_failed" = "派生运行配置校验失败（%@），且从备份恢复原配置失败（%@）；备份文件路径：%@";
@@ -421,12 +443,17 @@
 /* panel */
 "panel.banner.app_update_available" = "应用可更新";
 "panel.banner.applying" = "应用中…";
+"panel.banner.auth_keychain_denied" = "新版应用未获钥匙串读取授权，点击「一键重配」即可无感恢复连接";
+"panel.banner.auth_keychain_failed" = "读取系统钥匙串 API 密钥失败：%@";
+"panel.banner.auth_secret_mismatch" = "本机 API 密钥不匹配，可点击「一键重配」同步本机配置与钥匙串";
 "panel.banner.core_update_available" = "核心可更新";
 "panel.banner.dismiss_sync_help" = "暂时忽略此版本（下次云端更新后再次提示）";
 "panel.banner.external_conflict" = "检测到外部 sing-box 进程（PID %@），请先退出 GUI.for.SingBox 再由本机守护启动";
 "panel.banner.reconnect" = "重连";
 "panel.banner.release_notes" = "说明 ↗";
 "panel.banner.remote_config_title" = "来自 %@ 的新配置";
+"panel.banner.repair_api_secret" = "一键重配";
+"panel.banner.repairing_api_secret" = "重配中…";
 "panel.banner.setup_button" = "一键安装并开启 TUN…";
 "panel.banner.setup_initializing" = "正在初始化…";
 "panel.banner.setup_needed" = "检测到本机尚未初始化 sing-box 托管环境";
@@ -529,9 +556,14 @@
 "settings.connection.secret.confirm_clear_action" = "确认删除";
 "settings.connection.secret.confirm_clear_message" = "删除后，若本机 sing-box 核心启用了连接密钥校验，面板将无法连接直到重新写入。";
 "settings.connection.secret.confirm_clear_title" = "确定删除本机核心连接密钥？";
+"settings.connection.secret.copy" = "复制密钥";
+"settings.connection.secret.copy_help" = "复制本机 API 密钥到剪贴板，用于登录官方 Web Dashboard";
 "settings.connection.secret.help" = "仅用于本机核心通信鉴权，加密存于 macOS 钥匙串，不跨设备同步";
 "settings.connection.secret.paired" = "已配对";
 "settings.connection.secret.placeholder" = "更换密钥（留空不变）";
+"settings.connection.secret.repair" = "重新配对";
+"settings.connection.secret.repair_help" = "通过本机守护服务重新生成随机 API 密钥，并同步更新 config.json 与系统钥匙串";
+"settings.connection.secret.repairing" = "配对中…";
 "settings.connection.secret.title" = "连接密钥";
 "settings.connection.secret.update" = "更新密钥";
 "settings.connection.secret.updated_feedback" = "已更新并加密存入系统钥匙串，正在重连";

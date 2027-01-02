@@ -124,6 +124,82 @@ struct KeychainStoreTests {
             Issue.record("Expected read to throw on errSecAuthFailed")
         } catch let error as KeychainError {
             #expect(error == .unexpectedStatus(errSecAuthFailed))
+            #expect(error.isAccessDenied == true)
+            #expect(error.statusCode == errSecAuthFailed)
+        }
+    }
+
+    @Test("KeychainError.isAccessDenied distinguishes ACL denials (-25293, -25308, -128) from missing or unrelated statuses")
+    func keychainErrorAccessDeniedClassification() {
+        for deniedStatus in [errSecAuthFailed, errSecInteractionNotAllowed, errSecUserCanceled] {
+            let err = KeychainError.unexpectedStatus(deniedStatus)
+            #expect(err.isAccessDenied == true)
+            #expect(err.statusCode == deniedStatus)
+        }
+
+        for nonDeniedStatus in [errSecItemNotFound, errSecDuplicateItem, errSecParam, errSecIO] {
+            let err = KeychainError.unexpectedStatus(nonDeniedStatus)
+            #expect(err.isAccessDenied == false)
+            #expect(err.statusCode == nonDeniedStatus)
+        }
+
+        #expect(KeychainError.encodingFailed.isAccessDenied == false)
+        #expect(KeychainError.encodingFailed.statusCode == nil)
+    }
+
+    @Test("CachedAPISecretProvider distinguishes found, notFound, and ACL accessDenied without swallowing errors")
+    func cachedAPISecretProviderPreservesAccessDeniedAndRetriesAfterRecovery() {
+        // 1. Missing item caches .notFound and classifies unauthorized as secretMismatch
+        let missingMock = MockKeychainOperations()
+        missingMock.copyResult = (errSecItemNotFound, nil)
+        let missingProvider = CachedAPISecretProvider(
+            keychain: KeychainStore(service: "com.harder.test", ops: missingMock)
+        )
+        #expect(missingProvider.lastReadState == .unread)
+        #expect(missingProvider.readSecret() == nil)
+        #expect(missingProvider.lastReadState == .notFound)
+        // Second call hits cache without another Keychain read
+        #expect(missingProvider.readSecret() == nil)
+        #expect(missingMock.events == ["copyData"])
+
+        let missingAuthIssue = APIAuthIssue.classify(
+            error: ProxyBackendError.unauthorized("invalid authorization"),
+            secretReadState: missingProvider.lastReadState
+        )
+        #expect(missingAuthIssue == .secretMismatch(detail: "invalid authorization"))
+
+        // 2. ACL denial (-25293 / -25308 / -128) is recorded without caching and classifies as keychainAccessDenied
+        for deniedStatus in [errSecAuthFailed, errSecInteractionNotAllowed, errSecUserCanceled] {
+            let deniedMock = MockKeychainOperations()
+            deniedMock.copyResult = (deniedStatus, nil)
+            let deniedProvider = CachedAPISecretProvider(
+                keychain: KeychainStore(service: "com.harder.test", ops: deniedMock)
+            )
+            #expect(deniedProvider.readSecret() == nil)
+            #expect(deniedProvider.lastReadState == .accessDenied(.unexpectedStatus(deniedStatus)))
+            #expect(deniedProvider.lastReadState.isAccessDenied == true)
+
+            let issue = APIAuthIssue.classify(
+                error: ProxyBackendError.unauthorized("invalid authorization"),
+                secretReadState: deniedProvider.lastReadState
+            )
+            #expect(issue == .keychainAccessDenied(status: deniedStatus))
+            #expect(issue?.bannerMessage.isEmpty == false)
+
+            // Non-auth transport error must not be misclassified as an auth issue
+            let transportIssue = APIAuthIssue.classify(
+                error: ProxyBackendError.transport("connection refused"),
+                secretReadState: deniedProvider.lastReadState
+            )
+            #expect(transportIssue == nil)
+
+            // Because ACL errors are not cached, recovery succeeds on the next read
+            deniedMock.copyResult = (errSecSuccess, Data("recovered-secret-42".utf8))
+            #expect(deniedProvider.readSecret() == "recovered-secret-42")
+            #expect(deniedProvider.lastReadState == .found)
+            // Subsequent read uses cache (total 2 copyData calls)
+            #expect(deniedProvider.readSecret() == "recovered-secret-42")
+            #expect(deniedMock.events == ["copyData", "copyData"])
         }
     }
 }

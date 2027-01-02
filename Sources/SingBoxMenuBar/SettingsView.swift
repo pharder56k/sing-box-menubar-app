@@ -1199,30 +1199,72 @@ struct SettingsView: View {
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(tokens.primaryText)
                             keychainStatusBadge(stored: appState.hasStoredAPISecret, storedLabel: L10n.t("settings.connection.secret.paired"), tokens: tokens)
-                            Spacer()
+                            Spacer(minLength: 4)
+                            if appState.hasStoredAPISecret {
+                                Button(L10n.t("settings.connection.secret.copy")) {
+                                    draft.secretFeedback = appState.copyAPISecretToPasteboard()
+                                }
+                                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, horizontalPadding: 8, height: 21))
+                                .font(.system(size: 10, weight: .medium))
+                                .focusEffectDisabled()
+                                .help(L10n.t("settings.connection.secret.copy_help"))
+                            }
                         }
                         .help(L10n.t("settings.connection.secret.help"))
 
                         SecureField(L10n.t("settings.connection.secret.placeholder"), text: $draft.draftSecret)
                             .textFieldStyle(.roundedBorder)
                             .help(L10n.t("settings.connection.secret.help"))
+                            .onChange(of: draft.draftSecret) { _, _ in
+                                draft.secretFeedback = nil
+                            }
 
-                        HStack(spacing: 8) {
+                        HStack(spacing: 7) {
                             Button(L10n.t("settings.connection.secret.update")) {
                                 do {
                                     try appState.saveAPISecret(draft.draftSecret)
                                     draft.draftSecret = ""
-                                    draft.secretFeedback = L10n.t("settings.connection.secret.updated_feedback")
+                                    draft.secretFeedback = (true, L10n.t("settings.connection.secret.updated_feedback"))
                                     appState.reconnect()
                                 } catch {
-                                    draft.secretFeedback = error.localizedDescription
+                                    draft.secretFeedback = (false, error.localizedDescription)
                                 }
                             }
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .prominent, height: 24))
                             .font(.system(size: 11, weight: .semibold))
                             .focusEffectDisabled()
-                            .disabled(draft.draftSecret.isEmpty)
-                            .opacity(draft.draftSecret.isEmpty ? 0.45 : 1.0)
+                            .disabled(draft.draftSecret.isEmpty || appState.isRepairingAPISecret)
+                            .opacity((draft.draftSecret.isEmpty || appState.isRepairingAPISecret) ? 0.45 : 1.0)
+
+                            if appState.helperInstalled {
+                                Button {
+                                    draft.secretFeedback = nil
+                                    Task {
+                                        let result = await appState.repairLocalAPISecret()
+                                        draft.secretFeedback = result
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        if appState.isRepairingAPISecret {
+                                            ProgressView()
+                                                .controlSize(.mini)
+                                                .scaleEffect(0.7)
+                                                .frame(width: 11, height: 11)
+                                        }
+                                        Text(
+                                            appState.isRepairingAPISecret
+                                                ? L10n.t("settings.connection.secret.repairing")
+                                                : L10n.t("settings.connection.secret.repair")
+                                        )
+                                    }
+                                }
+                                .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .standard, height: 24))
+                                .font(.system(size: 11, weight: .medium))
+                                .focusEffectDisabled()
+                                .disabled(appState.isRepairingAPISecret || appState.isDaemonBusy)
+                                .opacity((appState.isRepairingAPISecret || appState.isDaemonBusy) ? 0.45 : 1.0)
+                                .help(L10n.t("settings.connection.secret.repair_help"))
+                            }
 
                             Button(L10n.t("common.clear"), role: .destructive) {
                                 draft.showClearSecretConfirmation = true
@@ -1230,10 +1272,10 @@ struct SettingsView: View {
                             .buttonStyle(ThemedPillButtonStyle(tokens: tokens, variant: .destructive, height: 24))
                             .font(.system(size: 11, weight: .semibold))
                             .focusEffectDisabled()
-                            .disabled(!appState.hasStoredAPISecret)
-                            .opacity(!appState.hasStoredAPISecret ? 0.45 : 1.0)
+                            .disabled(!appState.hasStoredAPISecret || appState.isRepairingAPISecret)
+                            .opacity((!appState.hasStoredAPISecret || appState.isRepairingAPISecret) ? 0.45 : 1.0)
 
-                            Spacer()
+                            Spacer(minLength: 0)
                         }
                         .confirmationDialog(
                             L10n.t("settings.connection.secret.confirm_clear_title"),
@@ -1243,10 +1285,10 @@ struct SettingsView: View {
                             Button(L10n.t("settings.connection.secret.confirm_clear_action"), role: .destructive) {
                                 do {
                                     try appState.clearAPISecret()
-                                    draft.secretFeedback = L10n.t("settings.connection.secret.cleared_feedback")
+                                    draft.secretFeedback = (true, L10n.t("settings.connection.secret.cleared_feedback"))
                                     appState.reconnect()
                                 } catch {
-                                    draft.secretFeedback = error.localizedDescription
+                                    draft.secretFeedback = (false, error.localizedDescription)
                                 }
                             }
                             Button(L10n.t("common.cancel"), role: .cancel) {}
@@ -1255,7 +1297,7 @@ struct SettingsView: View {
                         }
 
                         if let secretFeedback = draft.secretFeedback {
-                            inlineFeedbackRow(success: true, text: secretFeedback, tokens: tokens)
+                            inlineFeedbackRow(success: secretFeedback.success, text: secretFeedback.message, tokens: tokens)
                         }
                     }
                 }

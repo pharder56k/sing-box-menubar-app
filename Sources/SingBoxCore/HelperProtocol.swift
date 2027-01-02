@@ -13,13 +13,18 @@ public enum HelperConstants {
     /// 0.6.11 isolates root app staging from `/Applications/.SingBoxMenuBar.app.staging`
     /// and guards `dittoCopyRootOwned` against same-path self-deletion;
     /// 0.6.12 adds privileged `set-ruleset-update-interval` to safely update remote
-    /// rule-set `update_interval` values with validation, backup, and smooth reload.
+    /// rule-set `update_interval` values with validation, backup, and smooth reload;
+    /// 0.6.15 adds privileged `rotate-api-secret` to rotate local loopback API secrets
+    /// atomically with validation, backup, and safe core reload.
     /// the App compares the installed daemon's reported version against it to
     /// offer a one-click daemon upgrade.
-    public static let helperVersion = "0.6.12"
+    public static let helperVersion = "0.6.15"
 
     /// Minimum helper version that supports the `set-ruleset-update-interval` RPC command.
     public static let minimumRuleSetIntervalHelperVersion = SemanticVersion(major: 0, minor: 6, patch: 12)
+
+    /// Minimum helper version that supports the `rotate-api-secret` RPC command.
+    public static let minimumRotateAPISecretHelperVersion = SemanticVersion(major: 0, minor: 6, patch: 15)
 
     /// Returns `true` when `installedVersion` parses as a semantic version `>= 0.6.12`.
     public static func helperSupportsRuleSetIntervalUpdate(installedVersion: String?) -> Bool {
@@ -29,6 +34,16 @@ public enum HelperConstants {
             return false
         }
         return parsed >= minimumRuleSetIntervalHelperVersion
+    }
+
+    /// Returns `true` when `installedVersion` parses as a semantic version `>= 0.6.15`.
+    public static func helperSupportsRotateAPISecret(installedVersion: String?) -> Bool {
+        guard let installedVersion else { return false }
+        let trimmed = installedVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let parsed = SemanticVersion(parsing: trimmed) else {
+            return false
+        }
+        return parsed >= minimumRotateAPISecretHelperVersion
     }
 
     /// Whether an installed helper reporting `1.0.0`-style versions `needsUpgrade`
@@ -98,6 +113,7 @@ public enum HelperCommand: String, Codable, CaseIterable, Sendable {
     case installAppUpdate = "install-app-update"
     case exportConfig = "export-config"
     case applyConfig = "apply-config"
+    case rotateAPISecret = "rotate-api-secret"
 }
 
 public enum HelperErrorCode: String, Codable, Sendable {
@@ -346,7 +362,7 @@ public struct HelperStatusPayload: Codable, Equatable, Sendable {
     }
 }
 
-public struct HelperResponse: Codable, Equatable, Sendable {
+public struct HelperResponse: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let ok: Bool
     public let code: String?
     public let message: String?
@@ -356,6 +372,9 @@ public struct HelperResponse: Codable, Equatable, Sendable {
     public let helperRestarted: Bool?
     /// True when the managed sing-box core was running before the update began (so the App can resume it).
     public let wasCoreRunning: Bool?
+    /// Newly generated local API secret returned exclusively by `rotate-api-secret` over same-UID UDS.
+    /// Never logged or exposed in `description` / `debugDescription`.
+    public let rotatedAPISecret: String?
 
     public init(
         ok: Bool,
@@ -364,7 +383,8 @@ public struct HelperResponse: Codable, Equatable, Sendable {
         status: HelperStatusPayload? = nil,
         steps: [String]? = nil,
         helperRestarted: Bool? = nil,
-        wasCoreRunning: Bool? = nil
+        wasCoreRunning: Bool? = nil,
+        rotatedAPISecret: String? = nil
     ) {
         self.ok = ok
         self.code = code
@@ -373,6 +393,34 @@ public struct HelperResponse: Codable, Equatable, Sendable {
         self.steps = steps
         self.helperRestarted = helperRestarted
         self.wasCoreRunning = wasCoreRunning
+        self.rotatedAPISecret = rotatedAPISecret
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ok, code, message, status, steps, helperRestarted, wasCoreRunning, rotatedAPISecret
+    }
+
+    /// Custom decoder ensuring backward/forward compatibility when optional fields
+    /// (such as `rotatedAPISecret`) are omitted by older helper builds.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.ok = try container.decode(Bool.self, forKey: .ok)
+        self.code = try container.decodeIfPresent(String.self, forKey: .code)
+        self.message = try container.decodeIfPresent(String.self, forKey: .message)
+        self.status = try container.decodeIfPresent(HelperStatusPayload.self, forKey: .status)
+        self.steps = try container.decodeIfPresent([String].self, forKey: .steps)
+        self.helperRestarted = try container.decodeIfPresent(Bool.self, forKey: .helperRestarted)
+        self.wasCoreRunning = try container.decodeIfPresent(Bool.self, forKey: .wasCoreRunning)
+        self.rotatedAPISecret = try container.decodeIfPresent(String.self, forKey: .rotatedAPISecret)
+    }
+
+    public var description: String {
+        let secretMarker = rotatedAPISecret == nil ? "nil" : "[REDACTED]"
+        return "HelperResponse(ok: \(ok), code: \(code ?? "nil"), message: \(message ?? "nil"), steps: \(steps?.count ?? 0), helperRestarted: \(String(describing: helperRestarted)), wasCoreRunning: \(String(describing: wasCoreRunning)), rotatedAPISecret: \(secretMarker))"
+    }
+
+    public var debugDescription: String {
+        description
     }
 
     public static func success(
@@ -380,7 +428,8 @@ public struct HelperResponse: Codable, Equatable, Sendable {
         status: HelperStatusPayload? = nil,
         steps: [String]? = nil,
         helperRestarted: Bool? = nil,
-        wasCoreRunning: Bool? = nil
+        wasCoreRunning: Bool? = nil,
+        rotatedAPISecret: String? = nil
     ) -> HelperResponse {
         HelperResponse(
             ok: true,
@@ -389,7 +438,8 @@ public struct HelperResponse: Codable, Equatable, Sendable {
             status: status,
             steps: steps,
             helperRestarted: helperRestarted,
-            wasCoreRunning: wasCoreRunning
+            wasCoreRunning: wasCoreRunning,
+            rotatedAPISecret: rotatedAPISecret
         )
     }
 
@@ -408,7 +458,8 @@ public struct HelperResponse: Codable, Equatable, Sendable {
             status: status,
             steps: steps,
             helperRestarted: helperRestarted,
-            wasCoreRunning: wasCoreRunning
+            wasCoreRunning: wasCoreRunning,
+            rotatedAPISecret: nil
         )
     }
 }

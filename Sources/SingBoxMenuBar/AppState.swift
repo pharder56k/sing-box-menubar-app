@@ -48,6 +48,8 @@ final class AppState {
 
     // Connection & Core Telemetry
     var connectionState: ConnectionState = .connecting
+    var apiAuthIssue: APIAuthIssue?
+    var isRepairingAPISecret: Bool = false
     var coreVersion: String = "—"
     var apiVersion: Int32 = 0
     var memoryBytes: UInt64 = 0
@@ -213,6 +215,7 @@ final class AppState {
     private var appearanceObserver: NSKeyValueObservation?
     private var wakeTask: Task<Void, Never>?
     private var client: SingBoxGRPCWebClient?
+    private var activeSecretProvider: CachedAPISecretProvider?
     private var connectTask: Task<Void, Never>?
     private var statusStreamTask: Task<Void, Never>?
     private var groupsStreamTask: Task<Void, Never>?
@@ -386,6 +389,14 @@ final class AppState {
     /// (supporting privileged `set-ruleset-update-interval`).
     var helperSupportsRuleSetIntervalUpdate: Bool {
         helperInstalled && HelperConstants.helperSupportsRuleSetIntervalUpdate(
+            installedVersion: helperStatus?.helperVersion
+        )
+    }
+
+    /// True when the LaunchDaemon helper is installed and reports semantic version >= 0.6.15
+    /// (supporting privileged `rotate-api-secret`).
+    var helperSupportsRotateAPISecret: Bool {
+        helperInstalled && HelperConstants.helperSupportsRotateAPISecret(
             installedVersion: helperStatus?.helperVersion
         )
     }
@@ -616,6 +627,7 @@ final class AppState {
         cancelActiveTasks()
         let previousClient = client
         client = nil
+        activeSecretProvider = nil
         previousClient?.invalidate()
 
         let urlString = apiBaseURLString
@@ -625,7 +637,9 @@ final class AppState {
                 baseURLString: urlString,
                 secretProvider: { secretCache.readSecret() }
             )
+            activeSecretProvider = secretCache
         } catch {
+            apiAuthIssue = nil
             connectionState = .disconnected(error.localizedDescription)
             onStatusBarNeedsUpdate?()
             return
@@ -659,6 +673,7 @@ final class AppState {
                 }
 
                 guard !Task.isCancelled, self.client === activeClient else { return }
+                self.apiAuthIssue = nil
                 self.connectionState = .connected
                 self.onStatusBarNeedsUpdate?()
                 self.restartStreamsForCurrentVisibility()
@@ -678,8 +693,16 @@ final class AppState {
             } catch {
                 guard !Task.isCancelled, self.client === activeClient else { return }
                 if self.helperInstalled, self.helperStatus?.running == false {
+                    self.apiAuthIssue = nil
                     self.connectionState = .stopped
+                } else if let authIssue = APIAuthIssue.classify(
+                    error: error,
+                    secretReadState: secretCache.lastReadState
+                ) {
+                    self.apiAuthIssue = authIssue
+                    self.connectionState = .disconnected(authIssue.bannerMessage)
                 } else {
+                    self.apiAuthIssue = nil
                     self.connectionState = .disconnected(error.localizedDescription)
                 }
                 self.smoothedSpeed = .zero
@@ -812,8 +835,16 @@ final class AppState {
         if isSystemSleeping || isIntentionalDaemonMutation { return }
         cancelAllStreams()
         if helperInstalled, helperStatus?.running == false {
+            apiAuthIssue = nil
             connectionState = .stopped
+        } else if let authIssue = APIAuthIssue.classify(
+            error: error,
+            secretReadState: activeSecretProvider?.lastReadState ?? .unread
+        ) {
+            apiAuthIssue = authIssue
+            connectionState = .disconnected(authIssue.bannerMessage)
         } else {
+            apiAuthIssue = nil
             connectionState = .disconnected(error.localizedDescription)
         }
         smoothedSpeed = .zero
@@ -3518,11 +3549,120 @@ final class AppState {
     func saveAPISecret(_ secret: String) throws {
         try keychain.save(secret, for: .apiSecret)
         hasStoredAPISecret = !secret.isEmpty
+        apiAuthIssue = nil
     }
 
     func clearAPISecret() throws {
         try keychain.delete(for: .apiSecret)
         hasStoredAPISecret = false
+        apiAuthIssue = nil
+    }
+
+    /// Rotates the local loopback API secret via `SingBoxHelper` (`rotate-api-secret`),
+    /// re-saves it into Keychain (replacing any stale ACL-conflicting item), clears auth errors,
+    /// and immediately reconnects. Never logs or stores the secret in observable state.
+    @discardableResult
+    func repairLocalAPISecret() async -> (success: Bool, message: String) {
+        guard !isRepairingAPISecret else {
+            return (false, L10n.t("app_state.api_secret.repair_in_progress"))
+        }
+        guard !isDaemonBusy else {
+            let msg = L10n.t("helper_daemon.busy")
+            showToast(msg)
+            return (false, msg)
+        }
+        guard helperInstalled else {
+            let msg = L10n.t("app_state.api_secret.repair_helper_not_installed")
+            showToast(msg)
+            return (false, msg)
+        }
+        if let installedVer = helperStatus?.helperVersion,
+           !HelperConstants.helperSupportsRotateAPISecret(installedVersion: installedVer) {
+            let msg = L10n.f(
+                "app_state.api_secret.repair_helper_outdated",
+                installedVer,
+                HelperConstants.helperVersion
+            )
+            showToast(msg)
+            return (false, msg)
+        }
+
+        let wasRunningBefore = helperStatus?.running ?? isCoreEffectivelyRunning
+        isRepairingAPISecret = true
+        isIntentionalDaemonMutation = true
+        if wasRunningBefore {
+            cancelActiveTasks()
+        }
+        defer {
+            isRepairingAPISecret = false
+            isIntentionalDaemonMutation = false
+        }
+
+        do {
+            let (newSecret, updatedStatus) = try await helperClient.rotateAPISecret()
+            markCoreSyncWriteCooldown()
+            if let updatedStatus {
+                helperStatus = updatedStatus
+                externalConflictPIDs = updatedStatus.externalConflictPIDs
+            }
+
+            do {
+                try keychain.save(newSecret, for: .apiSecret)
+            } catch {
+                let msg = L10n.f("app_state.api_secret.repair_keychain_save_failed", error.localizedDescription)
+                showToast(msg)
+                return (false, msg)
+            }
+
+            hasStoredAPISecret = keychain.hasValue(for: .apiSecret)
+            apiAuthIssue = nil
+
+            if updatedStatus?.running == false {
+                connectionState = .stopped
+                onStatusBarNeedsUpdate?()
+            } else {
+                reconnect(force: true)
+            }
+
+            let msg = L10n.t("app_state.api_secret.repaired_toast")
+            showToast(msg)
+            return (true, msg)
+        } catch let err as HelperClientError where err.isUnknownCommand {
+            let currentVer = helperStatus?.helperVersion ?? L10n.t("common.legacy_version")
+            let msg = L10n.f(
+                "app_state.api_secret.repair_helper_outdated",
+                currentVer,
+                HelperConstants.helperVersion
+            )
+            showToast(msg)
+            return (false, msg)
+        } catch {
+            let msg = L10n.f("app_state.api_secret.repair_failed", error.localizedDescription)
+            showToast(msg)
+            await refreshHelperStatus()
+            if helperStatus?.running == true {
+                reconnect(force: true)
+            }
+            return (false, msg)
+        }
+    }
+
+    /// Copies the Keychain-stored local API secret to the pasteboard on explicit user action
+    /// (for signing into the local Dashboard). Never stores the secret in observable state or logs.
+    func copyAPISecretToPasteboard() -> (success: Bool, message: String) {
+        do {
+            guard let stored = try keychain.read(for: .apiSecret), !stored.isEmpty else {
+                return (false, L10n.t("app_state.api_secret.copy_not_found"))
+            }
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(stored, forType: .string)
+            return (true, L10n.t("app_state.api_secret.copied"))
+        } catch let keychainError as KeychainError where keychainError.isAccessDenied {
+            return (false, L10n.t("app_state.api_secret.copy_access_denied"))
+        } catch {
+            return (false, error.localizedDescription)
+        }
     }
 
     func saveSubscriptionToken(_ token: String) throws {
@@ -3536,13 +3676,14 @@ final class AppState {
     }
 
     func testConnection(urlString: String, overrideSecret: String?) async -> (Bool, String) {
-        let keychainStore = keychain
         let trimmedSecret = overrideSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let secretCache = CachedAPISecretProvider(keychain: keychain)
+        let usesOverride = (trimmedSecret?.isEmpty == false)
         let secretProvider: @Sendable () -> String? = {
             if let trimmedSecret, !trimmedSecret.isEmpty {
                 return trimmedSecret
             }
-            return try? keychainStore.read(for: .apiSecret)
+            return secretCache.readSecret()
         }
 
         do {
@@ -3553,6 +3694,13 @@ final class AppState {
             let elapsedMs = Int(Date().timeIntervalSince(start) * 1000)
             return (true, L10n.f("app_state.connection_test.succeeded", version.version, Int(version.apiVersion), elapsedMs))
         } catch {
+            if !usesOverride,
+               let authIssue = APIAuthIssue.classify(
+                   error: error,
+                   secretReadState: secretCache.lastReadState
+               ) {
+                return (false, authIssue.bannerMessage)
+            }
             return (false, error.localizedDescription)
         }
     }
@@ -4091,47 +4239,6 @@ final class AppState {
         } catch {
             refreshLoginItemStatus()
             loginItemStatusMessage = L10n.f("app_state.login_item.failed", error.localizedDescription)
-        }
-    }
-}
-
-/// Per-connection Keychain reader that loads `api-bearer-secret` once off the MainActor
-/// and reuses it across all RPCs/streams of that client to avoid repeated Keychain ACL prompts.
-/// Only caches a successful read (value or `errSecItemNotFound` -> `nil`); ACL/auth read errors
-/// leave `hasLoaded = false` so subsequent calls can retry after authorization or re-saving.
-private final class CachedAPISecretProvider: @unchecked Sendable {
-    private let lock = NSLock()
-    private let keychain: KeychainStore
-    private var hasLoaded = false
-    private var cachedSecret: String?
-
-    init(keychain: KeychainStore) {
-        self.keychain = keychain
-    }
-
-    func readSecret() -> String? {
-        lock.lock()
-        if hasLoaded {
-            let value = cachedSecret
-            lock.unlock()
-            return value
-        }
-        lock.unlock()
-
-        do {
-            let loaded = try keychain.read(for: .apiSecret)
-            lock.lock()
-            if !hasLoaded {
-                cachedSecret = loaded
-                hasLoaded = true
-            }
-            let result = cachedSecret
-            lock.unlock()
-            return result
-        } catch {
-            // Do not cache transient or ACL/auth errors (anything other than errSecItemNotFound,
-            // which KeychainStore.read returns as `nil` without throwing).
-            return nil
         }
     }
 }

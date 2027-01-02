@@ -242,4 +242,55 @@ struct HelperProtocolAndSocketTests {
         #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "v0.6.12") == true)
         #expect(HelperConstants.helperSupportsRuleSetIntervalUpdate(installedVersion: "0.7.0") == true)
     }
+
+    @Test("Validates and round-trips rotate-api-secret protocol, backward compatibility, redaction, and version gating")
+    func rotateAPISecretProtocolAndBackwardCompatibility() throws {
+        // Request validation & wire round-trip
+        let req = HelperRequest(command: .rotateAPISecret)
+        #expect(req.command == "rotate-api-secret")
+        #expect(req.validate() == .success(.rotateAPISecret))
+
+        let encodedReq = try HelperWireCodec.encodeLine(req)
+        let decodedReq = try HelperWireCodec.decodeLine(HelperRequest.self, from: encodedReq)
+        #expect(decodedReq == req)
+
+        // Response wire round-trip with rotatedAPISecret & redacted descriptions
+        let secretValue = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567"
+        let resp = HelperResponse.success(
+            message: "rotated",
+            steps: ["api_secret_atomic_swapped"],
+            wasCoreRunning: true,
+            rotatedAPISecret: secretValue
+        )
+        let encodedResp = try HelperWireCodec.encodeLine(resp)
+        let decodedResp = try HelperWireCodec.decodeLine(HelperResponse.self, from: encodedResp)
+        #expect(decodedResp == resp)
+        #expect(decodedResp.rotatedAPISecret == secretValue)
+        #expect(!String(describing: resp).contains(secretValue))
+        #expect(!String(reflecting: resp).contains(secretValue))
+        #expect(resp.description.contains("[REDACTED]"))
+
+        // Backward-compatible decoding of legacy HelperResponse JSON without rotatedAPISecret
+        let legacyRespJSON = Data("{\"ok\":true,\"message\":\"ok\"}\n".utf8)
+        let decodedLegacy = try HelperWireCodec.decodeLine(HelperResponse.self, from: legacyRespJSON)
+        #expect(decodedLegacy.ok == true)
+        #expect(decodedLegacy.message == "ok")
+        #expect(decodedLegacy.rotatedAPISecret == nil)
+
+        // Semantic version gating (>= 0.6.15)
+        #expect(HelperConstants.helperVersion == "0.6.15")
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: nil) == false)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "") == false)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "0.6.12") == false)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "0.6.14") == false)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "0.6.15") == true)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "v0.6.15") == true)
+        #expect(HelperConstants.helperSupportsRotateAPISecret(installedVersion: "0.7.0") == true)
+
+        // Unknown command detection helper on HelperClientError
+        let unknownErr = HelperClientError.daemonError(code: HelperErrorCode.unknownCommand.rawValue, message: "unknown")
+        #expect(unknownErr.isUnknownCommand == true)
+        let otherErr = HelperClientError.daemonError(code: HelperErrorCode.configCheckFailed.rawValue, message: "bad")
+        #expect(otherErr.isUnknownCommand == false)
+    }
 }

@@ -1,6 +1,15 @@
 /* SingBoxMenuBar Localizable.strings (en) */
 
 /* app_state */
+"app_state.api_secret.copied" = "API secret copied to clipboard — paste it into the local Dashboard";
+"app_state.api_secret.copy_access_denied" = "This build isn't authorized to read the existing Keychain secret. Click Re-pair to generate and save a new local secret.";
+"app_state.api_secret.copy_not_found" = "No saved API secret found in Keychain";
+"app_state.api_secret.repair_failed" = "Failed to rotate local API secret: %@";
+"app_state.api_secret.repair_helper_not_installed" = "Local daemon is not installed. Install it in Settings → Core & Sync, or update the API secret manually.";
+"app_state.api_secret.repair_helper_outdated" = "Installed daemon (%@) is older than %@. Upgrade the daemon in Settings → Core & Sync first, or update the API secret manually.";
+"app_state.api_secret.repair_in_progress" = "Re-pairing local API secret…";
+"app_state.api_secret.repair_keychain_save_failed" = "Daemon updated config.json, but saving the new secret to Keychain failed: %@";
+"app_state.api_secret.repaired_toast" = "Local API secret rotated and saved to Keychain";
 "app_state.app_update.auto_degraded" = "Auto-update to v%@ requires a newer daemon; switched to manual update notice";
 "app_state.app_update.auto_needs_helper" = "Auto-update to v%@ requires installing or upgrading the daemon; update alert kept";
 "app_state.app_update.downloading" = "Downloading…";
@@ -202,6 +211,7 @@
 "helper_client.connection_failed" = "Cannot connect to local daemon: %@";
 "helper_client.external_conflict" = "External sing-box process running (PID: %@); start blocked to prevent dual-TUN conflict.";
 "helper_client.invalid_response" = "Local daemon returned an invalid response: %@";
+"helper_client.missing_rotated_secret" = "Daemon succeeded but omitted the rotated API secret";
 "helper_client.missing_status_field" = "Missing status field";
 "helper_client.not_installed" = "Local daemon not installed (%@ not found). Run scripts/install-daemon.sh to enable control and safe updates.";
 "helper_client.operation_failed" = "Daemon operation failed";
@@ -337,7 +347,19 @@
 "helper_daemon.system_proxy_start_failed" = "Failed to start in System Proxy mode; system proxy cleared: %@";
 "helper_daemon.tun_source_check_failed" = "Source config check failed before switching to TUN: %@";
 "helper_daemon.tun_switch_start_failed" = "Failed to start in TUN mode: %@";
+"helper_daemon.dir_config_rotate_secret_unsupported" = "Directory-based config (config.d) does not support daemon-managed API secret rotation yet";
 "helper_daemon.dir_config_ruleset_interval_unsupported" = "Directory-based config (config.d) is not supported for bulk rule-set interval updates";
+"helper_daemon.rotate_secret_check_failed" = "Config check failed after rotating API secret (sing-box check); active config unchanged: %@";
+"helper_daemon.rotate_secret_derived_check_failed_rolled_back" = "Derived runtime config check failed after rotating API secret (%@); rolled back to previous config.";
+"helper_daemon.rotate_secret_derived_check_rollback_failed" = "Derived runtime config check failed after rotating API secret (%@), and restoring previous config from backup failed (%@); backup path: %@";
+"helper_daemon.rotate_secret_no_api_service" = "Active config.json has no local API service (services[type=\"api\"] or experimental.clash_api) to rotate";
+"helper_daemon.rotate_secret_rng_failed" = "Secure random generation failed (OSStatus %ld); secret rotation aborted";
+"helper_daemon.rotate_secret_start_failed_config_rollback_failed" = "Core failed after rotating API secret (%@), and restoring previous config from backup failed (%@); backup path: %@";
+"helper_daemon.rotate_secret_start_failed_restore_error" = "Core failed after rotating API secret; config rolled back, but resuming core failed: %@";
+"helper_daemon.rotate_secret_start_failed_rolled_back" = "Core health check failed after rotating API secret (%@); rolled back to backup and resumed.";
+"helper_daemon.rotate_secret_updated_conflict_skipped" = "Rotated local API secret in config.json; skipped restart due to external sing-box conflict";
+"helper_daemon.rotate_secret_updated_restarted" = "Rotated local API secret; sing-box core restarted cleanly";
+"helper_daemon.rotate_secret_updated_stopped" = "Rotated local API secret (core stopped; takes effect on next start)";
 "helper_daemon.ruleset_interval_check_failed" = "Config check failed after updating rule-set interval (sing-box check); active config unchanged: %@";
 "helper_daemon.ruleset_interval_derived_check_failed_rolled_back" = "Derived runtime config check failed (%@); rolled back to previous config.";
 "helper_daemon.ruleset_interval_derived_check_rollback_failed" = "Derived runtime config check failed (%@), and restoring previous config from backup failed (%@); backup path: %@";
@@ -421,12 +443,17 @@
 /* panel */
 "panel.banner.app_update_available" = "App Update";
 "panel.banner.applying" = "Applying…";
+"panel.banner.auth_keychain_denied" = "This build isn't authorized to read the Keychain secret. Click Repair to restore connection.";
+"panel.banner.auth_keychain_failed" = "Failed to read API secret from Keychain: %@";
+"panel.banner.auth_secret_mismatch" = "Local API secret mismatch. Click Repair to re-sync local config and Keychain.";
 "panel.banner.core_update_available" = "Core Update";
 "panel.banner.dismiss_sync_help" = "Dismiss for this revision (will notify again on next cloud update)";
 "panel.banner.external_conflict" = "External sing-box running (PID %@). Quit GUI.for.SingBox before starting via daemon.";
 "panel.banner.reconnect" = "Retry";
 "panel.banner.release_notes" = "Notes ↗";
 "panel.banner.remote_config_title" = "New config from %@";
+"panel.banner.repair_api_secret" = "Repair";
+"panel.banner.repairing_api_secret" = "Repairing…";
 "panel.banner.setup_button" = "Set Up & Enable TUN…";
 "panel.banner.setup_initializing" = "Setting up…";
 "panel.banner.setup_needed" = "Managed sing-box environment is not set up";
@@ -529,9 +556,14 @@
 "settings.connection.secret.confirm_clear_action" = "Remove";
 "settings.connection.secret.confirm_clear_message" = "If your local sing-box core requires a secret, the panel won't connect until a new secret is saved.";
 "settings.connection.secret.confirm_clear_title" = "Remove Local Core API Secret?";
+"settings.connection.secret.copy" = "Copy Secret";
+"settings.connection.secret.copy_help" = "Copy the local API secret to paste into the official Web Dashboard";
 "settings.connection.secret.help" = "Stored in macOS Keychain for local core auth only; never synced across devices";
 "settings.connection.secret.paired" = "Paired";
 "settings.connection.secret.placeholder" = "New secret (leave blank to keep)";
+"settings.connection.secret.repair" = "Re-pair";
+"settings.connection.secret.repair_help" = "Generate a fresh local API secret via the daemon helper and sync config.json with Keychain";
+"settings.connection.secret.repairing" = "Re-pairing…";
 "settings.connection.secret.title" = "API Secret";
 "settings.connection.secret.update" = "Update Secret";
 "settings.connection.secret.updated_feedback" = "Saved to Keychain; reconnecting";
