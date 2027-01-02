@@ -5,6 +5,29 @@ public enum KeychainError: Error, LocalizedError, Equatable, Sendable {
     case unexpectedStatus(OSStatus)
     case encodingFailed
 
+    public var statusCode: OSStatus? {
+        switch self {
+        case .unexpectedStatus(let status):
+            return status
+        case .encodingFailed:
+            return nil
+        }
+    }
+
+    /// True when macOS Keychain denied reading/updating due to ACL or code-signing mismatch
+    /// (`errSecAuthFailed` -25293), non-interactive denial (`errSecInteractionNotAllowed` -25308),
+    /// or user canceling the Keychain prompt (`errSecUserCanceled` -128).
+    public var isAccessDenied: Bool {
+        switch self {
+        case .unexpectedStatus(let status):
+            return status == errSecAuthFailed
+                || status == errSecInteractionNotAllowed
+                || status == errSecUserCanceled
+        case .encodingFailed:
+            return false
+        }
+    }
+
     public var errorDescription: String? {
         switch self {
         case .unexpectedStatus(let status):
@@ -175,5 +198,159 @@ public final class KeychainStore: Sendable {
         ]
         let status = ops.hasMatch(query: query)
         return status == errSecSuccess
+    }
+}
+
+/// Outcome of the most recent Keychain read attempt for `api-bearer-secret`,
+/// preserving ACL/permission denial semantics so callers never confuse an
+/// unreadable Keychain entry with a missing or empty secret.
+public enum APISecretReadState: Equatable, Sendable {
+    case unread
+    case found
+    case notFound
+    case accessDenied(KeychainError)
+    case failed(KeychainError)
+
+    public var isAccessDenied: Bool {
+        if case .accessDenied = self { return true }
+        return false
+    }
+
+    public var error: KeychainError? {
+        switch self {
+        case .accessDenied(let err), .failed(let err):
+            return err
+        case .unread, .found, .notFound:
+            return nil
+        }
+    }
+}
+
+/// High-level API authentication issue surfaced to the dashboard banner and connection tests.
+public enum APIAuthIssue: Equatable, Sendable {
+    /// macOS Keychain denied reading `api-bearer-secret` (e.g., new ad-hoc signed build CDHash mismatch).
+    case keychainAccessDenied(status: OSStatus?)
+    /// Reading `api-bearer-secret` from Keychain failed with a non-ACL error.
+    case keychainReadFailed(KeychainError)
+    /// Local sing-box core rejected the API Bearer secret (missing or mismatched).
+    case secretMismatch(detail: String)
+
+    public var bannerMessage: String {
+        switch self {
+        case .keychainAccessDenied:
+            return L10n.t("panel.banner.auth_keychain_denied")
+        case .keychainReadFailed(let err):
+            return L10n.f("panel.banner.auth_keychain_failed", err.localizedDescription)
+        case .secretMismatch:
+            return L10n.t("panel.banner.auth_secret_mismatch")
+        }
+    }
+
+    /// Classifies a connection/RPC error combined with the secret provider's latest read state.
+    /// Returns `nil` for non-auth errors (such as connection refused or transport offline).
+    public static func classify(error: Error, secretReadState: APISecretReadState) -> APIAuthIssue? {
+        if let keychainError = error as? KeychainError {
+            return keychainError.isAccessDenied
+                ? .keychainAccessDenied(status: keychainError.statusCode)
+                : .keychainReadFailed(keychainError)
+        }
+        guard case ProxyBackendError.unauthorized(let detail) = error else {
+            return nil
+        }
+        switch secretReadState {
+        case .accessDenied(let err):
+            return .keychainAccessDenied(status: err.statusCode)
+        case .failed(let err):
+            return .keychainReadFailed(err)
+        case .unread, .found, .notFound:
+            return .secretMismatch(detail: detail)
+        }
+    }
+
+    /// Produces a retryable `APIAuthIssue` when saving a newly rotated secret to Keychain fails,
+    /// keeping the dashboard repair action available for one-click self-healing.
+    public static func fromKeychainSaveFailure(_ error: Error) -> APIAuthIssue {
+        if let keychainError = error as? KeychainError {
+            return keychainError.isAccessDenied
+                ? .keychainAccessDenied(status: keychainError.statusCode)
+                : .keychainReadFailed(keychainError)
+        }
+        return .secretMismatch(detail: error.localizedDescription)
+    }
+}
+
+/// Per-connection Keychain reader that loads `api-bearer-secret` once off the MainActor
+/// and reuses it across all RPCs/streams of that client to avoid repeated Keychain ACL prompts.
+/// Caches successful reads (`.found` or `.notFound`), while recording ACL/auth read errors
+/// in `lastReadState` without caching them so subsequent calls can retry after re-saving or authorization.
+public final class CachedAPISecretProvider: @unchecked Sendable {
+    private let lock = NSLock()
+    private let keychain: KeychainStore
+    private var hasLoaded = false
+    private var cachedSecret: String?
+    private var _lastReadState: APISecretReadState = .unread
+
+    public init(keychain: KeychainStore) {
+        self.keychain = keychain
+    }
+
+    public var lastReadState: APISecretReadState {
+        lock.lock()
+        defer { lock.unlock() }
+        return _lastReadState
+    }
+
+    public func readSecret() -> String? {
+        lock.lock()
+        if hasLoaded {
+            let value = cachedSecret
+            lock.unlock()
+            return value
+        }
+        lock.unlock()
+
+        do {
+            let loaded = try keychain.read(for: .apiSecret)
+            lock.lock()
+            if !hasLoaded {
+                cachedSecret = loaded
+                hasLoaded = true
+                if let loaded, !loaded.isEmpty {
+                    _lastReadState = .found
+                } else {
+                    _lastReadState = .notFound
+                }
+            }
+            let result = cachedSecret
+            lock.unlock()
+            return result
+        } catch let keychainError as KeychainError {
+            // Do not cache transient or ACL/auth errors (anything other than errSecItemNotFound,
+            // which KeychainStore.read returns as `nil` without throwing), but record exact state
+            // so auth failures are never misreported as a missing/empty secret.
+            lock.lock()
+            if !hasLoaded {
+                _lastReadState = keychainError.isAccessDenied
+                    ? .accessDenied(keychainError)
+                    : .failed(keychainError)
+            }
+            lock.unlock()
+            return nil
+        } catch {
+            lock.lock()
+            if !hasLoaded {
+                _lastReadState = .failed(.encodingFailed)
+            }
+            lock.unlock()
+            return nil
+        }
+    }
+
+    public func invalidate() {
+        lock.lock()
+        hasLoaded = false
+        cachedSecret = nil
+        _lastReadState = .unread
+        lock.unlock()
     }
 }

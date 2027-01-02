@@ -48,7 +48,7 @@ final class SettingsDraftModel {
     var isTestingConnection: Bool = false
     var connectionTestStatus: (success: Bool, message: String)?
     var apiSaveFeedback: String?
-    var secretFeedback: String?
+    var secretFeedback: (success: Bool, message: String)?
     var proxyEnvFeedback: String?
     var showClearSecretConfirmation: Bool = false
 

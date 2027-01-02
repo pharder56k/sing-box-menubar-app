@@ -1,6 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
+import Security
 
 public struct HelperDaemonConfig: Sendable {
     public let coreDir: URL
@@ -362,6 +363,8 @@ public actor HelperDaemonEngine {
                     stagedPath: request.stagedConfigPath,
                     preserveLocalAPI: request.preserveLocalAPI ?? true
                 )
+            case .rotateAPISecret:
+                return await handleRotateAPISecret()
             }
         }
     }
@@ -1556,6 +1559,505 @@ public actor HelperDaemonEngine {
         }
     }
 
+    // MARK: - Rotate Local API Secret (symlink check -> loopback check -> SecRandom -> sing-box check -> backup -> atomic swap -> reload/rollback)
+
+    private static func generateHighEntropyAPISecret() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw NSError(
+                domain: "SingBoxHelper",
+                code: Int(status),
+                userInfo: [NSLocalizedDescriptionKey: L10n.f("helper_daemon.rotate_secret_rng_failed", Int(status))]
+            )
+        }
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func handleRotateAPISecret() async -> HelperResponse {
+        var steps: [String] = []
+        let fm = FileManager.default
+
+        // 1. Verify config.json exists, parent directory chain has no symlinks, and target is a regular file.
+        let parentDir = config.configPath.deletingLastPathComponent()
+        do {
+            try Self.verifyNoSymlinksInDirectoryChain(parentDir.path, allowMissingTail: false)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        var st = stat()
+        guard Darwin.lstat(config.configPath.path, &st) == 0 else {
+            let err = errno
+            let message = err == ENOENT
+                ? RuleSetInspectorError.fileNotFound(config.configPath.path).localizedDescription
+                : String(cString: strerror(err))
+            return .failure(
+                code: .invalidArgument,
+                message: message,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        let fileType = st.st_mode & S_IFMT
+        if fileType == S_IFLNK {
+            return .failure(
+                code: .invalidArgument,
+                message: StagedConfigPathError.symlinkRejected(config.configPath.lastPathComponent).localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if fileType == S_IFDIR {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.dir_config_rotate_secret_unsupported"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        guard fileType == S_IFREG else {
+            return .failure(
+                code: .invalidArgument,
+                message: StagedConfigPathError.notRegularFile(config.configPath.lastPathComponent).localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let originalData: Data
+        do {
+            originalData = try Self.readStagedRegularFile(at: config.configPath)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 2. Parse JSON and enforce strict loopback-only checks on all API surfaces.
+        let parsedObject: Any
+        do {
+            parsedObject = try JSONSerialization.jsonObject(with: originalData)
+        } catch {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.staged_config_invalid_json"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        guard var root = parsedObject as? [String: Any] else {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.staged_config_not_object"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        guard Self.hasOnlyLoopbackAPIServices(in: root) else {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.non_loopback_api_service_rejected"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if let existingExperimental = root["experimental"] as? [String: Any],
+           let existingClashAPI = existingExperimental["clash_api"] as? [String: Any],
+           let rawController = existingClashAPI["external_controller"],
+           !(rawController is NSNull) {
+            guard let controllerString = rawController as? String,
+                  Self.isLoopbackExternalController(controllerString) else {
+                return .failure(
+                    code: .invalidArgument,
+                    message: L10n.t("helper_daemon.non_loopback_controller_rejected"),
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+        }
+
+        // 3. Verify at least one API service block (`services[type=="api"]` or `experimental.clash_api`) exists.
+        var existingAPIServiceCount = 0
+        if let services = root["services"] as? [Any] {
+            for item in services {
+                if let dict = item as? [String: Any], (dict["type"] as? String) == "api" {
+                    existingAPIServiceCount += 1
+                }
+            }
+        }
+        let hasClashAPI = (root["experimental"] as? [String: Any])?["clash_api"] is [String: Any]
+
+        guard existingAPIServiceCount > 0 || hasClashAPI else {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.rotate_secret_no_api_service"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 4. Generate 32-byte (64-char hex) high-entropy random secret via SecRandomCopyBytes.
+        let newSecret: String
+        do {
+            newSecret = try Self.generateHighEntropyAPISecret()
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: error.localizedDescription,
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // Update all `services[type=="api"]` entries and `experimental.clash_api` (if present).
+        var updatedAPIServiceCount = 0
+        if var services = root["services"] as? [Any] {
+            for idx in services.indices {
+                if var dict = services[idx] as? [String: Any],
+                   (dict["type"] as? String) == "api" {
+                    dict["secret"] = newSecret
+                    services[idx] = dict
+                    updatedAPIServiceCount += 1
+                }
+            }
+            root["services"] = services
+        }
+
+        var updatedClashAPI = false
+        if var experimental = root["experimental"] as? [String: Any],
+           var clashAPI = experimental["clash_api"] as? [String: Any] {
+            clashAPI["secret"] = newSecret
+            experimental["clash_api"] = clashAPI
+            root["experimental"] = experimental
+            updatedClashAPI = true
+        }
+
+        // Defense-in-depth: re-verify loopback invariants on the mutated object before serialization.
+        guard Self.hasOnlyLoopbackAPIServices(in: root) else {
+            return .failure(
+                code: .invalidArgument,
+                message: L10n.t("helper_daemon.non_loopback_api_service_rejected"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if let finalExperimental = root["experimental"] as? [String: Any],
+           let finalClashAPI = finalExperimental["clash_api"] as? [String: Any],
+           let rawController = finalClashAPI["external_controller"],
+           !(rawController is NSNull) {
+            guard let controllerString = rawController as? String,
+                  Self.isLoopbackExternalController(controllerString) else {
+                return .failure(
+                    code: .invalidArgument,
+                    message: L10n.t("helper_daemon.non_loopback_controller_rejected"),
+                    status: currentStatus(),
+                    steps: steps
+                )
+            }
+        }
+        steps.append("api_secret_prepared:services=\(updatedAPIServiceCount),clash_api=\(updatedClashAPI ? 1 : 0)")
+
+        let updatedData: Data
+        do {
+            updatedData = try JSONSerialization.data(
+                withJSONObject: root,
+                options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            )
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: L10n.t("helper_daemon.serialize_candidate_failed"),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        // 5. Write candidate to 0600 sibling temp file (O_NOFOLLOW) and validate with `sing-box check`.
+        let tempURL = parentDir.appendingPathComponent(".config.json.rotate-secret-\(UUID().uuidString).tmp")
+        do {
+            try Self.writePrivateFileNoFollow(data: updatedData, to: tempURL, mode: 0o600)
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: L10n.f(
+                    "helper_daemon.write_candidate_failed",
+                    Self.sanitizeDiagnosticOutput(error.localizedDescription, redactingSecret: newSecret)
+                ),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        defer { try? fm.removeItem(at: tempURL) }
+
+        guard fm.isExecutableFile(atPath: config.binaryPath.path) else {
+            return .failure(
+                code: .binaryNotFound,
+                message: L10n.f("helper_daemon.binary_not_found", config.binaryPath.path),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        if let checkFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: ("-c", tempURL.path)) {
+            return .failure(
+                code: .configCheckFailed,
+                message: L10n.f(
+                    "helper_daemon.rotate_secret_check_failed",
+                    Self.sanitizeDiagnosticOutput(checkFailure, redactingSecret: newSecret)
+                ),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+        steps.append("api_secret_check_passed")
+
+        // 6. Fail-closed external sing-box conflict check BEFORE mutating config.json when core is running.
+        let preSwapPID = runningManagedPID()
+        if preSwapPID != nil, let preSwapConflict = checkExternalConflicts(excludingManagedPID: preSwapPID) {
+            return .failure(
+                code: .externalConflict,
+                message: Self.sanitizeDiagnosticOutput(
+                    preSwapConflict.message ?? L10n.t("helper_daemon.rotate_secret_conflict_aborted"),
+                    redactingSecret: newSecret
+                ),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true
+            )
+        }
+
+        // 7. Create 0600 rotated backup of current config.json and atomically rename temp file over it.
+        let backupURL: URL
+        do {
+            backupURL = try createSyncConfigBackup()
+            steps.append("api_secret_backed_up:\(backupURL.lastPathComponent)")
+        } catch {
+            return .failure(
+                code: .internalError,
+                message: L10n.f(
+                    "helper_daemon.backup_current_config_failed",
+                    Self.sanitizeDiagnosticOutput(error.localizedDescription, redactingSecret: newSecret)
+                ),
+                status: currentStatus(),
+                steps: steps
+            )
+        }
+
+        let activePID = runningManagedPID()
+        let wasCoreRunning = activePID != nil
+
+        if Darwin.rename(tempURL.path, config.configPath.path) != 0 {
+            let errMsg = String(cString: strerror(errno))
+            return .failure(
+                code: .internalError,
+                message: L10n.f("helper_error.atomic_rename_failed", errMsg),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: wasCoreRunning
+            )
+        }
+        steps.append("api_secret_atomic_swapped")
+
+        // 8. If core was stopped, return the new secret without starting core unexpectedly.
+        guard wasCoreRunning else {
+            return .success(
+                message: L10n.t("helper_daemon.rotate_secret_updated_stopped"),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: false,
+                rotatedAPISecret: newSecret
+            )
+        }
+
+        // Re-check external conflicts after atomic swap (TOCTOU defense):
+        // never leave config.json rotated without restarting the running core, and never return
+        // rotatedAPISecret on conflict or process-detection failure.
+        if let postSwapConflict = checkExternalConflicts(excludingManagedPID: activePID) {
+            let conflictDetail = Self.sanitizeDiagnosticOutput(
+                postSwapConflict.message ?? L10n.t("helper_daemon.rotate_secret_conflict_aborted"),
+                redactingSecret: newSecret
+            )
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("api_secret_rolled_back:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .externalConflict,
+                    message: L10n.f("helper_daemon.rotate_secret_conflict_rolled_back", conflictDetail),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let restoreError {
+                steps.append("api_secret_rollback_failed:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .externalConflict,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_conflict_rollback_failed",
+                        conflictDetail,
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription, redactingSecret: newSecret),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
+        }
+
+        // Prepare launch config for current takeover mode (including derived systemProxy check).
+        let prepared: PreparedLaunchConfig
+        do {
+            prepared = try prepareConfig(for: takeoverMode)
+            if takeoverMode == .systemProxy,
+               let derivedFailure = runConfigCheck(binaryURL: config.binaryPath, configArg: prepared.configArg) {
+                throw NSError(
+                    domain: "SingBoxHelper",
+                    code: 1,
+                    userInfo: [NSLocalizedDescriptionKey: Self.sanitizeDiagnosticOutput(derivedFailure, redactingSecret: newSecret)]
+                )
+            }
+        } catch let prepError {
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("api_secret_rolled_back:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_derived_check_failed_rolled_back",
+                        Self.sanitizeDiagnosticOutput(prepError.localizedDescription, redactingSecret: newSecret)
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let restoreError {
+                steps.append("api_secret_rollback_failed:\(backupURL.lastPathComponent)")
+                return .failure(
+                    code: .startupFailed,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_derived_check_rollback_failed",
+                        Self.sanitizeDiagnosticOutput(prepError.localizedDescription, redactingSecret: newSecret),
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription, redactingSecret: newSecret),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
+        }
+
+        // Smooth stop -> relaunch -> health check, keeping TUN DNS / systemProxy mode intact; rollback on failure.
+        dnsGeneration += 1
+        managedProcess?.terminationHandler = nil
+        await terminateManagedChild()
+        if takeoverMode == .tun {
+            try? systemProxyManager.disableAll()
+        }
+
+        do {
+            try await launchManagedChild(graceSeconds: config.healthGraceSeconds, configArg: prepared.configArg)
+            if takeoverMode == .systemProxy, let inbound = prepared.inbound {
+                try systemProxyManager.enableLoopbackProxy(
+                    host: inbound.host,
+                    port: inbound.port,
+                    bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                )
+            }
+            if takeoverMode == .tun {
+                if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+            }
+            intentionallyStopped = false
+            steps.append("api_secret_core_restarted_healthy")
+            return .success(
+                message: L10n.t("helper_daemon.rotate_secret_updated_restarted"),
+                status: currentStatus(),
+                steps: steps,
+                wasCoreRunning: true,
+                rotatedAPISecret: newSecret
+            )
+        } catch let startError {
+            steps.append("api_secret_restart_failed_triggering_rollback")
+            try? systemProxyManager.disableAll()
+            dnsGeneration += 1
+            managedProcess?.terminationHandler = nil
+            await terminateManagedChild()
+
+            do {
+                try atomicInstallDataFile(from: backupURL, to: config.configPath, mode: 0o600)
+                steps.append("api_secret_rolled_back:\(backupURL.lastPathComponent)")
+            } catch let restoreError {
+                steps.append("api_secret_rollback_failed:\(backupURL.lastPathComponent)")
+                try? systemProxyManager.disableAll()
+                _ = restoreTunDNSIfAdopted()
+                return .failure(
+                    code: .startupFailed,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_start_failed_config_rollback_failed",
+                        Self.sanitizeDiagnosticOutput(startError.localizedDescription, redactingSecret: newSecret),
+                        Self.sanitizeDiagnosticOutput(restoreError.localizedDescription, redactingSecret: newSecret),
+                        backupURL.path
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
+
+            do {
+                let rollbackPrepared = try prepareConfig(for: takeoverMode)
+                try await launchManagedChild(
+                    graceSeconds: min(0.5, config.healthGraceSeconds),
+                    configArg: rollbackPrepared.configArg
+                )
+                if takeoverMode == .systemProxy, let inbound = rollbackPrepared.inbound {
+                    try systemProxyManager.enableLoopbackProxy(
+                        host: inbound.host,
+                        port: inbound.port,
+                        bypassDomains: NetworkSetupSystemProxyManager.defaultBypassDomains
+                    )
+                }
+                if takeoverMode == .tun {
+                    if let step = adoptTunDNSIfNeeded() { steps.append(step) }
+                }
+                intentionallyStopped = false
+                steps.append("rollback_old_core_restarted")
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_start_failed_rolled_back",
+                        Self.sanitizeDiagnosticOutput(startError.localizedDescription, redactingSecret: newSecret)
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            } catch let resumeError {
+                try? systemProxyManager.disableAll()
+                _ = restoreTunDNSIfAdopted()
+                return .failure(
+                    code: .startupFailedRolledBack,
+                    message: L10n.f(
+                        "helper_daemon.rotate_secret_start_failed_restore_error",
+                        Self.sanitizeDiagnosticOutput(resumeError.localizedDescription, redactingSecret: newSecret)
+                    ),
+                    status: currentStatus(),
+                    steps: steps,
+                    wasCoreRunning: true
+                )
+            }
+        }
+    }
+
     // MARK: - Privileged Config Export & Validated Apply (Cloud Sync)
 
     public static let maxStagedConfigBytes: Int64 = 10 * 1024 * 1024
@@ -2483,8 +2985,15 @@ public actor HelperDaemonEngine {
 
     /// Truncates and scrubs potential secret/password/token patterns from diagnostic output
     /// before returning it over the helper wire protocol.
-    private static func sanitizeDiagnosticOutput(_ raw: String, maxChars: Int = 800) -> String {
+    private static func sanitizeDiagnosticOutput(
+        _ raw: String,
+        redactingSecret secret: String? = nil,
+        maxChars: Int = 800
+    ) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let secret, !secret.isEmpty {
+            text = text.replacingOccurrences(of: secret, with: "[REDACTED]")
+        }
         let patterns = [
             #"(?i)("(?:secret|password|passphrase|token|uuid|private_key|auth)"\s*:\s*)"[^"]*""#,
             #"(?i)((?:authorization|secret|password|token)\s*[:=]\s*)[^\s,;\"']+"#

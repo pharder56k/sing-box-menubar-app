@@ -416,30 +416,108 @@ struct DashboardPanelView: View {
     }
 
     private func errorBanner(message: String, tokens: PanelThemeTokens, insetStyle: Bool) -> some View {
-        bannerFrame(tint: tokens.dangerAccent, tokens: tokens, insetStyle: insetStyle) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(tokens.dangerAccent)
-                Text(message)
-                    .font(.system(size: 11))
-                    .foregroundStyle(tokens.primaryText)
-                    .lineLimit(2)
-                Spacer(minLength: 4)
-                Button(L10n.t("panel.banner.reconnect")) {
-                    appState.reconnect()
+        let authIssue = appState.apiAuthIssue
+        return bannerFrame(tint: tokens.dangerAccent, tokens: tokens, insetStyle: insetStyle) {
+            if let authIssue {
+                let authIconName: String = {
+                    switch authIssue {
+                    case .keychainAccessDenied, .keychainReadFailed:
+                        return "key.slash.fill"
+                    case .secretMismatch:
+                        return "key.fill"
+                    }
+                }()
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .top, spacing: 7) {
+                        Image(systemName: authIconName)
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(tokens.dangerAccent)
+                            .padding(.top, 1.5)
+                        Text(message.isEmpty ? authIssue.bannerMessage : message)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(tokens.primaryText)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 0)
+                    }
+
+                    HStack(spacing: 7) {
+                        if appState.helperInstalled {
+                            Button {
+                                Task { await appState.repairLocalAPISecret() }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    if appState.isRepairingAPISecret {
+                                        ProgressView()
+                                            .controlSize(.mini)
+                                            .scaleEffect(0.68)
+                                            .frame(width: 10, height: 10)
+                                    }
+                                    Text(
+                                        appState.isRepairingAPISecret
+                                            ? L10n.t("panel.banner.repairing_api_secret")
+                                            : L10n.t("panel.banner.repair_api_secret")
+                                    )
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                }
+                            }
+                            .buttonStyle(
+                                ThemedPillButtonStyle(
+                                    tokens: tokens,
+                                    variant: tokens.isHardware ? .hardwareOrange : .prominent,
+                                    cornerRadius: 5,
+                                    horizontalPadding: 9,
+                                    height: 21
+                                )
+                            )
+                            .focusEffectDisabled()
+                            .disabled(appState.isRepairingAPISecret || appState.isDaemonBusy)
+                        }
+
+                        Button(L10n.t("panel.banner.reconnect")) {
+                            appState.reconnect()
+                        }
+                        .buttonStyle(
+                            ThemedPillButtonStyle(
+                                tokens: tokens,
+                                variant: .standard,
+                                cornerRadius: 5,
+                                horizontalPadding: 8,
+                                height: 21
+                            )
+                        )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .focusEffectDisabled()
+                        .disabled(appState.isRepairingAPISecret)
+
+                        Spacer(minLength: 0)
+                    }
                 }
-                .buttonStyle(
-                    ThemedPillButtonStyle(
-                        tokens: tokens,
-                        variant: .destructive,
-                        cornerRadius: 5,
-                        horizontalPadding: 8,
-                        height: 20
+            } else {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(tokens.dangerAccent)
+                    Text(message)
+                        .font(.system(size: 11))
+                        .foregroundStyle(tokens.primaryText)
+                        .lineLimit(2)
+                    Spacer(minLength: 4)
+                    Button(L10n.t("panel.banner.reconnect")) {
+                        appState.reconnect()
+                    }
+                    .buttonStyle(
+                        ThemedPillButtonStyle(
+                            tokens: tokens,
+                            variant: .destructive,
+                            cornerRadius: 5,
+                            horizontalPadding: 8,
+                            height: 20
+                        )
                     )
-                )
-                .font(.system(size: 10.5, weight: .semibold))
-                .focusEffectDisabled()
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .focusEffectDisabled()
+                }
             }
         }
     }

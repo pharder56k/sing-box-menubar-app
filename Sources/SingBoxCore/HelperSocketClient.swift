@@ -14,6 +14,13 @@ public enum HelperClientError: Error, LocalizedError, Equatable, Sendable {
         return false
     }
 
+    public var isUnknownCommand: Bool {
+        if case .daemonError(let code, _) = self {
+            return code == HelperErrorCode.unknownCommand.rawValue
+        }
+        return false
+    }
+
     public var errorDescription: String? {
         switch self {
         case .helperNotInstalled(let path):
@@ -139,6 +146,21 @@ public extension HelperManaging {
         )
         try validateResponseOK(response)
         return response
+    }
+
+    /// Rotates the local loopback API secret inside the managed `config.json` via the privileged helper.
+    /// Never logs the returned secret.
+    func rotateAPISecret() async throws -> (secret: String, status: HelperStatusPayload?) {
+        let response = try await send(HelperRequest(command: .rotateAPISecret), timeout: 30)
+        try validateResponseOK(response)
+        guard let rawSecret = response.rotatedAPISecret else {
+            throw HelperClientError.invalidResponse(L10n.t("helper_client.missing_rotated_secret"))
+        }
+        let secret = rawSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !secret.isEmpty else {
+            throw HelperClientError.invalidResponse(L10n.t("helper_client.missing_rotated_secret"))
+        }
+        return (secret: secret, status: response.status)
     }
 
     private func validateResponseOK(_ response: HelperResponse) throws {
